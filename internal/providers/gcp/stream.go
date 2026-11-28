@@ -105,8 +105,9 @@ func (a *API) follow(ctx context.Context, filter string, log execution.Log, ende
 		<-done
 	}()
 
+	// A catch-up stopped at the page cap appended what it read; the last one reports what is missing
 	listed, err := a.catchUp(ctx, filter, log)
-	if err != nil {
+	if err != nil && !errors.Is(err, errPageCap) {
 		return err
 	}
 

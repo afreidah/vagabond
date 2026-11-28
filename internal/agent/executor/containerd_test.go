@@ -93,30 +93,6 @@ func run(t *testing.T, c *Containerd, id, script string, timeout time.Duration) 
 	t.Cleanup(func() { _ = c.Release(context.Background(), id) })
 }
 
-// finished polls a workload until it reaches a terminal state.
-func finished(t *testing.T, c *Containerd, id string) execution.Status {
-	t.Helper()
-
-	deadline := time.Now().Add(time.Minute)
-
-	for time.Now().Before(deadline) {
-		st, err := c.status(t.Context(), id)
-		if err != nil {
-			t.Fatalf("status() = %v", err)
-		}
-
-		if st.State.Terminal() {
-			return st
-		}
-
-		time.Sleep(200 * time.Millisecond)
-	}
-
-	t.Fatalf("workload %s did not finish", id)
-
-	return execution.Status{}
-}
-
 // heldAs is the workload id among the held ones, or nil.
 func heldAs(t *testing.T, c *Containerd, id string) *agentrpc.Held {
 	t.Helper()
@@ -175,7 +151,7 @@ func TestContainerd_KeepsTheEndOfLongOutput(t *testing.T) {
 	printed := 6 * execution.LogChunk
 
 	run(t, c, id, fmt.Sprintf("yes x | head -c %d; echo the end", printed), 0)
-	finished(t, c, id)
+	ended(t, c.Status, id)
 
 	var logs strings.Builder
 
@@ -208,8 +184,12 @@ func TestContainerd_RunsAWorkload(t *testing.T) {
 
 	run(t, c, id, "echo hello from vagabond; exit 3", 0)
 
-	if st := finished(t, c, id); st.State != execution.StateFailed || st.EndedAt.IsZero() {
-		t.Errorf("status = %+v, want failed with an end time", st)
+	if state := ended(t, c.Status, id); state != execution.StateFailed {
+		t.Errorf("state = %s, want failed", state)
+	}
+
+	if st, _, err := c.status(t.Context(), id); err != nil || st.EndedAt.IsZero() {
+		t.Errorf("status() = %+v, %v; want an end time", st, err)
 	}
 
 	res, err := c.Result(t.Context(), id)
@@ -249,6 +229,18 @@ func TestContainerd_RefusesABadImage(t *testing.T) {
 	}
 }
 
+// An image its registry does not have is refused as invalid, so the work is
+// not tried on node after node that would each fail alike.
+func TestContainerd_RefusesAMissingImage(t *testing.T) {
+	c := newTestExecutor(t)
+	w := workload(0, "true")
+	w.Image = "alpine:0.0-no-such-tag"
+
+	if err := c.Submit(t.Context(), "exec-missing-image", w); !errors.Is(err, ErrInvalid) {
+		t.Errorf("Submit() = %v, want ErrInvalid", err)
+	}
+}
+
 // A workload that cannot start leaves nothing behind, so a retry is not taken
 // for a workload already there.
 func TestContainerd_AFailedStartLeavesNothing(t *testing.T) {
@@ -262,6 +254,87 @@ func TestContainerd_AFailedStartLeavesNothing(t *testing.T) {
 
 	if _, err := c.Status(t.Context(), id); !errors.Is(err, ErrUnknown) {
 		t.Errorf("Status() after a failed start = %v, want ErrUnknown", err)
+	}
+}
+
+// unstarted turns a running workload into the container an agent leaves when
+// it stops after creating it and before its task: no task, never started.
+func unstarted(t *testing.T, c *Containerd, id string) client.Container {
+	t.Helper()
+
+	container, task, err := c.load(t.Context(), id)
+	if err != nil {
+		t.Fatalf("load() = %v", err)
+	}
+
+	if _, err := task.Delete(t.Context(), client.WithProcessKill); err != nil {
+		t.Fatalf("deleting the task: %v", err)
+	}
+
+	// Its address too, which a task never created never had
+	if c.net != nil {
+		if err := c.net.detach(t.Context(), id); err != nil {
+			t.Fatalf("detach() = %v", err)
+		}
+	}
+
+	if _, err := container.SetLabels(t.Context(), map[string]string{labelStarted: "", labelAddress: ""}); err != nil {
+		t.Fatalf("clearing the start: %v", err)
+	}
+
+	return container
+}
+
+// A container its agent never started is still being set up, and a second
+// submission under its ID starts the workload afresh rather than leaving it.
+func TestContainerd_AContainerNeverStartedStartsAfresh(t *testing.T) {
+	c := newTestExecutor(t)
+	id := "exec-unstarted-" + time.Now().Format("150405.000")
+
+	run(t, c, id, "sleep 60", 0)
+	unstarted(t, c, id)
+
+	if st, _, err := c.status(t.Context(), id); err != nil || st.State != execution.StateAccepted {
+		t.Fatalf("status() = %+v, %v; want accepted", st, err)
+	}
+
+	if err := c.Submit(t.Context(), id, workload(0, "true")); err != nil {
+		t.Fatalf("Submit() again = %v", err)
+	}
+
+	if state := ended(t, c.Status, id); state != execution.StateSucceeded {
+		t.Errorf("state = %s, want succeeded", state)
+	}
+}
+
+// A cancel that lands before the task exists is kept: the workload reads as
+// cancelled, a second submission leaves it, and a start that was under way
+// deletes its task unrun.
+func TestContainerd_ACancelBeforeTheTask(t *testing.T) {
+	c := newTestExecutor(t)
+	id := "exec-cancel-early-" + time.Now().Format("150405.000")
+
+	run(t, c, id, "sleep 60", 0)
+	container := unstarted(t, c, id)
+
+	if err := c.Cancel(t.Context(), id); err != nil {
+		t.Fatalf("Cancel() = %v", err)
+	}
+
+	if err := c.Submit(t.Context(), id, workload(0, "true")); err != nil {
+		t.Fatalf("Submit() again = %v", err)
+	}
+
+	if err := c.start(t.Context(), container); err != nil {
+		t.Fatalf("start() = %v", err)
+	}
+
+	if _, task, err := c.load(t.Context(), id); err != nil || task != nil {
+		t.Errorf("load() = task %v, %v; want the task deleted", task, err)
+	}
+
+	if st, _, err := c.status(t.Context(), id); err != nil || st.State != execution.StateCancelled {
+		t.Errorf("status() = %+v, %v; want cancelled", st, err)
 	}
 }
 
@@ -314,7 +387,7 @@ func TestContainerd_LogsFromAnOffset(t *testing.T) {
 	id := "exec-offset-" + time.Now().Format("150405.000")
 
 	run(t, c, id, "echo hello from vagabond", 0)
-	finished(t, c, id)
+	ended(t, c.Status, id)
 
 	var rest strings.Builder
 
@@ -345,7 +418,7 @@ func TestContainerd_LogsFollowsThroughRelease(t *testing.T) {
 	}
 
 	// The follower waits in its first write while the workload ends and goes.
-	finished(t, c, id)
+	ended(t, c.Status, id)
 
 	if err := c.Release(t.Context(), id); err != nil {
 		t.Fatalf("Release() = %v", err)
@@ -392,7 +465,7 @@ func TestContainerd_SurvivesARestart(t *testing.T) {
 		t.Fatalf("Recover() = %v", err)
 	}
 
-	finished(t, second, id)
+	ended(t, second.Status, id)
 
 	res, err := second.Result(t.Context(), id)
 	if err != nil || res.ExitCode == nil || res.GetExitCode() != 5 {
@@ -417,8 +490,8 @@ func TestContainerd_Cancel(t *testing.T) {
 		t.Fatalf("Cancel() = %v", err)
 	}
 
-	if st := finished(t, c, id); st.State != execution.StateCancelled {
-		t.Errorf("status = %s, want cancelled", st.State)
+	if state := ended(t, c.Status, id); state != execution.StateCancelled {
+		t.Errorf("state = %s, want cancelled", state)
 	}
 }
 
@@ -429,8 +502,8 @@ func TestContainerd_Timeout(t *testing.T) {
 
 	run(t, c, id, "sleep 60", time.Second)
 
-	if st := finished(t, c, id); st.State != execution.StateFailed {
-		t.Errorf("status = %s, want failed after the timeout", st.State)
+	if state := ended(t, c.Status, id); state != execution.StateFailed {
+		t.Errorf("state = %s, want failed after the timeout", state)
 	}
 }
 
@@ -441,7 +514,7 @@ func TestContainerd_IsolatesAWorkload(t *testing.T) {
 	id := "exec-isolated-" + time.Now().Format("150405.000")
 
 	run(t, c, id, reachScript(t), 0)
-	finished(t, c, id)
+	ended(t, c.Status, id)
 
 	if internet, node := reached(t, c.Logs, id); !internet || node {
 		t.Errorf("reached the internet %t and the node %t, want only the internet", internet, node)
@@ -462,7 +535,7 @@ func TestContainerd_PrivateWorkloadReachesTheNode(t *testing.T) {
 	}
 
 	t.Cleanup(func() { _ = c.Release(context.Background(), id) })
-	finished(t, c, id)
+	ended(t, c.Status, id)
 
 	if internet, node := reached(t, c.Logs, id); !internet || !node {
 		t.Errorf("reached the internet %t and the node %t, want both", internet, node)
@@ -485,7 +558,7 @@ func TestContainerd_HostNetwork(t *testing.T) {
 	id := "exec-host-net-" + time.Now().Format("150405.000")
 
 	run(t, c, id, reachScript(t), 0)
-	finished(t, c, id)
+	ended(t, c.Status, id)
 
 	if internet, node := reached(t, c.Logs, id); !internet || !node {
 		t.Errorf("reached the internet %t and the node %t, want both", internet, node)
@@ -539,7 +612,7 @@ func TestContainerd_ReleaseKeepsWhatItCannotFree(t *testing.T) {
 	id := "exec-keep-addr-" + time.Now().Format("150405.000")
 
 	run(t, c, id, "true", 0)
-	finished(t, c, id)
+	ended(t, c.Status, id)
 
 	attached := c.net.cni
 	c.net.cni = &fakeCNI{removeErr: errors.New("refused")}
@@ -585,7 +658,7 @@ func runWith(t *testing.T, change func(cfg *Config), script string) string {
 	id := "exec-hardened-" + time.Now().Format("150405.000")
 
 	run(t, c, id, script, 0)
-	finished(t, c, id)
+	ended(t, c.Status, id)
 
 	return outputOf(t, c.Logs, id)
 }
@@ -670,12 +743,7 @@ func TestContainerd_EachWorkloadItsOwnIDRange(t *testing.T) {
 			t.Fatalf("LoadContainer() = %v", err)
 		}
 
-		labels, err := labelsOf(t.Context(), container)
-		if err != nil {
-			t.Fatalf("labelsOf() = %v", err)
-		}
-
-		ranges[labels.idRange] = true
+		ranges[labelsOf(t.Context(), container).idRange] = true
 	}
 
 	if len(ranges) != 2 || ranges[-1] {

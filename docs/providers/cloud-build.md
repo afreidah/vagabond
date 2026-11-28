@@ -125,7 +125,7 @@ The driver `config` keys are those of `cloud-run`: `image`, `command` and
 | `steps[0].args` | `args`, each `$` doubled |
 | `steps[0].env` | The `env` block and `VAGABOND_META_<KEY>` variables, as `KEY=VALUE`, sorted by name, each `$` doubled |
 | `steps[0].dir` | `working_directory`, when set |
-| `timeout` | The task's `timeout` in whole seconds, `24h` when unset |
+| `timeout` | The task's `timeout` in whole seconds, rounded up, `24h` when unset |
 | `tags` | `vagabond-<execution id>`, which every later call finds the build by |
 | `serviceAccount` | `runtime_service_account` |
 | `options.machineType` | `E2_STANDARD_2` |
@@ -151,7 +151,7 @@ does.
 | `Submit` | Creates the build and returns `accepted`, with the build's id as `ProviderID` |
 | `Status` | Finds the build by its tag and reports its state and its own start and finish times |
 | `Result` | The step's exit code, and `finishTime` minus `startTime` as the duration |
-| `Cancel` | Cancels the build; a build no listing shows, or one already gone, is not an error |
+| `Cancel` | Cancels the build. The listing can lag a build just created, so one it does not show is looked for again every 2s until the call's 30s ends; one already gone is not an error |
 | `CaptureLogs` | Captures the build's Cloud Logging entries, filtered by `resource.type="build" resource.labels.build_id="<id>"`, while the build runs, as `cloud-run` does; see [output](cloud-run.md#output). Each call finds the build by its tag first |
 
 A build's record and output stay after it ends, so the provider has no
@@ -177,7 +177,7 @@ The classes are those of `cloud-run` for every call they share; see
 [`cloud-run` failure classification](cloud-run.md#failure-classification).
 What differs:
 
-| Condition | Class | Retryable | Notes |
+| Condition | Class | Reroutable | Notes |
 |---|---|---|---|
 | No build carries the execution's tag | infrastructure | yes | Wraps `ErrUnknownExecution`: right after `Submit` the listing can lag the build |
 | Build ended `INTERNAL_ERROR` or `EXPIRED` | infrastructure | yes | Raised by `Result`: Google ended it, the task did not |

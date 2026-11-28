@@ -15,7 +15,6 @@ import (
 	"crypto/tls"
 	"testing"
 
-	"go.uber.org/mock/gomock"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -49,7 +48,7 @@ func newTLSHarness(t *testing.T) *tlsHarness {
 	}
 
 	reg, led := fixtures(t)
-	srv := New(reg, led, memory.NewExecutions(), NewMockserverJobs(gomock.NewController(t)), memory.NewProviders(), nil)
+	srv := New(reg, led, memory.NewExecutions(), memory.NewJobs(), memory.NewProviders(), nil)
 
 	return &tlsHarness{agentHarness: serveAgents(t, srv, serverTLS), ca: ca}
 }

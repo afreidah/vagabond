@@ -242,8 +242,7 @@ Invalid timeout in "build" task "test"
   Timeout "15 minutes" is not a duration. Write one as 15m, 90s, or 1h30m.
 
 $ vagabond job validate missing.hcl
-Cannot read job file
-  Reading missing.hcl: open missing.hcl: no such file or directory.
+reading missing.hcl: open missing.hcl: no such file or directory
 ```
 
 ### `job plan`
@@ -424,11 +423,11 @@ to finish. The job is not registered. The server makes the same selection
 | `<n> bytes of output were not kept: only the end of long output is kept.` | Output past the server's `max_log_mib`, or past the node's `-max-log-mib` on an agent node, was dropped from the front before it was printed; what follows starts after the gap |
 | `The provider gave only part of the output.` | The provider's output could not all be captured, or arrived cut, as a function's tail does |
 | `Could not read the output of <id>: <error>` | The rest of the stored output could not be fetched after the task finished, three reads in a row; the verdict line still follows |
-| `Could not stop <id>: <error>` | After an interrupt, the cancel request failed; the interrupted line still follows |
 | `Lost contact with the server at <address>, retrying.` | A poll got no answer and is being retried |
 | `Dispatch <id> may still be running. Check it with vagabond dispatch status <id>.` | After `Error: ...`, once the server stayed unreachable past the retries |
 | `Job "<job>" did not run: <error>` | The run ended with no answer; followed by `Run vagabond job plan to see where it can run.` |
-| `Job "<job>" was interrupted. The execution was stopped.` | Interrupted |
+| `Job "<job>" was interrupted. Its run was stopped.` | Interrupted, and the server took the cancel |
+| `Job "<job>" was interrupted, and stopping its run failed: <error>` | Interrupted, and the cancel request failed; followed by `Dispatch <id> may still be running. ...` |
 
 ```shell
 $ vagabond job run -meta version=v1.4.2 go-test.vagabond.hcl
@@ -456,7 +455,7 @@ No eligible provider:
 ```shell
 $ vagabond job run -meta version=v1.4.2 arm.vagabond.hcl
 ==> dispatch 01926f3b-0417-7e8d-a2c9-1b5f0e6d3a90 of "go-test"
-Job "go-test" did not run: task "test": no provider can run this task
+Job "go-test" did not run: task "test": no provider can run this task: gcp-cloud-run (arch-unsupported): The task requires arm64 and this provider offers amd64. homelab (arch-unsupported): The task requires arm64 and this provider offers amd64.
 Run vagabond job plan to see where it can run.
 $ echo $?
 2

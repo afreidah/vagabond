@@ -223,6 +223,9 @@ Every task's environment receives one variable per metadata key: the job's
 
 - The key is upper-cased and every character outside `[A-Z0-9_]` becomes `_`:
   `build-id` becomes `VAGABOND_META_BUILD_ID`.
+- Two keys that become the same variable, such as `build-id` and `build_id`,
+  are refused: `Metadata keys "build-id" and "build_id" both reach its tasks
+  as VAGABOND_META_BUILD_ID. Rename one.`
 - An `env` entry with the same name wins over the generated variable.
 
 ## `periodic` block
@@ -877,6 +880,7 @@ timeout = "15m"
 | Diagnostic | Detail |
 |---|---|
 | `Invalid timeout in "<job>" task "<task>"` | `Timeout "15 minutes" is not a duration. Write one as 15m, 90s, or 1h30m.` |
+| `Invalid timeout in "<job>" task "<task>"` | `Timeout "-5m" is negative. Write a duration from now, as 15m, 90s, or 1h30m.` |
 | `Invalid timeout in "<job>" task "<task>"` | `A timeout of zero bounds nothing. Give the task a duration, or omit the attribute to leave it unbounded.` |
 
 ### `network` block

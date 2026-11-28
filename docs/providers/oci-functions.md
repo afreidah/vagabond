@@ -303,11 +303,11 @@ The function ran, so those are the task's answer, not a failed call:
 Each fails the task with exit code 1 and OCI's error as its output, and is
 billed. Every other failure is classified by its status:
 
-| Condition | Class | Retryable | Notes |
+| Condition | Class | Reroutable | Notes |
 |---|---|---|---|
 | Task `config` names no `function` | internal | no | Raised before any call |
 | `env` block fails to evaluate | internal | no | Raised before any call |
-| HTTP 429 (rate limited) | infrastructure | yes | `RetryAfter` from `Retry-After` |
+| HTTP 429 (rate limited) | infrastructure | yes | |
 | HTTP 5xx, any other `code`: `FunctionInvokeServiceUnavailable` (503), image pull, container start, subnet or syslog failures (502, 504) | infrastructure | yes | |
 | HTTP 404 (`NotAuthorizedOrNotFound`: no such function in the region, or no `read fn-function`) | internal | no | Wraps `ErrNotFound`; the invoke is not attempted |
 | HTTP 401 or 403 (a key OCI does not accept) | internal | no | Wraps `ErrUnauthorized`; the `credentials` block is resolved again and the call made once more |

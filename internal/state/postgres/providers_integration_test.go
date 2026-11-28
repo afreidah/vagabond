@@ -5,8 +5,8 @@
 //
 // Author: Alex Freidah
 //
-// The disabled provider rules, run against Postgres and CockroachDB with the
-// engines and open helper from the store suite.
+// The disabled provider rules, run against Postgres and CockroachDB through
+// pgtest.Each.
 // -------------------------------------------------------------------------------
 
 package postgres_test
@@ -14,16 +14,14 @@ package postgres_test
 import (
 	"testing"
 
+	"github.com/afreidah/vagabond/internal/state/postgres"
+	"github.com/afreidah/vagabond/internal/state/postgres/pgtest"
 	"github.com/afreidah/vagabond/internal/state/statetest"
 )
 
 // Both engines keep the disabled provider rules every store keeps.
 func TestProviders_Contract(t *testing.T) {
-	for _, e := range engines() {
-		t.Run(e.Name, func(t *testing.T) {
-			statetest.ProviderContract(t, func(t *testing.T) statetest.ProviderStore {
-				return open(t.Context(), t, e)
-			})
-		})
-	}
+	pgtest.Each(t, func(t *testing.T, e *pgtest.Engine, _ *postgres.Store) {
+		statetest.ProviderContract(t, func(t *testing.T) statetest.ProviderStore { return pgtest.Open(t, e) })
+	})
 }

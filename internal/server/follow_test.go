@@ -17,15 +17,12 @@ import (
 	"errors"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
-
-	"go.uber.org/mock/gomock"
 
 	"github.com/afreidah/vagabond/internal/api"
 	"github.com/afreidah/vagabond/internal/execution"
@@ -188,7 +185,7 @@ func (h *harness) getLogs(t *testing.T, id, query string) (int, string, string) 
 func TestPrune_TakesOutputPastTheRetention(t *testing.T) {
 	reg, led := fixtures(t)
 	executions := memory.NewExecutions()
-	s := New(reg, led, executions, NewMockserverJobs(gomock.NewController(t)), memory.NewProviders(), nil,
+	s := New(reg, led, executions, memory.NewJobs(), memory.NewProviders(), nil,
 		WithLogs(execution.DefaultMaxLogBytes, time.Hour))
 
 	old, oldLease := ended(t, executions, time.Now().Add(-2*time.Hour), 0)
@@ -276,7 +273,7 @@ func followed(t *testing.T, store serverExecutions, mem *memory.Executions) (*Se
 	t.Helper()
 
 	reg, led := fixtures(t)
-	s := New(reg, led, store, NewMockserverJobs(gomock.NewController(t)), memory.NewProviders(), nil)
+	s := New(reg, led, store, memory.NewJobs(), memory.NewProviders(), nil)
 	s.followPoll = 10 * time.Millisecond
 
 	d := dispatched(t, mem)
@@ -431,12 +428,7 @@ func TestLogsResponse_StartsAt(t *testing.T) {
 // A server stopping with a follow open ends it rather than waiting out its
 // shutdown timeout.
 func TestServeListener_ShutdownEndsFollows(t *testing.T) {
-	var lc net.ListenConfig
-
-	listener, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
+	listener := testkit.Loopback(t)
 
 	reg, led := fixtures(t)
 	srv := New(reg, led, memory.NewExecutions(), memory.NewJobs(),

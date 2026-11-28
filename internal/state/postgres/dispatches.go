@@ -58,7 +58,7 @@ func (s *Store) FinishDispatch(ctx context.Context, d *execution.Dispatch) error
 	return s.serializable(ctx, func(q *db.Queries) error {
 		finished, err := q.FinishDispatch(ctx, db.FinishDispatchParams{
 			State:      string(d.State),
-			Error:      d.Error,
+			Error:      storable(d.Error),
 			EndedAt:    nullTime(d.Ended),
 			DispatchID: d.ID.String(),
 			Owner:      d.Owner,

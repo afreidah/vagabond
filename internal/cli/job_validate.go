@@ -14,8 +14,6 @@ package cli
 import (
 	"fmt"
 	"strings"
-
-	"github.com/afreidah/vagabond/internal/jobspec"
 )
 
 // JobValidateCommand implements `vagabond job validate`.
@@ -70,17 +68,8 @@ func (c *JobValidateCommand) Run(args []string) int {
 		return ExitFailure
 	}
 
-	parsed, diags := c.parseJob(paths[0], meta)
-
-	// Rules on a file that failed to decode would only flag unpopulated fields
-	if !diags.HasErrors() {
-		diags = append(diags, jobspec.Validate(parsed.Spec)...)
-	}
-
-	if diags.HasErrors() {
-		renderDiagnostics(c.Ui, parsed.Files(), diags, c.color())
-
-		return ExitFailure
+	if _, code := c.checkJob(paths[0], meta); code != ExitSuccess {
+		return code
 	}
 
 	c.Ui.Output(fmt.Sprintf("%s is valid.", describe(paths[0])))

@@ -15,11 +15,11 @@ package ibm
 import (
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/google/uuid"
 	"github.com/hashicorp/hcl/v2"
 
+	"github.com/afreidah/vagabond/internal/hclx"
 	"github.com/afreidah/vagabond/internal/plugin"
 )
 
@@ -78,13 +78,9 @@ func (c *Config) validate(name string) hcl.Diagnostics {
 
 	if c.ProjectID != "" {
 		if _, err := uuid.Parse(c.ProjectID); err != nil {
-			diags = append(diags, &hcl.Diagnostic{
-				Severity: hcl.DiagError,
-				Summary:  "Invalid project_id",
-				Detail: fmt.Sprintf("Provider %q sets project_id to %q, which is not a "+
-					"project ID. Code Engine project IDs are UUIDs: "+
-					"ibmcloud ce project get --name <project> prints it.", name, c.ProjectID),
-			})
+			diags = append(diags, hclx.Error("Invalid project_id", fmt.Sprintf("Provider %q sets "+
+				"project_id to %q, which is not a project ID. Code Engine project IDs are UUIDs: "+
+				"ibmcloud ce project get --name <project> prints it.", name, c.ProjectID)))
 		}
 	}
 
@@ -94,7 +90,7 @@ func (c *Config) validate(name string) hcl.Diagnostics {
 			Summary:  "Unknown Code Engine region",
 			Detail: fmt.Sprintf("Provider %q sets region to %q, which is not one of %s. "+
 				"A wrong region fails every call with 403.",
-				name, c.Region, strings.Join(regions, ", ")),
+				name, c.Region, hclx.Join(regions)),
 		})
 	}
 

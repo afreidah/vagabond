@@ -15,6 +15,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/afreidah/vagabond/internal/backoff"
 	"github.com/afreidah/vagabond/internal/execution"
 )
 
@@ -48,10 +49,8 @@ func follow(ctx context.Context, offset int64, w execution.LogWriter, next func(
 		case out.ended:
 			return nil
 		case len(out.data) == 0:
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(logPoll):
+			if err := backoff.Sleep(ctx, logPoll); err != nil {
+				return err
 			}
 		}
 	}

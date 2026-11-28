@@ -15,10 +15,12 @@ package jobspec
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/distribution/reference"
 	"github.com/hashicorp/hcl/v2"
 
+	"github.com/afreidah/vagabond/internal/hclx"
 	"github.com/afreidah/vagabond/internal/job"
 	"github.com/afreidah/vagabond/internal/plugin"
 	"github.com/afreidah/vagabond/internal/ptr"
@@ -38,13 +40,13 @@ func Validate(file *job.File) hcl.Diagnostics {
 	var diags hcl.Diagnostics
 
 	if len(file.Jobs) == 0 {
-		return append(diags, simple("Empty specification",
+		return append(diags, hclx.Error("Empty specification",
 			"A job file must declare a job."))
 	}
 
 	// File holds a slice so a second job is reported here, not discarded
 	if len(file.Jobs) > 1 {
-		diags = append(diags, simple("Too many jobs",
+		diags = append(diags, hclx.Error("Too many jobs",
 			fmt.Sprintf("A job file declares one job, and this one declares %d: %s.",
 				len(file.Jobs), strings.Join(jobNames(file.Jobs), ", "))))
 	}
@@ -65,12 +67,12 @@ func validateJob(j *job.Job) hcl.Diagnostics {
 	var diags hcl.Diagnostics
 
 	if strings.TrimSpace(j.Name) == "" {
-		diags = append(diags, simple("Missing job name",
+		diags = append(diags, hclx.Error("Missing job name",
 			"A job block must carry a name."))
 	}
 
 	if j.Namespace != nil && strings.TrimSpace(*j.Namespace) == "" {
-		diags = append(diags, simple(fmt.Sprintf("Empty namespace in %q", j.Name),
+		diags = append(diags, hclx.Error(fmt.Sprintf("Empty namespace in %q", j.Name),
 			"Remove the attribute to use the default namespace."))
 	}
 
@@ -83,7 +85,7 @@ func validateJob(j *job.Job) hcl.Diagnostics {
 }
 
 // validateJobType enforces the closed vocabulary, which decoding cannot: gohcl
-// converts by reflected kind and never calls UnmarshalText.
+// converts by reflected kind and assigns any string as written.
 func validateJobType(j *job.Job) hcl.Diagnostics {
 	if j.Type == nil {
 		return nil
@@ -93,10 +95,10 @@ func validateJobType(j *job.Job) hcl.Diagnostics {
 		return nil
 	}
 
-	return hcl.Diagnostics{simple(
+	return hcl.Diagnostics{hclx.Error(
 		fmt.Sprintf("Unknown job type in %q", j.Name),
 		fmt.Sprintf("Type %q is not one Vagabond implements. Valid types are %s.",
-			ptr.Deref(j.Type), joinTypes()))}
+			ptr.Deref(j.Type), hclx.Join(job.Types())))}
 }
 
 // -------------------------------------------------------------------------
@@ -113,26 +115,26 @@ func validatePeriodic(j *job.Job) hcl.Diagnostics {
 	var diags hcl.Diagnostics
 
 	if len(j.Periodic.Crons) == 0 {
-		diags = append(diags, simple(fmt.Sprintf("No crons in %q", j.Name),
+		diags = append(diags, hclx.Error(fmt.Sprintf("No crons in %q", j.Name),
 			"A periodic block launches the job when a cron matches, so it needs at least one."))
 	}
 
 	for _, expr := range j.Periodic.Crons {
 		if err := job.CheckCron(expr); err != nil {
-			diags = append(diags, simple(fmt.Sprintf("Invalid cron in %q", j.Name),
+			diags = append(diags, hclx.Error(fmt.Sprintf("Invalid cron in %q", j.Name),
 				fmt.Sprintf("Vagabond cannot launch by it: %s.", err)))
 		}
 	}
 
 	if _, err := j.Periodic.Location(); err != nil {
-		diags = append(diags, simple(fmt.Sprintf("Invalid time zone in %q", j.Name),
+		diags = append(diags, hclx.Error(fmt.Sprintf("Invalid time zone in %q", j.Name),
 			fmt.Sprintf("Vagabond cannot read it: %s. Name a zone such as Europe/Berlin, "+
 				"or remove the attribute to use UTC.", err)))
 	}
 
 	// A scheduled launch has nobody to supply metadata
 	if j.Parameterized != nil {
-		diags = append(diags, simple(fmt.Sprintf("Periodic job %q is parameterized", j.Name),
+		diags = append(diags, hclx.Error(fmt.Sprintf("Periodic job %q is parameterized", j.Name),
 			"A scheduled launch has no metadata to give it, so a periodic job cannot "+
 				"have a parameterized block. Remove one of the two."))
 	}
@@ -153,17 +155,17 @@ func validateRouting(j *job.Job) hcl.Diagnostics {
 	var diags hcl.Diagnostics
 
 	if j.Routing.Strategy != nil && !ptr.Deref(j.Routing.Strategy).Valid() {
-		diags = append(diags, simple(
+		diags = append(diags, hclx.Error(
 			fmt.Sprintf("Unknown routing strategy in %q", j.Name),
 			fmt.Sprintf("Strategy %q is not one Vagabond implements. Valid strategies are %s.",
-				ptr.Deref(j.Routing.Strategy), joinStrategies())))
+				ptr.Deref(j.Routing.Strategy), hclx.Join(job.Strategies()))))
 	}
 
 	if j.Routing.Tiers != nil && !ptr.Deref(j.Routing.Tiers).Valid() {
-		diags = append(diags, simple(
+		diags = append(diags, hclx.Error(
 			fmt.Sprintf("Unknown tier mode in %q", j.Name),
 			fmt.Sprintf("Tiers %q is not a mode Vagabond implements. Valid modes are %s.",
-				ptr.Deref(j.Routing.Tiers), joinTierModes())))
+				ptr.Deref(j.Routing.Tiers), hclx.Join(job.TierModes()))))
 	}
 
 	for i := range j.Routing.Constraints {
@@ -182,7 +184,7 @@ func validateRouting(j *job.Job) hcl.Diagnostics {
 			affinity.Operator, affinity.Value)...)
 
 		if affinity.Weight != nil && ptr.Deref(affinity.Weight) <= 0 {
-			diags = append(diags, simple(
+			diags = append(diags, hclx.Error(
 				fmt.Sprintf("Invalid affinity weight in %q", j.Name),
 				fmt.Sprintf("Weight %d does not raise a provider's score. "+
 					"Use a positive weight, or remove the affinity.",
@@ -203,10 +205,10 @@ func validateAttribute(jobName, kind, attribute string) hcl.Diagnostics {
 	detail := fmt.Sprintf("Attribute %q is not one Vagabond publishes about a "+
 		"provider. Known attributes are %s. Anything under %q or %q is an "+
 		"operator's own and is not checked.",
-		attribute, strings.Join(plugin.KnownAttributes(), ", "),
+		attribute, hclx.Join(plugin.KnownAttributes()),
 		plugin.MetaPrefix, plugin.NodeLabelPrefix)
 
-	return hcl.Diagnostics{simple(
+	return hcl.Diagnostics{hclx.Error(
 		fmt.Sprintf("Unknown %s attribute in %q", kind, jobName), detail)}
 }
 
@@ -214,14 +216,14 @@ func validateAttribute(jobName, kind, attribute string) hcl.Diagnostics {
 // takes none, and every other operator needs one.
 func validateOperator(jobName, kind string, op job.Operator, value string) hcl.Diagnostics {
 	if !op.Valid() {
-		return hcl.Diagnostics{simple(
+		return hcl.Diagnostics{hclx.Error(
 			fmt.Sprintf("Unknown %s operator in %q", kind, jobName),
 			fmt.Sprintf("Operator %q is not one Vagabond implements. "+
-				"Valid operators are %s.", op, joinOperators()))}
+				"Valid operators are %s.", op, hclx.Join(job.Operators())))}
 	}
 
 	if op.Presence() && value != "" {
-		return hcl.Diagnostics{simple(
+		return hcl.Diagnostics{hclx.Error(
 			fmt.Sprintf("Unexpected %s value in %q", kind, jobName),
 			fmt.Sprintf("Operator %q asks only whether the attribute is published, "+
 				"so the value %q is not used. Remove it, or use a comparison.",
@@ -229,7 +231,7 @@ func validateOperator(jobName, kind string, op job.Operator, value string) hcl.D
 	}
 
 	if !op.Presence() && value == "" {
-		return hcl.Diagnostics{simple(
+		return hcl.Diagnostics{hclx.Error(
 			fmt.Sprintf("Missing %s value in %q", kind, jobName),
 			fmt.Sprintf("Operator %q compares against a value, and none was given.", op))}
 	}
@@ -247,7 +249,7 @@ func validateTasks(j *job.Job) hcl.Diagnostics {
 	var diags hcl.Diagnostics
 
 	if len(j.Tasks) == 0 {
-		return append(diags, simple(
+		return append(diags, hclx.Error(
 			fmt.Sprintf("No tasks in %q", j.Name),
 			"A job must declare at least one task; there is nothing to run otherwise."))
 	}
@@ -258,7 +260,7 @@ func validateTasks(j *job.Job) hcl.Diagnostics {
 		task := &j.Tasks[i]
 
 		if seen[task.Name] {
-			diags = append(diags, simple(
+			diags = append(diags, hclx.Error(
 				fmt.Sprintf("Duplicate task name in %q", j.Name),
 				fmt.Sprintf("Two tasks are named %q. Task names identify a task "+
 					"in results and logs, so they must differ.", task.Name)))
@@ -277,7 +279,7 @@ func validateTask(jobName string, task *job.Task) hcl.Diagnostics {
 	var diags hcl.Diagnostics
 
 	if strings.TrimSpace(task.Name) == "" {
-		diags = append(diags, simple(
+		diags = append(diags, hclx.Error(
 			fmt.Sprintf("Missing task name in %q", jobName),
 			"A task block must carry a name."))
 	}
@@ -299,10 +301,10 @@ func validateDriver(jobName string, task *job.Task) hcl.Diagnostics {
 		return nil
 	}
 
-	return hcl.Diagnostics{simple(
+	return hcl.Diagnostics{hclx.Error(
 		fmt.Sprintf("Unknown driver in %q task %q", jobName, task.Name),
 		fmt.Sprintf("Driver %q is not an execution contract Vagabond implements. "+
-			"Valid drivers are %s.", task.Driver, joinDrivers()))}
+			"Valid drivers are %s.", task.Driver, hclx.Join(job.Drivers())))}
 }
 
 // validateConfig checks what the driver contract implies, that a container
@@ -315,7 +317,7 @@ func validateConfig(jobName string, task *job.Task) hcl.Diagnostics {
 		return nil
 	}
 
-	missing := hcl.Diagnostics{simple(
+	missing := hcl.Diagnostics{hclx.Error(
 		fmt.Sprintf("Missing image in %q task %q", jobName, task.Name),
 		"A container task runs an image, so its config block must set one.")}
 
@@ -344,7 +346,7 @@ func validateConfig(jobName string, task *job.Task) hcl.Diagnostics {
 	}
 
 	if _, err := reference.ParseDockerRef(image); err != nil {
-		return hcl.Diagnostics{simple(
+		return hcl.Diagnostics{hclx.Error(
 			fmt.Sprintf("Invalid image in %q task %q", jobName, task.Name),
 			fmt.Sprintf("%q is not an image reference: %s.", image, err))}
 	}
@@ -363,10 +365,10 @@ func validateExecution(jobName string, task *job.Task) hcl.Diagnostics {
 		return nil
 	}
 
-	return hcl.Diagnostics{simple(
+	return hcl.Diagnostics{hclx.Error(
 		fmt.Sprintf("Unknown architecture in %q task %q", jobName, task.Name),
 		fmt.Sprintf("Architecture %q is not one Vagabond schedules against. "+
-			"Valid architectures are %s.", arch, joinArches()))}
+			"Valid architectures are %s.", arch, hclx.Join(job.Arches())))}
 }
 
 // validateResources checks that requested resources are positive. Zero is
@@ -379,7 +381,7 @@ func validateResources(jobName string, task *job.Task) hcl.Diagnostics {
 	var diags hcl.Diagnostics
 
 	if task.Resources.CPU != nil && ptr.Deref(task.Resources.CPU) <= 0 {
-		diags = append(diags, simple(
+		diags = append(diags, hclx.Error(
 			fmt.Sprintf("Invalid CPU request in %q task %q", jobName, task.Name),
 			fmt.Sprintf("CPU is %d. Request a positive number of millicores, "+
 				"where 1000 is one vCPU, or omit it to state no requirement.",
@@ -387,7 +389,7 @@ func validateResources(jobName string, task *job.Task) hcl.Diagnostics {
 	}
 
 	if task.Resources.Memory != nil && ptr.Deref(task.Resources.Memory) <= 0 {
-		diags = append(diags, simple(
+		diags = append(diags, hclx.Error(
 			fmt.Sprintf("Invalid memory request in %q task %q", jobName, task.Name),
 			fmt.Sprintf("Memory is %d. Request a positive number of MiB, or omit it "+
 				"to state no requirement.", ptr.Deref(task.Resources.Memory))))
@@ -407,14 +409,12 @@ func validateTimeout(jobName string, task *job.Task) hcl.Diagnostics {
 
 	parsed, err := timeout.Std()
 	if err != nil {
-		return hcl.Diagnostics{simple(
-			fmt.Sprintf("Invalid timeout in %q task %q", jobName, task.Name),
-			fmt.Sprintf("Timeout %q is not a duration. Write one as 15m, 90s, or 1h30m.",
-				timeout))}
+		return hcl.Diagnostics{hclx.Error(
+			fmt.Sprintf("Invalid timeout in %q task %q", jobName, task.Name), durationDetail("Timeout", timeout))}
 	}
 
 	if parsed == 0 {
-		return hcl.Diagnostics{simple(
+		return hcl.Diagnostics{hclx.Error(
 			fmt.Sprintf("Invalid timeout in %q task %q", jobName, task.Name),
 			"A timeout of zero bounds nothing. Give the task a duration, or omit "+
 				"the attribute to leave it unbounded.")}
@@ -436,7 +436,7 @@ func validateRetry(jobName string, task *job.Task) hcl.Diagnostics {
 	var diags hcl.Diagnostics
 
 	if task.Retry.Attempts != nil && ptr.Deref(task.Retry.Attempts) < 0 {
-		diags = append(diags, simple(
+		diags = append(diags, hclx.Error(
 			fmt.Sprintf("Invalid retry attempts in %q task %q", jobName, task.Name),
 			fmt.Sprintf("Attempts is %d. Use zero to forbid retrying, or a positive "+
 				"number to allow it.", ptr.Deref(task.Retry.Attempts))))
@@ -459,7 +459,7 @@ func validateBackoff(jobName string, task *job.Task) hcl.Diagnostics {
 
 	// A maximum below the initial delay is never reached
 	if initialOK && maxOK && maximum < initial {
-		diags = append(diags, simple(
+		diags = append(diags, hclx.Error(
 			fmt.Sprintf("Invalid backoff in %q task %q", jobName, task.Name),
 			fmt.Sprintf("Backoff max %q is below initial %q, so the maximum is "+
 				"never reached.", ptr.Deref(backoff.Max), ptr.Deref(backoff.Initial))))
@@ -487,10 +487,8 @@ func checkDuration(
 
 	duration, err := ptr.Deref(value).Std()
 	if err != nil {
-		*diags = append(*diags, simple(
-			fmt.Sprintf("Invalid %s in %q task %q", field, jobName, task.Name),
-			fmt.Sprintf("Value %q is not a duration. Write one as 15m, 90s, or 1h30m.",
-				ptr.Deref(value))))
+		*diags = append(*diags, hclx.Error(
+			fmt.Sprintf("Invalid %s in %q task %q", field, jobName, task.Name), durationDetail("Value", ptr.Deref(value))))
 
 		return 0, false
 	}
@@ -498,13 +496,14 @@ func checkDuration(
 	return int64(duration), true
 }
 
-// simple builds a diagnostic with no source range.
-func simple(summary, detail string) *hcl.Diagnostic {
-	return &hcl.Diagnostic{
-		Severity: hcl.DiagError,
-		Summary:  summary,
-		Detail:   detail,
+// durationDetail says what is wrong with a duration that did not pass, named
+// as noun: one written as no duration at all, or one that is negative.
+func durationDetail(noun string, value job.Duration) string {
+	if d, err := time.ParseDuration(string(value)); err == nil && d < 0 {
+		return fmt.Sprintf("%s %q is negative. Write a duration from now, as 15m, 90s, or 1h30m.", noun, value)
 	}
+
+	return fmt.Sprintf("%s %q is not a duration. Write one as 15m, 90s, or 1h30m.", noun, value)
 }
 
 // jobNames lists the jobs a file declares, for a message about there being too
@@ -516,64 +515,4 @@ func jobNames(jobs []job.Job) []string {
 	}
 
 	return names
-}
-
-// joinDrivers lists the valid drivers for a diagnostic.
-func joinDrivers() string {
-	names := make([]string, 0, len(job.Drivers()))
-	for _, d := range job.Drivers() {
-		names = append(names, d.String())
-	}
-
-	return strings.Join(names, ", ")
-}
-
-// joinTypes lists the valid job types for a diagnostic.
-func joinTypes() string {
-	names := make([]string, 0, len(job.Types()))
-	for _, t := range job.Types() {
-		names = append(names, t.String())
-	}
-
-	return strings.Join(names, ", ")
-}
-
-// joinArches lists the valid architectures for a diagnostic.
-func joinArches() string {
-	names := make([]string, 0, len(job.Arches()))
-	for _, a := range job.Arches() {
-		names = append(names, a.String())
-	}
-
-	return strings.Join(names, ", ")
-}
-
-// joinStrategies lists the valid routing strategies for a diagnostic.
-func joinStrategies() string {
-	names := make([]string, 0, len(job.Strategies()))
-	for _, s := range job.Strategies() {
-		names = append(names, s.String())
-	}
-
-	return strings.Join(names, ", ")
-}
-
-// joinTierModes lists the valid tier modes for a diagnostic.
-func joinTierModes() string {
-	names := make([]string, 0, len(job.TierModes()))
-	for _, m := range job.TierModes() {
-		names = append(names, m.String())
-	}
-
-	return strings.Join(names, ", ")
-}
-
-// joinOperators lists the valid operators for a diagnostic.
-func joinOperators() string {
-	names := make([]string, 0, len(job.Operators()))
-	for _, o := range job.Operators() {
-		names = append(names, o.String())
-	}
-
-	return strings.Join(names, ", ")
 }

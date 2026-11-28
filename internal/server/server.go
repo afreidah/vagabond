@@ -43,8 +43,6 @@ const (
 // INTERFACE
 // -------------------------------------------------------------------------
 
-//go:generate mockgen -source=server.go -destination=mocks_test.go -package=server
-
 // serverRegistry is the part of the provider registry the server reads:
 // admission inputs, plugins by name, which namespaces exist, refreshing what
 // providers can do, and which providers operators disabled through the API.
@@ -252,6 +250,7 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("DELETE /v1/job/{name}", s.route(Write, s.stopJob))
 	mux.HandleFunc("POST /v1/job/{name}/dispatch", s.route(Write, s.dispatchJob))
 	mux.HandleFunc("GET /v1/dispatch/{id}", s.route(Read, s.dispatchStatus))
+	mux.HandleFunc("DELETE /v1/dispatch/{id}", s.route(Write, s.cancelDispatch))
 	mux.HandleFunc("GET /v1/executions", s.route(Read, s.listExecutions))
 	mux.HandleFunc("GET /v1/execution/{id}", s.route(Read, s.executionStatus))
 	mux.HandleFunc("GET /v1/execution/{id}/logs", s.authenticate(Read, s.executionLogs))

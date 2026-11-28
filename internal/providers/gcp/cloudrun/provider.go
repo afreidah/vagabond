@@ -68,7 +68,7 @@ func New(
 // -------------------------------------------------------------------------
 
 // Capabilities reports what Cloud Run can do: constants, since nothing here
-// varies by account. ObservedAt is set anyway, as admission requires.
+// varies by account. ObservedAt is still set, and a plan shows it.
 func (p *Provider) Capabilities(context.Context) (plugin.Capabilities, error) {
 	return plugin.CloudContainer(platform), nil
 }

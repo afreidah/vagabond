@@ -332,6 +332,24 @@ func TestSettle_IsIdempotent(t *testing.T) {
 	}
 }
 
+// A provider whose pools went in a restart while one of its runs was reserved
+// still settles it, so the reservation goes rather than standing for good.
+func TestSettle_ClearsAReservationOnceThePoolsAreGone(t *testing.T) {
+	l, store := newLedger(t, midSeptember, nil)
+	id := testkit.NewID(t)
+
+	reserve(t, l, id, "fn", quota.Execution{Memory: 1024, Duration: 15 * time.Minute})
+
+	unpooled := onStore(t, midSeptember, store)
+	unpooled.budgets = quota.Budgets{}
+
+	settle(t, unpooled, id, "fn", quota.Execution{Memory: 1024, Duration: 10 * time.Second})
+
+	if reserved, err := store.Reserved(t.Context(), id); err != nil || reserved {
+		t.Errorf("Reserved() = %t, %v after settling, want false", reserved, err)
+	}
+}
+
 // Settling an execution with no reservation writes nothing.
 func TestSettle_UnknownExecutionIsNoOp(t *testing.T) {
 	l, store := newLedger(t, midSeptember, nil)

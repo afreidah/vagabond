@@ -14,13 +14,14 @@ import (
 	"context"
 	"errors"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/afreidah/vagabond/internal/testkit"
 )
 
 // -------------------------------------------------------------------------
@@ -277,15 +278,7 @@ func TestClient_Token(t *testing.T) {
 
 // A server nothing answers for is named in the error, and is unanswered.
 func TestClient_NoAnswer(t *testing.T) {
-	var lc net.ListenConfig
-
-	l, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-
-	addr := l.Addr().String()
-	_ = l.Close()
+	addr := testkit.FreeAddress(t)
 
 	client, err := NewClient(addr, nil, "")
 	if err != nil {

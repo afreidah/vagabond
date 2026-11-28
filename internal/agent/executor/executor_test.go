@@ -24,6 +24,7 @@ import (
 
 	"github.com/afreidah/vagabond/internal/agentrpc"
 	"github.com/afreidah/vagabond/internal/execution"
+	"github.com/afreidah/vagabond/internal/testkit"
 )
 
 // testImage is small and has a shell.
@@ -106,4 +107,28 @@ func reached(t *testing.T, logs logsFunc, id string) (internet, node bool) {
 	out := outputOf(t, logs, id)
 
 	return strings.Contains(out, "internet"), strings.Contains(out, "node")
+}
+
+// statusFunc is an executor's Status.
+type statusFunc func(context.Context, string) (*agentrpc.ExecutionStatus, error)
+
+// ended waits through status for workload id to reach a terminal state, for as
+// long as a microVM takes to boot, and returns the state.
+func ended(t *testing.T, status statusFunc, id string) execution.State {
+	t.Helper()
+
+	var state execution.State
+
+	testkit.Eventually(t, 2*time.Minute, id+" to end", func() bool {
+		st, err := status(t.Context(), id)
+		if err != nil {
+			t.Fatalf("Status() = %v", err)
+		}
+
+		state = execution.State(st.GetState())
+
+		return state.Terminal()
+	})
+
+	return state
 }

@@ -60,7 +60,7 @@ func (t *Task) Environment() (map[string]string, hcl.Diagnostics) {
 	}
 
 	for key, value := range t.Meta {
-		name := MetaEnvPrefix + envName(key)
+		name := MetaEnv(key)
 
 		if _, ok := env[name]; !ok {
 			env[name] = value
@@ -70,10 +70,11 @@ func (t *Task) Environment() (map[string]string, hcl.Diagnostics) {
 	return env, diags
 }
 
-// envName upper-cases key and replaces anything outside [A-Z0-9_], so any
-// metadata key is a valid variable name.
-func envName(key string) string {
-	return strings.Map(func(r rune) rune {
+// MetaEnv is the variable a metadata key reaches a task as: MetaEnvPrefix and
+// the key upper-cased, anything outside [A-Z0-9_] replaced, so any key is a
+// valid name. Keys differing only there collide, which jobspec refuses.
+func MetaEnv(key string) string {
+	return MetaEnvPrefix + strings.Map(func(r rune) rune {
 		switch {
 		case r >= 'a' && r <= 'z':
 			return r - 'a' + 'A'

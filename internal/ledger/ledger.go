@@ -130,10 +130,10 @@ func (r *Refusal) Error() string {
 		owner = fmt.Sprintf("pool %q of namespace %q on provider %q", r.Pool, r.Namespace, r.Provider)
 	}
 
-	return fmt.Sprintf("%s has %g of %g %s left; this task needs %g",
+	return fmt.Sprintf("%s has %s of %s %s left; this task needs %s",
 		owner,
-		r.Meter.Natural(max(r.Limit-r.Used, 0)), r.Meter.Natural(r.Limit), r.Meter.Unit(),
-		r.Meter.Natural(r.Needed),
+		r.Meter.Amount(max(r.Limit-r.Used, 0)), r.Meter.Amount(r.Limit), r.Meter.Unit(),
+		r.Meter.Amount(r.Needed),
 	)
 }
 
@@ -197,15 +197,11 @@ func (l *Ledger) Reserve(
 }
 
 // Settle replaces a reservation with what the execution actually cost. One
-// that could not be written leaves the reservation as it stood.
+// that could not be written leaves the reservation as it stood. A provider
+// whose pools went since the reservation clears it, charging nothing.
 func (l *Ledger) Settle(
 	ctx context.Context, id execution.ID, namespace, provider string, actual quota.Execution,
 ) error {
-	total, share := l.budgets.Total(provider), l.budgets.Share(namespace, provider)
-	if total.Unlimited() && share.Unlimited() {
-		return nil
-	}
-
 	if err := l.store.Settle(ctx, id, l.deltas(namespace, provider, actual)); err != nil {
 		return fmt.Errorf("settling quota: %w", err)
 	}

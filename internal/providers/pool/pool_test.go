@@ -15,14 +15,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/hashicorp/hcl/v2"
-	"github.com/hashicorp/hcl/v2/hclsyntax"
 
 	"github.com/afreidah/vagabond/internal/agent"
 	"github.com/afreidah/vagabond/internal/agent/agenttest"
@@ -54,13 +52,7 @@ type harness struct {
 func newHarness(t *testing.T, unwanted nodes.Unwanted) *harness {
 	t.Helper()
 
-	var lc net.ListenConfig
-
-	listener, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-
+	listener := testkit.Loopback(t)
 	conns := nodes.New(nil)
 
 	go func() { _ = conns.Serve(t.Context(), listener, unwanted) }()
@@ -76,12 +68,7 @@ func provider(t *testing.T, providerType, src string, conns *nodes.Conns) *Provi
 	var body hcl.Body
 
 	if src != "" {
-		f, diags := hclsyntax.ParseConfig([]byte(src), "test.hcl", hcl.InitialPos)
-		if diags.HasErrors() {
-			t.Fatalf("parsing config failed: %s", diags.Error())
-		}
-
-		body = f.Body
+		body = testkit.Body(t, src)
 	}
 
 	p, diags := New("homelab", providerType, body, conns)
@@ -113,15 +100,10 @@ func (h *harness) join(t *testing.T, name string, memory int64, exec *executorte
 func task(t *testing.T, memory int) *job.Task {
 	t.Helper()
 
-	f, diags := hclsyntax.ParseConfig([]byte(`image = "alpine:3.20"`), "test.hcl", hcl.InitialPos)
-	if diags.HasErrors() {
-		t.Fatalf("parsing config failed: %s", diags.Error())
-	}
-
 	return &job.Task{
 		Name:      "work",
 		Driver:    job.DriverContainer,
-		Config:    &job.RawBlock{Body: f.Body},
+		Config:    &job.RawBlock{Body: testkit.Body(t, `image = "alpine:3.20"`)},
 		Resources: &job.Resources{CPU: new(500), Memory: new(memory)},
 	}
 }
@@ -197,8 +179,7 @@ func TestNew_Config(t *testing.T) {
 	}
 
 	for _, src := range []string{`placement = "random"`, `colour = "red"`} {
-		f, _ := hclsyntax.ParseConfig([]byte(src), "test.hcl", hcl.InitialPos)
-		if p, diags := New("homelab", TypeContainerd, f.Body, nodes.New(nil)); p != nil || !diags.HasErrors() {
+		if p, diags := New("homelab", TypeContainerd, testkit.Body(t, src), nodes.New(nil)); p != nil || !diags.HasErrors() {
 			t.Errorf("New(%s) = %v, %s; want refused", src, p, diags.Error())
 		}
 	}
@@ -225,7 +206,7 @@ func TestPool_CapabilitiesFollowNodes(t *testing.T) {
 	}
 
 	member := &caps.Members[0].Capabilities
-	if !member.SupportsArch(job.ArchAMD64) || *member.MaxResources.Memory != 4096 || member.Isolation != plugin.IsolationContainer {
+	if !slices.Contains(member.Architectures, job.ArchAMD64) || *member.MaxResources.Memory != 4096 || member.Isolation != plugin.IsolationContainer {
 		t.Errorf("member = %+v", member)
 	}
 
@@ -489,18 +470,18 @@ func TestPool_Executions(t *testing.T) {
 
 	logs := &plugin.MemoryLog{}
 
-	if err := capturer.CaptureLogs(t.Context(), id, logs, ended()); err != nil || logs.String() != "hello world\n" {
+	if err := capturer.CaptureLogs(t.Context(), id, logs, plugin.Finished()); err != nil || logs.String() != "hello world\n" {
 		t.Errorf("CaptureLogs() = %q, %v; want the node's output", logs.String(), err)
 	}
 
 	resumed := &plugin.MemoryLog{}
 	_, _ = resumed.Write([]byte("hello "))
 
-	if err := capturer.CaptureLogs(t.Context(), id, resumed, ended()); err != nil || resumed.String() != "hello world\n" {
+	if err := capturer.CaptureLogs(t.Context(), id, resumed, plugin.Finished()); err != nil || resumed.String() != "hello world\n" {
 		t.Errorf("CaptureLogs() of a log holding the start = %q, %v; want the rest added", resumed.String(), err)
 	}
 
-	err := capturer.CaptureLogs(t.Context(), id, failingLog{}, ended())
+	err := capturer.CaptureLogs(t.Context(), id, &plugin.BrokenLog{}, plugin.Finished())
 	if failure, ok := errors.AsType[*plugin.Error](err); !ok || failure.Class != plugin.ClassInternal {
 		t.Errorf("CaptureLogs() into a failing log = %v, want an internal failure", err)
 	}
@@ -508,7 +489,7 @@ func TestPool_Executions(t *testing.T) {
 	// The node lets the workload go while its record still names the node.
 	_ = exec.Release(t.Context(), id.String())
 
-	if err := capturer.CaptureLogs(t.Context(), id, &plugin.MemoryLog{}, ended()); !errors.Is(err, plugin.ErrUnknownExecution) {
+	if err := capturer.CaptureLogs(t.Context(), id, &plugin.MemoryLog{}, plugin.Finished()); !errors.Is(err, plugin.ErrUnknownExecution) {
 		t.Errorf("CaptureLogs() of a released workload = %v, want ErrUnknownExecution", err)
 	}
 
@@ -517,7 +498,7 @@ func TestPool_Executions(t *testing.T) {
 	}
 
 	gone := h.pool.Target("gone").(plugin.LogCapturer)
-	if err := gone.CaptureLogs(t.Context(), id, &plugin.MemoryLog{}, ended()); !plugin.Reroutable(err) {
+	if err := gone.CaptureLogs(t.Context(), id, &plugin.MemoryLog{}, plugin.Finished()); !plugin.Reroutable(err) {
 		t.Errorf("CaptureLogs() on a node not connected = %v, want an infrastructure failure", err)
 	}
 }
@@ -551,27 +532,8 @@ func TestPool_OutputKeptOnlyFromItsEnd(t *testing.T) {
 	id := h.place(t, "box1", 1024)
 	logs := &plugin.MemoryLog{}
 
-	err := h.pool.Target("box1").(plugin.LogCapturer).CaptureLogs(t.Context(), id, logs, ended())
+	err := h.pool.Target("box1").(plugin.LogCapturer).CaptureLogs(t.Context(), id, logs, plugin.Finished())
 	if err != nil || logs.String() != "the end\n" || logs.Start() != exec.Start {
 		t.Errorf("CaptureLogs() = %q from %d, %v; want the end from %d", logs.String(), logs.Start(), err, exec.Start)
 	}
 }
-
-// ended is an ended that has closed, for a capture of a finished workload.
-func ended() <-chan struct{} {
-	ch := make(chan struct{})
-	close(ch)
-
-	return ch
-}
-
-// failingLog is a log that refuses every write.
-type failingLog struct {
-	*plugin.MemoryLog
-}
-
-// Write fails.
-func (failingLog) Write([]byte) (int, error) { return 0, errors.New("closed") }
-
-// Len is where a capture into it begins.
-func (failingLog) Len() int64 { return 0 }

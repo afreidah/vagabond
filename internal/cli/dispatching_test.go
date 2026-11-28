@@ -368,17 +368,19 @@ func TestExecutionLogsFollow_ServerGoneTooLong(t *testing.T) {
 	}
 }
 
-// An interrupt while following stops the run's unfinished execution and
-// exits 2; following an execution's output, it stops following only.
+// An interrupt while following stops the run on the server and exits 2, even
+// between attempts, with no execution unfinished; following an execution's
+// output, it stops following only.
 func TestFollow_Interrupted(t *testing.T) {
-	running := `{"DispatchID":"d-1","Job":"ci","State":"running","Executions":[{"ID":"e-1","Task":"build","State":"running"}]}`
+	running := `{"DispatchID":"d-1","Job":"ci","State":"running","Executions":[` +
+		`{"ID":"e-1","Task":"build","State":"failed","Ended":"2026-11-27T10:00:00Z"}]}`
 
 	ctx, cancel := context.WithCancel(t.Context())
 
 	var reads, cancels atomic.Int32
 
 	client := stubServer(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodDelete {
+		if r.Method == http.MethodDelete && r.URL.Path == "/v1/dispatch/d-1" {
 			cancels.Add(1)
 		} else {
 			reads.Add(1)

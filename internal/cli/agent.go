@@ -21,10 +21,8 @@ import (
 	"io"
 	"net"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"strings"
-	"syscall"
 
 	"github.com/afreidah/vagabond/internal/agent"
 	"github.com/afreidah/vagabond/internal/agent/executor"
@@ -229,7 +227,8 @@ func (c *AgentCommand) Run(args []string) int {
 	logs.Register(flags)
 	certs.register(flags, tlsFlags{})
 
-	if err := flags.Parse(args); err != nil {
+	// An argument ends flag parsing, so the flags after one would be dropped unsaid
+	if _, ok := c.parse(flags, args, noArgs, c.Help()); !ok {
 		return ExitFailure
 	}
 
@@ -244,7 +243,7 @@ func (c *AgentCommand) Run(args []string) int {
 
 	logger := logging.New(c.ErrStream, logs)
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := interruptible()
 	defer stop()
 
 	node, err := fingerprint.Take(os.DirFS("/"), caps)

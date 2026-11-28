@@ -12,14 +12,9 @@
 package ibm
 
 import (
-	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
-	"net/http/httptest"
-	"net/url"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -27,6 +22,7 @@ import (
 	"github.com/afreidah/vagabond/internal/job"
 	"github.com/afreidah/vagabond/internal/plugin"
 	"github.com/afreidah/vagabond/internal/plugin/plugintest"
+	"github.com/afreidah/vagabond/internal/providers/providertest"
 	"github.com/afreidah/vagabond/internal/testkit"
 )
 
@@ -41,53 +37,29 @@ const (
 	testKey       = "test-api-key" //nolint:gosec // a fixture, not a credential
 )
 
-// recorded is one request the fake saw.
-type recorded struct {
-	method string
-	path   string
-	query  url.Values
-	header http.Header
-	form   url.Values
-	body   map[string]any
-}
-
-// fakeIBM serves IAM, the v2 API and the Kubernetes API. Routes are
-// "METHOD /path" with successive handlers, the last repeating; anything
-// unmatched answers 404 the way the v2 API does.
-type fakeIBM struct {
-	t        *testing.T
-	mu       sync.Mutex
-	routes   map[string][]http.HandlerFunc
-	requests []recorded
-}
-
-// newFakeIBM starts the fake with IAM and the kubeconfig answering, and a
-// provider pointed at it.
-func newFakeIBM(t *testing.T) (*fakeIBM, *Provider) {
+// newFakeIBM starts a fake standing in for IAM, the v2 API and the Kubernetes
+// API, with IAM and the kubeconfig answering, and a provider pointed at it.
+func newFakeIBM(t *testing.T) (*providertest.Fake, *Provider) {
 	t.Helper()
 
-	f := &fakeIBM{t: t, routes: map[string][]http.HandlerFunc{}}
+	f := providertest.New(t)
 
-	f.on("POST /identity/token", func(w http.ResponseWriter, r *http.Request) {
+	f.On("POST /identity/token", func(w http.ResponseWriter, r *http.Request) {
+		token := map[string]any{"access_token": "tok", "expires_in": 3600}
 		if r.PostForm.Get("response_type") == "delegated_refresh_token" {
-			writeJSON(w, http.StatusOK, map[string]any{"delegated_refresh_token": "drt"})
-
-			return
+			token = map[string]any{"delegated_refresh_token": "drt"}
 		}
 
-		writeJSON(w, http.StatusOK, map[string]any{"access_token": "tok", "expires_in": 3600})
+		providertest.Reply(http.StatusOK, token)(w, r)
 	})
-	f.on("GET /api/v1/project/"+testProject+"/config", reply(http.StatusOK, kubeconfig(testNamespace)))
-
-	server := httptest.NewServer(f)
-	t.Cleanup(server.Close)
+	f.Respond("GET /api/v1/project/"+testProject+"/config", kubeconfig(testNamespace))
 
 	p := &Provider{
 		name:    "ibm-code-engine",
 		cfg:     &Config{Region: "us-east", ProjectID: testProject},
-		iamURL:  server.URL + "/identity/token",
-		apiURL:  server.URL,
-		kubeURL: server.URL,
+		iamURL:  f.URL + "/identity/token",
+		apiURL:  f.URL,
+		kubeURL: f.URL,
 		podPoll: time.Millisecond,
 	}
 
@@ -99,78 +71,6 @@ func newFakeIBM(t *testing.T) (*fakeIBM, *Provider) {
 	p.Credentialed = auth
 
 	return f, p
-}
-
-// on sets the handlers for one route, replacing any before.
-func (f *fakeIBM) on(route string, handlers ...http.HandlerFunc) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	f.routes[route] = handlers
-}
-
-// ServeHTTP records the request and answers from its route.
-func (f *fakeIBM) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	raw, _ := io.ReadAll(r.Body)
-	r.Body = io.NopCloser(strings.NewReader(string(raw)))
-
-	rec := recorded{method: r.Method, path: r.URL.Path, query: r.URL.Query(), header: r.Header.Clone()}
-
-	if strings.HasPrefix(r.Header.Get("Content-Type"), "application/x-www-form-urlencoded") {
-		_ = r.ParseForm()
-		rec.form = r.PostForm
-	} else {
-		_ = json.Unmarshal(raw, &rec.body)
-	}
-
-	key := r.Method + " " + r.URL.Path
-
-	f.mu.Lock()
-	f.requests = append(f.requests, rec)
-
-	handlers := f.routes[key]
-	if len(handlers) > 1 {
-		f.routes[key] = handlers[1:]
-	}
-	f.mu.Unlock()
-
-	if len(handlers) == 0 {
-		writeJSON(w, http.StatusNotFound, v2Error("resource_not_found", "no route for "+key))
-
-		return
-	}
-
-	handlers[0](w, r)
-}
-
-// requestsTo returns the requests made to one route, in order.
-func (f *fakeIBM) requestsTo(route string) []recorded {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	var out []recorded
-
-	for _, rec := range f.requests {
-		if rec.method+" "+rec.path == route {
-			out = append(out, rec)
-		}
-	}
-
-	return out
-}
-
-// reply answers with a JSON body and a status.
-func reply(status int, body any) http.HandlerFunc {
-	return func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, status, body)
-	}
-}
-
-// writeJSON writes body as a JSON response with the given status.
-func writeJSON(w http.ResponseWriter, status int, body any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(body)
 }
 
 // v2Error is an error body shaped the way the v2 API sends one.
@@ -322,14 +222,14 @@ func TestRecredential_ReplacesTheSession(t *testing.T) {
 		t.Fatal("the session was not replaced")
 	}
 
-	f.on("GET "+runPath("vagabond-x"), reply(http.StatusOK, jobRunBody("vagabond-x", "running", "")))
+	f.Respond("GET "+runPath("vagabond-x"), jobRunBody("vagabond-x", "running", ""))
 
 	if _, err := p.getJobRun(t.Context(), "vagabond-x"); err != nil {
 		t.Fatalf("getJobRun() = %v", err)
 	}
 
-	exchanges := f.requestsTo("POST /identity/token")
-	if len(exchanges) == 0 || exchanges[len(exchanges)-1].form.Get("apikey") != "rotated-key" {
+	exchanges := f.Requests("POST /identity/token")
+	if len(exchanges) == 0 || exchanges[len(exchanges)-1].Form.Get("apikey") != "rotated-key" {
 		t.Error("the new key was not used")
 	}
 }
@@ -397,7 +297,7 @@ func TestSubmit_CreatesTheJobRun(t *testing.T) {
 	id := testkit.NewID(t)
 	name := plugin.ResourceName(id)
 
-	f.on("POST /v2/projects/"+testProject+"/job_runs", reply(http.StatusAccepted, jobRunBody(name, "pending", "")))
+	f.On("POST /v2/projects/"+testProject+"/job_runs", providertest.Reply(http.StatusAccepted, jobRunBody(name, "pending", "")))
 
 	sub, err := p.Submit(t.Context(), id, plugintest.ContainerTask(t))
 	if err != nil {
@@ -408,22 +308,22 @@ func TestSubmit_CreatesTheJobRun(t *testing.T) {
 		t.Errorf("Submit() = %+v, want %s accepted", sub, name)
 	}
 
-	created := f.requestsTo("POST /v2/projects/" + testProject + "/job_runs")
+	created := f.Requests("POST /v2/projects/" + testProject + "/job_runs")
 	if len(created) != 1 {
 		t.Fatalf("%d job runs created, want 1", len(created))
 	}
 
 	got := created[0]
-	if got.body["name"] != name || got.body["image_reference"] != "golang:1.27" {
-		t.Errorf("body = %v", got.body)
+	if got.Body["name"] != name || got.Body["image_reference"] != "golang:1.27" {
+		t.Errorf("body = %v", got.Body)
 	}
 
-	if got.query.Get("version") != apiVersion {
-		t.Errorf("version = %q, want %q", got.query.Get("version"), apiVersion)
+	if got.Query.Get("version") != apiVersion {
+		t.Errorf("version = %q, want %q", got.Query.Get("version"), apiVersion)
 	}
 
-	if got.header.Get("Authorization") != "Bearer tok" {
-		t.Errorf("Authorization = %q", got.header.Get("Authorization"))
+	if got.Header.Get("Authorization") != "Bearer tok" {
+		t.Errorf("Authorization = %q", got.Header.Get("Authorization"))
 	}
 }
 
@@ -442,7 +342,7 @@ func TestSubmit_RefusesAnUntranslatableTask(t *testing.T) {
 		t.Fatalf("Submit() = %v, want an internal failure", err)
 	}
 
-	if n := len(f.requestsTo("POST /v2/projects/" + testProject + "/job_runs")); n != 0 {
+	if n := len(f.Requests("POST /v2/projects/" + testProject + "/job_runs")); n != 0 {
 		t.Errorf("%d job runs created, want none", n)
 	}
 }
@@ -453,8 +353,8 @@ func TestSubmit_DuplicateIsInternal(t *testing.T) {
 
 	f, p := newFakeIBM(t)
 
-	f.on("POST /v2/projects/"+testProject+"/job_runs",
-		reply(http.StatusConflict, v2Error("resource_already_exists", "A resource with this name already exists.")))
+	f.On("POST /v2/projects/"+testProject+"/job_runs",
+		providertest.Reply(http.StatusConflict, v2Error("resource_already_exists", "A resource with this name already exists.")))
 
 	_, err := p.Submit(t.Context(), testkit.NewID(t), plugintest.ContainerTask(t))
 	if err == nil || plugin.Reroutable(err) {
@@ -475,9 +375,7 @@ func TestStatus_ReadsTheRun(t *testing.T) {
 	id := testkit.NewID(t)
 	name := plugin.ResourceName(id)
 
-	f.on("GET "+runPath(name),
-		reply(http.StatusOK, jobRunBody(name, "running", "")),
-		reply(http.StatusOK, jobRunBody(name, "failed", "ContainerExitedCode3")))
+	f.Respond("GET "+runPath(name), jobRunBody(name, "running", ""), jobRunBody(name, "failed", "ContainerExitedCode3"))
 
 	running, err := p.Status(t.Context(), id)
 	if err != nil {
@@ -522,7 +420,7 @@ func TestStatus_UnknownStatus(t *testing.T) {
 	f, p := newFakeIBM(t)
 	id := testkit.NewID(t)
 
-	f.on("GET "+runPath(plugin.ResourceName(id)), reply(http.StatusOK, jobRunBody(plugin.ResourceName(id), "suspended", "")))
+	f.Respond("GET "+runPath(plugin.ResourceName(id)), jobRunBody(plugin.ResourceName(id), "suspended", ""))
 
 	if _, err := p.Status(t.Context(), id); err == nil || plugin.Reroutable(err) {
 		t.Fatalf("Status() = %v, want an internal failure", err)
@@ -543,8 +441,8 @@ func TestResult_ReadsThePod(t *testing.T) {
 	name := plugin.ResourceName(id)
 	podName := name + "-0-0"
 
-	f.on("GET "+runPath(name), reply(http.StatusOK, jobRunBody(name, "failed", "OOMKilled")))
-	f.on("GET "+podsPath(), reply(http.StatusOK, podList(podBody(podName, time.Now(), new(137)))))
+	f.Respond("GET "+runPath(name), jobRunBody(name, "failed", "OOMKilled"))
+	f.Respond("GET "+podsPath(), podList(podBody(podName, time.Now(), new(137))))
 
 	result, err := p.Result(t.Context(), id)
 	if err != nil {
@@ -580,8 +478,8 @@ func TestResult_Evicted(t *testing.T) {
 	evicted["status"].(map[string]any)["reason"] = "Evicted"
 	evicted["status"].(map[string]any)["message"] = message
 
-	f.on("GET "+runPath(name), reply(http.StatusOK, run))
-	f.on("GET "+podsPath(), reply(http.StatusOK, podList(evicted)))
+	f.Respond("GET "+runPath(name), run)
+	f.Respond("GET "+podsPath(), podList(evicted))
 
 	result, err := p.Result(t.Context(), id)
 	if err != nil {
@@ -605,8 +503,8 @@ func TestResult_PodGone(t *testing.T) {
 	id := testkit.NewID(t)
 	name := plugin.ResourceName(id)
 
-	f.on("GET "+runPath(name), reply(http.StatusOK, jobRunBody(name, "failed", "ContainerExitedCode3")))
-	f.on("GET "+podsPath(), reply(http.StatusOK, podList()))
+	f.Respond("GET "+runPath(name), jobRunBody(name, "failed", "ContainerExitedCode3"))
+	f.Respond("GET "+podsPath(), podList())
 
 	result, err := p.Result(t.Context(), id)
 	if err != nil {
@@ -626,8 +524,8 @@ func TestResult_PodLookupFails(t *testing.T) {
 	id := testkit.NewID(t)
 	name := plugin.ResourceName(id)
 
-	f.on("GET "+runPath(name), reply(http.StatusOK, jobRunBody(name, "completed", "")))
-	f.on("GET "+podsPath(), reply(http.StatusServiceUnavailable, map[string]any{"message": "unavailable"}))
+	f.Respond("GET "+runPath(name), jobRunBody(name, "completed", ""))
+	f.On("GET "+podsPath(), providertest.Reply(http.StatusServiceUnavailable, map[string]any{"message": "unavailable"}))
 
 	if _, err := p.Result(t.Context(), id); err == nil || !plugin.Reroutable(err) {
 		t.Fatalf("Result() = %v, want an infrastructure failure", err)
@@ -657,7 +555,9 @@ func TestCancel_DeletesTheRun(t *testing.T) {
 	id := testkit.NewID(t)
 	route := "DELETE " + runPath(plugin.ResourceName(id))
 
-	f.on(route, reply(http.StatusAccepted, map[string]any{}), reply(http.StatusNotFound, v2Error("job_run_not_found", "gone")))
+	f.On(route,
+		providertest.Reply(http.StatusAccepted, map[string]any{}),
+		providertest.Reply(http.StatusNotFound, v2Error("job_run_not_found", "gone")))
 
 	if err := p.Cancel(t.Context(), id); err != nil {
 		t.Fatalf("Cancel() = %v", err)
@@ -667,7 +567,7 @@ func TestCancel_DeletesTheRun(t *testing.T) {
 		t.Fatalf("Release() after Cancel = %v", err)
 	}
 
-	if n := len(f.requestsTo(route)); n != 2 {
+	if n := len(f.Requests(route)); n != 2 {
 		t.Errorf("%d deletes, want 2", n)
 	}
 }
@@ -679,7 +579,7 @@ func TestCancel_ReportsARefusal(t *testing.T) {
 	f, p := newFakeIBM(t)
 	id := testkit.NewID(t)
 
-	f.on("DELETE "+runPath(plugin.ResourceName(id)), reply(http.StatusInternalServerError, v2Error("internal", "boom")))
+	f.On("DELETE "+runPath(plugin.ResourceName(id)), providertest.Reply(http.StatusInternalServerError, v2Error("internal", "boom")))
 
 	if err := p.Cancel(t.Context(), id); err == nil {
 		t.Fatal("Cancel() swallowed a 500")

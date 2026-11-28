@@ -17,22 +17,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hashicorp/hcl/v2"
-	"github.com/hashicorp/hcl/v2/hclsyntax"
-
 	"github.com/afreidah/vagabond/internal/job"
+	"github.com/afreidah/vagabond/internal/testkit"
 )
 
-// block parses src as the body of a config or env block.
+// block parses src as the body of a config or env block, keeping the task
+// literals below short.
 func block(t *testing.T, src string) *job.RawBlock {
 	t.Helper()
 
-	f, diags := hclsyntax.ParseConfig([]byte(src), "test.hcl", hcl.InitialPos)
-	if diags.HasErrors() {
-		t.Fatalf("parsing %q: %s", src, diags.Error())
-	}
-
-	return &job.RawBlock{Body: f.Body}
+	return &job.RawBlock{Body: testkit.Body(t, src)}
 }
 
 // A task's container is everything it wrote, its size what it declared and

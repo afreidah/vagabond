@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -32,42 +33,8 @@ import (
 // Create records a new execution while its dispatch is held under lease.
 // Recording an ID twice fails; a lease no longer held is execution.ErrStale.
 func (s *Store) Create(ctx context.Context, r *execution.Record, lease execution.Lease) error {
-	row := rowOf(r)
-
-	params := db.CreateExecutionParams{
-		ID:            row.ID,
-		Namespace:     row.Namespace,
-		Job:           row.Job,
-		JobVersion:    row.JobVersion,
-		Task:          row.Task,
-		Provider:      row.Provider,
-		Attempt:       row.Attempt,
-		PreviousID:    row.PreviousID,
-		State:         row.State,
-		ProviderID:    row.ProviderID,
-		Failure:       row.Failure,
-		CreatedAt:     row.CreatedAt,
-		StartedAt:     row.StartedAt,
-		EndedAt:       row.EndedAt,
-		UpdatedAt:     row.UpdatedAt,
-		ExitCode:      row.ExitCode,
-		DurationMs:    row.DurationMs,
-		BilledCpu:     row.BilledCpu,
-		BilledMemory:  row.BilledMemory,
-		BilledMs:      row.BilledMs,
-		LogsTruncated: row.LogsTruncated,
-		DispatchID:    row.DispatchID,
-		Cpu:           row.Cpu,
-		Memory:        row.Memory,
-		ReleasedAt:    row.ReleasedAt,
-		Reason:        row.Reason,
-		LogsStart:     row.LogsStart,
-		LogsAt:        row.LogsAt,
-		TimeoutMs:     row.TimeoutMs,
-		Node:          row.Node,
-		Owner:         lease.Owner,
-		Epoch:         lease.Epoch,
-	}
+	params := rowOf(r)
+	params.Owner, params.Epoch = lease.Owner, lease.Epoch
 
 	return s.serializable(ctx, func(q *db.Queries) error {
 		created, err := q.CreateExecution(ctx, params)
@@ -191,10 +158,11 @@ func recordsOf(rows []db.Execution) ([]*execution.Record, error) {
 // MAPPING
 // -------------------------------------------------------------------------
 
-// rowOf flattens a record into columns. Zero times and an absent result are
-// nulls. The output is stored apart, so a result's own copy of it is not.
-func rowOf(r *execution.Record) db.Execution {
-	row := db.Execution{
+// rowOf flattens a record into the columns an insert writes, leaving the lease
+// to the caller. Zero times and an absent result are nulls. The output is
+// stored apart, so a result's own copy of it is not.
+func rowOf(r *execution.Record) db.CreateExecutionParams {
+	row := db.CreateExecutionParams{
 		ID:            r.ID.String(),
 		Namespace:     r.Namespace,
 		Job:           r.Job,
@@ -207,7 +175,7 @@ func rowOf(r *execution.Record) db.Execution {
 		Memory:        int64(r.Memory),
 		TimeoutMs:     r.Timeout.Milliseconds(),
 		State:         string(r.State),
-		ProviderID:    r.ProviderID,
+		ProviderID:    storable(r.ProviderID),
 		Failure:       r.Failure,
 		CreatedAt:     r.ID.Created(),
 		StartedAt:     nullTime(r.StartedAt),
@@ -233,7 +201,7 @@ func rowOf(r *execution.Record) db.Execution {
 	}
 
 	row.DurationMs = new(result.Duration.Milliseconds())
-	row.Reason = result.Reason
+	row.Reason = storable(result.Reason)
 
 	if result.ExitCode != nil {
 		row.ExitCode = new(int64(*result.ExitCode))
@@ -316,6 +284,13 @@ func recordOf(row *db.Execution) (*execution.Record, error) {
 	}
 
 	return r, nil
+}
+
+// storable is s as a TEXT column takes it. Postgres refuses NUL and invalid
+// UTF-8 there for good, so a platform's wording could otherwise leave a write
+// retried forever; NUL is dropped and invalid bytes replaced.
+func storable(s string) string {
+	return strings.ToValidUTF8(strings.ReplaceAll(s, "\x00", ""), "�")
 }
 
 // nullTime is nil for the zero time.

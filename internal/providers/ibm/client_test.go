@@ -14,9 +14,9 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/afreidah/vagabond/internal/plugin"
+	"github.com/afreidah/vagabond/internal/providers/providertest"
 )
 
 // -------------------------------------------------------------------------
@@ -29,23 +29,23 @@ func TestSession_ExchangesTheKey(t *testing.T) {
 
 	f, p := newFakeIBM(t)
 
-	f.on("GET "+runPath("run1"), reply(http.StatusOK, jobRunBody("run1", "running", "")))
+	f.Respond("GET "+runPath("run1"), jobRunBody("run1", "running", ""))
 
 	if _, err := p.getJobRun(t.Context(), "run1"); err != nil {
 		t.Fatalf("getJobRun() = %v", err)
 	}
 
-	exchanges := f.requestsTo("POST /identity/token")
+	exchanges := f.Requests("POST /identity/token")
 	if len(exchanges) != 1 {
 		t.Fatalf("%d exchanges, want 1", len(exchanges))
 	}
 
-	form := exchanges[0].form
+	form := exchanges[0].Form
 	if form.Get("grant_type") != "urn:ibm:params:oauth:grant-type:apikey" || form.Get("apikey") != testKey {
 		t.Errorf("form = %v", form)
 	}
 
-	if got := f.requestsTo("GET " + runPath("run1"))[0].header.Get("Authorization"); got != "Bearer tok" {
+	if got := f.Requests("GET " + runPath("run1"))[0].Header.Get("Authorization"); got != "Bearer tok" {
 		t.Errorf("Authorization = %q", got)
 	}
 }
@@ -57,8 +57,8 @@ func TestSession_RefreshesEarly(t *testing.T) {
 	f, p := newFakeIBM(t)
 
 	// Inside tokenEarly, so every call needs a fresh token
-	f.on("POST /identity/token", reply(http.StatusOK, map[string]any{"access_token": "short", "expires_in": 30}))
-	f.on("GET "+runPath("run1"), reply(http.StatusOK, jobRunBody("run1", "running", "")))
+	f.Respond("POST /identity/token", map[string]any{"access_token": "short", "expires_in": 30})
+	f.Respond("GET "+runPath("run1"), jobRunBody("run1", "running", ""))
 
 	for range 2 {
 		if _, err := p.getJobRun(t.Context(), "run1"); err != nil {
@@ -66,7 +66,7 @@ func TestSession_RefreshesEarly(t *testing.T) {
 		}
 	}
 
-	if n := len(f.requestsTo("POST /identity/token")); n != 2 {
+	if n := len(f.Requests("POST /identity/token")); n != 2 {
 		t.Errorf("%d exchanges, want 2", n)
 	}
 }
@@ -82,7 +82,7 @@ func TestSession_DelegatedToken(t *testing.T) {
 		t.Fatalf("delegated() = %q, %v", drt, err)
 	}
 
-	form := f.requestsTo("POST /identity/token")[0].form
+	form := f.Requests("POST /identity/token")[0].Form
 	if form.Get("response_type") != "delegated_refresh_token" || form.Get("receiver_client_ids") != "ce" ||
 		form.Get("delegated_refresh_token_expiry") != "3600" {
 		t.Errorf("form = %v", form)
@@ -95,7 +95,7 @@ func TestSession_DelegatedTokenMissing(t *testing.T) {
 
 	f, p := newFakeIBM(t)
 
-	f.on("POST /identity/token", reply(http.StatusOK, map[string]any{}))
+	f.Respond("POST /identity/token", map[string]any{})
 
 	if _, err := p.Client().iam.delegated(t.Context()); err == nil || plugin.Reroutable(err) {
 		t.Fatalf("delegated() = %v, want an internal failure", err)
@@ -110,7 +110,7 @@ func TestSession_RefusedKeyIsUnauthorized(t *testing.T) {
 	for _, status := range []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden} {
 		f, p := newFakeIBM(t)
 
-		f.on("POST /identity/token", reply(status, map[string]any{
+		f.On("POST /identity/token", providertest.Reply(status, map[string]any{
 			"errorCode":    "BXNIM0415E",
 			"errorMessage": "Provided API key could not be found.",
 		}))
@@ -128,7 +128,7 @@ func TestSession_IAMOutageIsInfrastructure(t *testing.T) {
 
 	f, p := newFakeIBM(t)
 
-	f.on("POST /identity/token", reply(http.StatusServiceUnavailable, map[string]any{}))
+	f.On("POST /identity/token", providertest.Reply(http.StatusServiceUnavailable, map[string]any{}))
 
 	if _, err := p.getJobRun(t.Context(), "run1"); !plugin.Reroutable(err) {
 		t.Fatalf("getJobRun() = %v, want an infrastructure failure", err)
@@ -141,7 +141,7 @@ func TestSession_TokenMissing(t *testing.T) {
 
 	f, p := newFakeIBM(t)
 
-	f.on("POST /identity/token", reply(http.StatusOK, map[string]any{"expires_in": 3600}))
+	f.Respond("POST /identity/token", map[string]any{"expires_in": 3600})
 
 	if _, err := p.getJobRun(t.Context(), "run1"); err == nil || plugin.Reroutable(err) {
 		t.Fatalf("getJobRun() = %v, want an internal failure", err)
@@ -161,24 +161,20 @@ func TestNewSession_RejectsAnEmptyKey(t *testing.T) {
 // CLASSIFICATION
 // -------------------------------------------------------------------------
 
-// Codes for declining work are infrastructure whatever status carries them,
-// with the wait Code Engine asked for.
+// Codes for declining work are infrastructure whatever status carries them.
 func TestClassify_DecliningCodes(t *testing.T) {
 	t.Parallel()
 
 	for _, code := range decliningCodes {
 		f, p := newFakeIBM(t)
 
-		f.on("GET "+runPath("run1"), func(w http.ResponseWriter, _ *http.Request) {
-			w.Header().Set("Retry-After", "7")
-			writeJSON(w, http.StatusBadRequest, v2Error(code, "slow down"))
-		})
+		f.On("GET "+runPath("run1"), providertest.Reply(http.StatusBadRequest, v2Error(code, "slow down")))
 
 		_, err := p.getJobRun(t.Context(), "run1")
 
 		classified, ok := errors.AsType[*plugin.Error](err)
-		if !ok || !classified.Reroutable() || !classified.Retryable || classified.RetryAfter != 7*time.Second {
-			t.Errorf("%s: getJobRun() = %v, want retryable infrastructure after 7s", code, err)
+		if !ok || !classified.Reroutable() {
+			t.Errorf("%s: getJobRun() = %v, want reroutable infrastructure", code, err)
 		}
 	}
 }
@@ -190,7 +186,7 @@ func TestClassify_ForbiddenNamesTheRegion(t *testing.T) {
 
 	f, p := newFakeIBM(t)
 
-	f.on("GET "+runPath("run1"), reply(http.StatusForbidden, v2Error("forbidden", "This action is forbidden.")))
+	f.On("GET "+runPath("run1"), providertest.Reply(http.StatusForbidden, v2Error("forbidden", "This action is forbidden.")))
 
 	_, err := p.getJobRun(t.Context(), "run1")
 	if !errors.Is(err, plugin.ErrUnauthorized) {
@@ -210,7 +206,7 @@ func TestFetch_BoundsTheBody(t *testing.T) {
 
 	f, p := newFakeIBM(t)
 
-	f.on("GET /big", func(w http.ResponseWriter, _ *http.Request) {
+	f.On("GET /big", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write(make([]byte, maxResponse+1024))
 	})
 
@@ -230,7 +226,7 @@ func TestCall_UndecodableAnswer(t *testing.T) {
 
 	f, p := newFakeIBM(t)
 
-	f.on("GET "+runPath("run1"), func(w http.ResponseWriter, _ *http.Request) {
+	f.On("GET "+runPath("run1"), func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("not json"))
 	})
 

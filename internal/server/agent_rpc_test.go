@@ -24,7 +24,6 @@ import (
 	"testing"
 	"time"
 
-	"go.uber.org/mock/gomock"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -101,7 +100,7 @@ func newAgentServer(t *testing.T) *Server {
 
 	reg, led := fixtures(t)
 
-	return New(reg, led, memory.NewExecutions(), NewMockserverJobs(gomock.NewController(t)), memory.NewProviders(), nil)
+	return New(reg, led, memory.NewExecutions(), memory.NewJobs(), memory.NewProviders(), nil)
 }
 
 // serveAgents serves srv's agent listener on a free loopback port, over TLS
@@ -109,13 +108,7 @@ func newAgentServer(t *testing.T) *Server {
 func serveAgents(t *testing.T, srv *Server, tlsConfig *tls.Config) *agentHarness {
 	t.Helper()
 
-	var lc net.ListenConfig
-
-	listener, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-
+	listener := testkit.Loopback(t)
 	if tlsConfig != nil {
 		listener = tls.NewListener(listener, tlsConfig)
 	}
@@ -151,14 +144,7 @@ func serveOn(t *testing.T, srv *Server, listener net.Listener) *agentHarness {
 func flakyLoopback(t *testing.T, failures, drops int32) *flakyListener {
 	t.Helper()
 
-	var lc net.ListenConfig
-
-	inner, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-
-	listener := &flakyListener{Listener: inner}
+	listener := &flakyListener{Listener: testkit.Loopback(t)}
 	listener.failures.Store(failures)
 	listener.drops.Store(drops)
 

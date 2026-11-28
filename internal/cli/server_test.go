@@ -17,6 +17,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/afreidah/vagabond/internal/testkit"
 )
 
 // startServer runs the server command with a temporary configuration, from a
@@ -60,6 +62,21 @@ func TestServer_NoProviders(t *testing.T) {
 	}
 }
 
+// The server and the agent take no arguments, so one is refused rather than
+// ending the flags before it and dropping those after.
+func TestServer_RefusesAnArgument(t *testing.T) {
+	for _, args := range [][]string{
+		{"server", "-dev", "extra"},
+		{"agent", "-pool", "homelab", "extra", "-firecracker"},
+	} {
+		code, _, stderr := run(args...)
+
+		if code != ExitFailure || !strings.Contains(stderr, "This command takes no arguments.") {
+			t.Errorf("%s = %d, stderr:\n%s\nwant the argument refused", strings.Join(args, " "), code, stderr)
+		}
+	}
+}
+
 // A malformed configuration reports why.
 func TestServer_BadConfiguration(t *testing.T) {
 	code, stderr := startServer(t, `provider "broken" { type = }`, "-dev")
@@ -85,7 +102,7 @@ server { agent_bind = "0.0.0.0:0" }
 // An API address already taken stops the server command with why, after it
 // opened the agent listener.
 func TestServer_APIAddressInUse(t *testing.T) {
-	taken := listen(t)
+	taken := testkit.Loopback(t)
 
 	code, stderr := startServer(t, fmt.Sprintf(`
 provider "fn" { type = "fake-function" }
@@ -122,8 +139,8 @@ func TestRunServer_StopsWithEitherPart(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			srv, _ := devFixture(t, `provider "fn" { type = "fake-function" }`)
-			agents := listen(t)
-			api := freeAddress(t)
+			agents := testkit.Loopback(t)
+			api := testkit.FreeAddress(t)
 
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
@@ -144,35 +161,6 @@ func TestRunServer_StopsWithEitherPart(t *testing.T) {
 			}
 		})
 	}
-}
-
-// listen opens a loopback listener on a free port, closed when the test ends.
-// Failing to open one fails the test.
-func listen(t *testing.T) net.Listener {
-	t.Helper()
-
-	var lc net.ListenConfig
-
-	l, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-
-	t.Cleanup(func() { _ = l.Close() })
-
-	return l
-}
-
-// freeAddress is a loopback address nothing listens on, for a server to
-// take.
-func freeAddress(t *testing.T) string {
-	t.Helper()
-
-	l := listen(t)
-	addr := l.Addr().String()
-	_ = l.Close()
-
-	return addr
 }
 
 // accepting waits until addr accepts connections, failing the test after
@@ -210,6 +198,31 @@ func TestLoopback(t *testing.T) {
 		if got := loopback(addr); got != want {
 			t.Errorf("loopback(%q) = %v, want %v", addr, got, want)
 		}
+	}
+}
+
+// A provider's warnings are shown as the server starts, not only beside an
+// error.
+func TestServer_ShowsProviderWarnings(t *testing.T) {
+	t.Setenv("VAGABOND_TEST_IBM_KEY", "an-api-key")
+
+	_, stderr := startServer(t, `
+provider "ibm" {
+  type = "code-engine"
+
+  config {
+    region     = "us-sooth"
+    project_id = "00000000-0000-0000-0000-000000000000"
+  }
+
+  credentials {
+    env = "VAGABOND_TEST_IBM_KEY"
+  }
+}
+`)
+
+	if !strings.Contains(stderr, "Unknown Code Engine region") {
+		t.Errorf("stderr:\n%s\nwant the region warning", stderr)
 	}
 }
 

@@ -14,9 +14,6 @@ package cli
 import (
 	"context"
 	"errors"
-	"os"
-	"os/signal"
-	"syscall"
 
 	"github.com/afreidah/vagabond/internal/api"
 )
@@ -66,7 +63,7 @@ func (c *ExecutionLogsCommand) Run(args []string) int {
 	}
 
 	if follow {
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		ctx, stop := interruptible()
 		defer stop()
 
 		return c.follow(ctx, client, ids[0])

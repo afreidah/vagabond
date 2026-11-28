@@ -3,10 +3,10 @@
 //
 // Author: Alex Freidah
 //
-// The reroute decision is the reason this taxonomy exists, so it is asserted as
-// a property of the class rather than only through examples. The HTTP mapping
-// gets status-by-status coverage because every plugin shares it, and so does
-// the classification of a failed rest call.
+// The reroute decision is the reason this taxonomy exists, so it is asserted
+// on each class as well as on classified errors. The HTTP mapping gets
+// status-by-status coverage because every plugin shares it, and so does the
+// classification of a failed rest call.
 // -------------------------------------------------------------------------------
 
 package plugin
@@ -14,14 +14,13 @@ package plugin
 import (
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/afreidah/vagabond/internal/rest"
+	"github.com/afreidah/vagabond/internal/testkit"
 )
 
 // errUnderlying stands in for whatever a provider SDK returned.
@@ -30,29 +29,6 @@ var errUnderlying = errors.New("connection reset")
 // -------------------------------------------------------------------------
 // CLASSES
 // -------------------------------------------------------------------------
-
-// Only the two recorded classes are valid, matched case-sensitively.
-func TestClass_Valid(t *testing.T) {
-	tests := []struct {
-		name  string
-		input Class
-		want  bool
-	}{
-		{name: "infrastructure", input: ClassInfrastructure, want: true},
-		{name: "internal", input: ClassInternal, want: true},
-		{name: "empty", input: "", want: false},
-		{name: "workload is not an error class", input: "workload", want: false},
-		{name: "case variant", input: "Internal", want: false},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := tt.input.Valid(); got != tt.want {
-				t.Errorf("Class(%q).Valid() = %v, want %v", tt.input, got, tt.want)
-			}
-		})
-	}
-}
 
 // Only infrastructure may be rerouted; an internal failure reproduces wherever
 // it is sent.
@@ -63,43 +39,6 @@ func TestClass_Reroutable(t *testing.T) {
 
 	if ClassInternal.Reroutable() {
 		t.Error("internal failures are reroutable")
-	}
-}
-
-// Exactly one class may be rerouted. If a third ever qualifies, that is a
-// decision to make deliberately rather than inherit.
-func TestClass_OnlyOneClassIsReroutable(t *testing.T) {
-	count := 0
-
-	for _, c := range Classes() {
-		if c.Reroutable() {
-			count++
-		}
-	}
-
-	if count != 1 {
-		t.Errorf("%d classes are reroutable, want exactly 1", count)
-	}
-}
-
-// String returns the persisted spelling of each class.
-func TestClass_String(t *testing.T) {
-	if got := ClassInfrastructure.String(); got != "infrastructure" {
-		t.Errorf("ClassInfrastructure.String() = %q, want %q", got, "infrastructure")
-	}
-
-	if got := ClassInternal.String(); got != "internal" {
-		t.Errorf("ClassInternal.String() = %q, want %q", got, "internal")
-	}
-}
-
-// A caller mutating the returned slice cannot reach the package vocabulary.
-func TestClasses_ReturnsCopy(t *testing.T) {
-	first := Classes()
-	first[0] = "mutated"
-
-	if Classes()[0] == "mutated" {
-		t.Error("Classes() exposed the package-level vocabulary to mutation")
 	}
 }
 
@@ -127,13 +66,13 @@ func TestError_UnwrapsToCause(t *testing.T) {
 	}
 }
 
-// errors.As recovers the *Error and its class from a plain error value.
+// errors.AsType recovers the *Error and its class from a plain error value.
 func TestError_AsRecoversClassification(t *testing.T) {
 	var err error = Internal(errUnderlying)
 
-	var provider *Error
-	if !errors.As(err, &provider) {
-		t.Fatalf("errors.As did not yield *Error, got %T", err)
+	provider, ok := errors.AsType[*Error](err)
+	if !ok {
+		t.Fatalf("errors.AsType did not yield *Error, got %T", err)
 	}
 
 	if provider.Class != ClassInternal {
@@ -141,25 +80,15 @@ func TestError_AsRecoversClassification(t *testing.T) {
 	}
 }
 
-// The message names the class, provider, operation and cause.
-func TestError_MessageNamesProviderAndOp(t *testing.T) {
-	err := Infrastructure(errUnderlying).WithContext("ibm-code-engine", "submit")
-	msg := err.Error()
-
-	for _, want := range []string{"infrastructure", "ibm-code-engine", "submit", "connection reset"} {
-		if !strings.Contains(msg, want) {
-			t.Errorf("message %q does not contain %q", msg, want)
-		}
+// The message names the class and then the cause, or the class alone when
+// there is no cause.
+func TestError_Message(t *testing.T) {
+	if got, want := Infrastructure(errUnderlying).Error(), "infrastructure failure: connection reset"; got != want {
+		t.Errorf("Error() = %q, want %q", got, want)
 	}
-}
 
-// Context is filled in by the dispatcher on the way out, so an error built by a
-// plugin without it is still well formed.
-func TestError_MessageWithoutContext(t *testing.T) {
-	err := Internal(errUnderlying)
-
-	if msg := err.Error(); !strings.Contains(msg, "internal") {
-		t.Errorf("message %q does not name the class", msg)
+	if got, want := Internal(nil).Error(), "internal failure"; got != want {
+		t.Errorf("Error() = %q, want %q", got, want)
 	}
 }
 
@@ -167,29 +96,21 @@ func TestError_MessageWithoutContext(t *testing.T) {
 // CONSTRUCTORS
 // -------------------------------------------------------------------------
 
-// An internal failure must never be retried: the same request produces the same
-// failure wherever it goes.
-func TestInternal_IsNeverRetryable(t *testing.T) {
-	err := Internal(errUnderlying)
-
-	if err.Retryable {
-		t.Error("an internal failure is marked retryable")
+// An internal failure is never rerouted: the same request produces the same
+// failure wherever it goes. An error nobody classified is not rerouted either.
+func TestInternal_IsNeverReroutable(t *testing.T) {
+	if Internal(errUnderlying).Reroutable() || Reroutable(Internal(errUnderlying)) {
+		t.Error("an internal failure is marked reroutable")
 	}
 
-	if err.Reroutable() {
-		t.Error("an internal failure is marked reroutable")
+	if Reroutable(errUnderlying) {
+		t.Error("an unclassified error is marked reroutable")
 	}
 }
 
-// An infrastructure failure is both retryable and reroutable.
-func TestInfrastructure_IsRetryable(t *testing.T) {
-	err := Infrastructure(errUnderlying)
-
-	if !err.Retryable {
-		t.Error("an infrastructure failure is not marked retryable")
-	}
-
-	if !err.Reroutable() {
+// An infrastructure failure is reroutable, also once wrapped.
+func TestInfrastructure_IsReroutable(t *testing.T) {
+	if !Reroutable(fmt.Errorf("submit: %w", Infrastructure(errUnderlying))) {
 		t.Error("an infrastructure failure is not reroutable")
 	}
 }
@@ -198,55 +119,29 @@ func TestInfrastructure_IsRetryable(t *testing.T) {
 // HTTP CLASSIFICATION
 // -------------------------------------------------------------------------
 
-// Each status maps to the class and retryability ClassifyHTTP documents.
+// Each status maps to the class ClassifyHTTP documents.
 func TestClassifyHTTP(t *testing.T) {
 	tests := []struct {
-		name          string
-		status        int
-		wantClass     Class
-		wantRetryable bool
+		name      string
+		status    int
+		wantClass Class
 	}{
 		{name: "bad request is our fault", status: http.StatusBadRequest, wantClass: ClassInternal},
 		{name: "unauthorized is our fault", status: http.StatusUnauthorized, wantClass: ClassInternal},
 		{name: "not found is our fault", status: http.StatusNotFound, wantClass: ClassInternal},
 		{name: "unprocessable is our fault", status: http.StatusUnprocessableEntity, wantClass: ClassInternal},
-
-		{
-			name: "request timeout is the provider declining", status: http.StatusRequestTimeout,
-			wantClass: ClassInfrastructure, wantRetryable: true,
-		},
-		{
-			name: "rate limited is the provider declining", status: http.StatusTooManyRequests,
-			wantClass: ClassInfrastructure, wantRetryable: true,
-		},
-		{
-			name: "internal server error is theirs", status: http.StatusInternalServerError,
-			wantClass: ClassInfrastructure, wantRetryable: true,
-		},
-		{
-			name: "service unavailable is theirs", status: http.StatusServiceUnavailable,
-			wantClass: ClassInfrastructure, wantRetryable: true,
-		},
-		{
-			name: "gateway timeout is theirs", status: http.StatusGatewayTimeout,
-			wantClass: ClassInfrastructure, wantRetryable: true,
-		},
-		{
-			name: "an unrecognized status is not evidence of our bug", status: 0,
-			wantClass: ClassInfrastructure, wantRetryable: true,
-		},
+		{name: "request timeout is the provider declining", status: http.StatusRequestTimeout, wantClass: ClassInfrastructure},
+		{name: "rate limited is the provider declining", status: http.StatusTooManyRequests, wantClass: ClassInfrastructure},
+		{name: "internal server error is theirs", status: http.StatusInternalServerError, wantClass: ClassInfrastructure},
+		{name: "service unavailable is theirs", status: http.StatusServiceUnavailable, wantClass: ClassInfrastructure},
+		{name: "gateway timeout is theirs", status: http.StatusGatewayTimeout, wantClass: ClassInfrastructure},
+		{name: "an unrecognized status is not evidence of our bug", status: 0, wantClass: ClassInfrastructure},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := ClassifyHTTP(tt.status, 0, errUnderlying)
-
-			if err.Class != tt.wantClass {
+			if err := ClassifyHTTP(tt.status, errUnderlying); err.Class != tt.wantClass {
 				t.Errorf("Class = %q, want %q", err.Class, tt.wantClass)
-			}
-
-			if err.Retryable != tt.wantRetryable {
-				t.Errorf("Retryable = %v, want %v", err.Retryable, tt.wantRetryable)
 			}
 		})
 	}
@@ -255,15 +150,15 @@ func TestClassifyHTTP(t *testing.T) {
 // A 404 stays internal and is marked, so a plugin can tell a missing resource
 // from a failed request. Only a 404 is marked.
 func TestClassifyHTTP_NotFoundIsMarked(t *testing.T) {
-	if err := ClassifyHTTP(http.StatusNotFound, 0, errUnderlying); !errors.Is(err, ErrNotFound) {
+	if err := ClassifyHTTP(http.StatusNotFound, errUnderlying); !errors.Is(err, ErrNotFound) {
 		t.Errorf("ClassifyHTTP(404) = %v, want ErrNotFound", err)
 	}
 
-	if err := ClassifyHTTP(http.StatusForbidden, 0, errUnderlying); errors.Is(err, ErrNotFound) {
+	if err := ClassifyHTTP(http.StatusForbidden, errUnderlying); errors.Is(err, ErrNotFound) {
 		t.Errorf("ClassifyHTTP(403) = %v, marked ErrNotFound", err)
 	}
 
-	if err := ClassifyHTTP(http.StatusNotFound, 0, errUnderlying); !errors.Is(err, errUnderlying) {
+	if err := ClassifyHTTP(http.StatusNotFound, errUnderlying); !errors.Is(err, errUnderlying) {
 		t.Errorf("ClassifyHTTP(404) = %v, lost the underlying error", err)
 	}
 }
@@ -272,31 +167,13 @@ func TestClassifyHTTP_NotFoundIsMarked(t *testing.T) {
 // nothing else is.
 func TestClassifyHTTP_UnauthorizedIsMarked(t *testing.T) {
 	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
-		if err := ClassifyHTTP(status, 0, errUnderlying); !errors.Is(err, ErrUnauthorized) {
+		if err := ClassifyHTTP(status, errUnderlying); !errors.Is(err, ErrUnauthorized) {
 			t.Errorf("ClassifyHTTP(%d) = %v, want ErrUnauthorized", status, err)
 		}
 	}
 
-	if err := ClassifyHTTP(http.StatusBadRequest, 0, errUnderlying); errors.Is(err, ErrUnauthorized) {
+	if err := ClassifyHTTP(http.StatusBadRequest, errUnderlying); errors.Is(err, ErrUnauthorized) {
 		t.Errorf("ClassifyHTTP(400) = %v, marked ErrUnauthorized", err)
-	}
-}
-
-// A 400 must never be retried, which is why Retryable is independent of Class.
-func TestClassifyHTTP_BadRequestIsNotRetryable(t *testing.T) {
-	err := ClassifyHTTP(http.StatusBadRequest, 0, errUnderlying)
-
-	if err.Retryable {
-		t.Error("a 400 is marked retryable")
-	}
-}
-
-// The Retry-After hint has to survive, or every plugin reimplements backoff.
-func TestClassifyHTTP_CarriesRetryAfter(t *testing.T) {
-	err := ClassifyHTTP(http.StatusTooManyRequests, 30*time.Second, errUnderlying)
-
-	if err.RetryAfter != 30*time.Second {
-		t.Errorf("RetryAfter = %v, want 30s", err.RetryAfter)
 	}
 }
 
@@ -345,17 +222,9 @@ func TestClassifyResponse(t *testing.T) {
 func unreachable(t *testing.T) error {
 	t.Helper()
 
-	var lc net.ListenConfig
+	addr := testkit.FreeAddress(t)
 
-	l, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-
-	addr := l.Addr().String()
-	_ = l.Close()
-
-	err = rest.Call(t.Context(), http.DefaultClient, &rest.Request{Method: http.MethodGet, URL: "http://" + addr}, nil)
+	err := rest.Call(t.Context(), http.DefaultClient, &rest.Request{Method: http.MethodGet, URL: "http://" + addr}, nil)
 	if !errors.Is(err, rest.ErrUnreachable) {
 		t.Fatalf("a call to a closed port = %v, want ErrUnreachable", err)
 	}
@@ -365,7 +234,7 @@ func unreachable(t *testing.T) error {
 
 // The message carries the status and the cause stays reachable.
 func TestClassifyHTTP_PreservesStatusAndCause(t *testing.T) {
-	err := ClassifyHTTP(http.StatusServiceUnavailable, 0, errUnderlying)
+	err := ClassifyHTTP(http.StatusServiceUnavailable, errUnderlying)
 
 	if !strings.Contains(err.Error(), "503") {
 		t.Errorf("message %q does not carry the status", err)
@@ -379,8 +248,8 @@ func TestClassifyHTTP_PreservesStatusAndCause(t *testing.T) {
 // A resource the platform says is gone is no error; any other failure, and
 // success, come back unchanged.
 func TestIgnoreNotFound(t *testing.T) {
-	gone := ClassifyHTTP(http.StatusNotFound, 0, errors.New("no such job"))
-	refused := ClassifyHTTP(http.StatusForbidden, 0, errors.New("denied"))
+	gone := ClassifyHTTP(http.StatusNotFound, errors.New("no such job"))
+	refused := ClassifyHTTP(http.StatusForbidden, errors.New("denied"))
 
 	if err := IgnoreNotFound(gone); err != nil {
 		t.Errorf("IgnoreNotFound(404) = %v, want nil", err)

@@ -10,11 +10,7 @@
 
 package job
 
-import (
-	"errors"
-	"strings"
-	"testing"
-)
+import "testing"
 
 // The exact set, in order. A failure means the published vocabulary changed.
 func TestOperators_ExactVocabulary(t *testing.T) {
@@ -115,88 +111,6 @@ func TestOperator_Presence(t *testing.T) {
 		if op.Presence() {
 			t.Errorf("%q reports as a presence operator", op)
 		}
-	}
-}
-
-// The set_contains spelling parses to OperatorSetContains.
-func TestParseOperator(t *testing.T) {
-	got, err := ParseOperator("set_contains")
-	if err != nil {
-		t.Fatalf("ParseOperator returned unexpected error: %v", err)
-	}
-
-	if got != OperatorSetContains {
-		t.Errorf("ParseOperator = %q, want %q", got, OperatorSetContains)
-	}
-}
-
-// An operator outside the vocabulary fails with ErrUnknownOperator.
-func TestParseOperator_Invalid(t *testing.T) {
-	for _, input := range []string{"", "equals", "=~", "contains"} {
-		t.Run(input, func(t *testing.T) {
-			got, err := ParseOperator(input)
-			if err == nil {
-				t.Fatalf("ParseOperator(%q) = %q, want error", input, got)
-			}
-
-			if !errors.Is(err, ErrUnknownOperator) {
-				t.Errorf("error does not wrap ErrUnknownOperator: %v", err)
-			}
-		})
-	}
-}
-
-// The message reaches an author editing a job file, and the correction is
-// almost always a spelling they can take off the list.
-func TestOperator_ErrorListsVocabulary(t *testing.T) {
-	_, err := ParseOperator("contains")
-	if err == nil {
-		t.Fatal("ParseOperator(\"contains\") returned no error")
-	}
-
-	for _, op := range Operators() {
-		if !strings.Contains(err.Error(), op.String()) {
-			t.Errorf("error %q omits valid operator %q", err, op)
-		}
-	}
-}
-
-// Every operator survives a MarshalText and UnmarshalText round trip.
-func TestOperator_TextRoundTrip(t *testing.T) {
-	for _, want := range Operators() {
-		t.Run(want.String(), func(t *testing.T) {
-			encoded, err := want.MarshalText()
-			if err != nil {
-				t.Fatalf("MarshalText() returned unexpected error: %v", err)
-			}
-
-			var got Operator
-			if err := got.UnmarshalText(encoded); err != nil {
-				t.Fatalf("UnmarshalText(%q) returned unexpected error: %v", encoded, err)
-			}
-
-			if got != want {
-				t.Errorf("round trip produced %q, want %q", got, want)
-			}
-		})
-	}
-}
-
-// The zero value is not an operator and does not marshal.
-func TestOperator_MarshalTextRejectsZeroValue(t *testing.T) {
-	var o Operator
-
-	if _, err := o.MarshalText(); err == nil {
-		t.Error("MarshalText() accepted the zero-value Operator")
-	}
-}
-
-// Unmarshalling an unknown operator fails with ErrUnknownOperator.
-func TestOperator_UnmarshalTextRejectsUnknown(t *testing.T) {
-	var o Operator
-
-	if err := o.UnmarshalText([]byte("regexp")); !errors.Is(err, ErrUnknownOperator) {
-		t.Errorf("error = %v, want ErrUnknownOperator", err)
 	}
 }
 

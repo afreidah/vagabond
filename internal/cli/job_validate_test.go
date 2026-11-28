@@ -71,13 +71,15 @@ func TestJobValidate_ValidFile(t *testing.T) {
 
 // A file that does not exist fails with a read error, not a parse error.
 func TestJobValidate_MissingFile(t *testing.T) {
-	code, _, stderr := run("job", "validate", filepath.Join(t.TempDir(), "absent.hcl"))
+	path := filepath.Join(t.TempDir(), "absent.hcl")
+
+	code, _, stderr := run("job", "validate", path)
 
 	if code != ExitFailure {
 		t.Errorf("exit code = %d, want %d", code, ExitFailure)
 	}
 
-	if !strings.Contains(stderr, "Cannot read job file") {
+	if !strings.Contains(stderr, "reading "+path) {
 		t.Errorf("stderr does not explain the read failure:\n%s", stderr)
 	}
 }

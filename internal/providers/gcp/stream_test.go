@@ -18,13 +18,12 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/afreidah/vagabond/internal/plugin"
+	"github.com/afreidah/vagabond/internal/providers/providertest"
 )
 
 // -------------------------------------------------------------------------
@@ -34,110 +33,48 @@ import (
 // testFilter is the filter every list and tail here asks for.
 const testFilter = `resource.type="cloud_run_job" resource.labels.job_name="vagabond-test"`
 
-// fakeLogging answers entries:list with pages in turn, the last repeating, and
-// entries:tail with one canned stream, held open until the request ends when
-// hold is set. Safe for the concurrent requests a capture makes.
-type fakeLogging struct {
-	mu         sync.Mutex
-	pages      []any
-	tail       string
-	hold       bool
-	listStatus int // when set, entries:list is refused with it
-	tailStatus int // when set, entries:tail is refused with it
-	tailBody   []byte
-	lists      []map[string]any // the body of each entries:list request
-}
+// The two Cloud Logging routes a capture calls.
+const (
+	listRoute = "POST /v2/entries:list"
+	tailRoute = "POST /v2/entries:tail"
+)
 
-// ServeHTTP answers the two routes and records what they were sent.
-func (f *fakeLogging) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	body, _ := io.ReadAll(r.Body)
-
-	w.Header().Set("Content-Type", "application/json")
-
-	switch r.URL.Path {
-	case "/v2/entries:tail":
-		f.serveTail(w, r, body)
-	case "/v2/entries:list":
-		f.serveList(w, body)
-	default:
-		w.WriteHeader(http.StatusNotFound)
-	}
-}
-
-// serveTail writes the canned tail, then holds the response open when asked,
-// outside the lock so the lists a capture makes meanwhile are answered.
-func (f *fakeLogging) serveTail(w http.ResponseWriter, r *http.Request, body []byte) {
-	f.mu.Lock()
-	f.tailBody = body
-	status, tail, hold := f.tailStatus, f.tail, f.hold
-	f.mu.Unlock()
-
-	if status != 0 {
-		w.WriteHeader(status)
-		_, _ = io.WriteString(w, `{"error":{"message":"refused"}}`)
-
-		return
-	}
-
-	_, _ = io.WriteString(w, tail)
-	_ = http.NewResponseController(w).Flush()
-
-	if hold {
-		<-r.Context().Done()
-	}
-}
-
-// serveList answers with the next page, recording the request.
-func (f *fakeLogging) serveList(w http.ResponseWriter, body []byte) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	var request map[string]any
-	_ = json.Unmarshal(body, &request)
-
-	f.lists = append(f.lists, request)
-
-	if f.listStatus != 0 {
-		w.WriteHeader(f.listStatus)
-		_, _ = io.WriteString(w, `{"error":{"message":"refused"}}`)
-
-		return
-	}
-
-	_ = json.NewEncoder(w).Encode(f.pages[min(len(f.lists), len(f.pages))-1])
-}
-
-// listed is how many list requests f has answered.
-func (f *fakeLogging) listed() int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	return len(f.lists)
-}
-
-// tailed is the body of the tail request f was sent, nil when none was.
-func (f *fakeLogging) tailed() []byte {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	return f.tailBody
-}
-
-// newLogging starts f and an API reading logs from it, its requests unsigned
-// since the fake needs no auth, and its captures not waiting to settle.
-func newLogging(t *testing.T, f *fakeLogging) *API {
+// newLogging starts a fake Cloud Logging listing pages in turn, the last
+// repeating, and an API reading logs from it, its requests unsigned since the
+// fake needs no auth, and its captures not waiting to settle.
+func newLogging(t *testing.T, pages ...any) (*providertest.Fake, *API) {
 	t.Helper()
 
-	server := httptest.NewServer(f)
-	t.Cleanup(server.Close)
+	f := providertest.New(t)
+	f.Respond(listRoute, pages...)
 
 	client, diags := plugin.NewCredentialed(t.Context(), "gcp", nil,
-		func(context.Context, []byte) (*http.Client, error) { return server.Client(), nil })
+		func(context.Context, []byte) (*http.Client, error) { return f.Client(), nil })
 	if diags.HasErrors() {
 		t.Fatalf("NewCredentialed() = %s", diags.Error())
 	}
 
-	return &API{Credentialed: client, Config: &Config{Project: "test-project"}, LogsURL: server.URL, name: "gcp"}
+	return f, &API{Credentialed: client, Config: &Config{Project: "test-project"}, LogsURL: f.URL, name: "gcp"}
+}
+
+// tailing answers a tail with text, flushed so the capture reads it at once,
+// then holds the response open until the request ends when hold is set, as a
+// live tail does.
+func tailing(text string, hold bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, text)
+		_ = http.NewResponseController(w).Flush()
+
+		if hold {
+			<-r.Context().Done()
+		}
+	}
+}
+
+// refusal answers with status and an error shaped the way Google sends one,
+// for a list or tail Google refuses.
+func refusal(status int) http.HandlerFunc {
+	return providertest.Reply(status, map[string]any{"error": map[string]any{"message": "refused"}})
 }
 
 // keyed is one entry as Cloud Logging returns it, with its identity.
@@ -158,14 +95,6 @@ func tailOf(t *testing.T, entries ...any) string {
 	return "[" + string(encoded)
 }
 
-// ended is an ended that has closed, for a capture of a finished run.
-func ended() <-chan struct{} {
-	ch := make(chan struct{})
-	close(ch)
-
-	return ch
-}
-
 // holding is a memory log already holding text.
 func holding(text string) *plugin.MemoryLog {
 	log := &plugin.MemoryLog{}
@@ -173,14 +102,6 @@ func holding(text string) *plugin.MemoryLog {
 
 	return log
 }
-
-// brokenLog is a log every write to fails, as one whose lease moved does.
-type brokenLog struct {
-	plugin.MemoryLog
-}
-
-// Write fails.
-func (*brokenLog) Write([]byte) (int, error) { return 0, errors.New("lease moved") }
 
 // -------------------------------------------------------------------------
 // CAPTURING
@@ -192,19 +113,16 @@ func (*brokenLog) Write([]byte) (int, error) { return 0, errors.New("lease moved
 func TestCaptureEntries_CatchesUpTailsAndSettles(t *testing.T) {
 	t.Parallel()
 
-	f := &fakeLogging{
-		pages: []any{
-			page("", keyed("one", "1"), keyed("two", "2")),
-			page("", keyed("one", "1"), keyed("two", "2"), keyed("three", "3"), keyed("late", "5")),
-		},
-		tail: tailOf(t, keyed("two", "2"), entry(""), keyed("three", "3")),
-		hold: true,
-	}
+	f, a := newLogging(t,
+		page("", keyed("one", "1"), keyed("two", "2")),
+		page("", keyed("one", "1"), keyed("two", "2"), keyed("three", "3"), keyed("late", "5")),
+	)
+	f.On(tailRoute, tailing(tailOf(t, keyed("two", "2"), entry(""), keyed("three", "3")), true))
 
 	log, end := &plugin.MemoryLog{}, make(chan struct{})
 	done := make(chan error, 1)
 
-	go func() { done <- newLogging(t, f).CaptureEntries(t.Context(), testFilter, log, end) }()
+	go func() { done <- a.CaptureEntries(t.Context(), testFilter, log, end) }()
 
 	// The tail's last line is in before the run ends
 	for deadline := time.Now().Add(5 * time.Second); !strings.HasSuffix(log.String(), "three\n"); {
@@ -257,14 +175,14 @@ func TestCaptureEntries_ResumesFromTheLog(t *testing.T) {
 			t.Parallel()
 
 			log := holding(tc.held)
-			f := &fakeLogging{pages: []any{page("", tc.entries...)}}
+			f, a := newLogging(t, page("", tc.entries...))
 
-			if err := newLogging(t, f).CaptureEntries(t.Context(), testFilter, log, ended()); err != nil || log.String() != tc.want {
+			if err := a.CaptureEntries(t.Context(), testFilter, log, plugin.Finished()); err != nil || log.String() != tc.want {
 				t.Errorf("CaptureEntries() = %q, %v; want %q", log.String(), err, tc.want)
 			}
 
-			if f.listed() != 1 || f.tailed() != nil {
-				t.Errorf("made %d lists and tailed %t, want one list and no tail", f.listed(), f.tailed() != nil)
+			if lists, tails := len(f.Requests(listRoute)), len(f.Requests(tailRoute)); lists != 1 || tails != 0 {
+				t.Errorf("made %d lists and %d tails, want one list and no tail", lists, tails)
 			}
 		})
 	}
@@ -288,9 +206,10 @@ func TestCaptureEntries_ReportsAnEndedTail(t *testing.T) {
 			t.Parallel()
 
 			log := &plugin.MemoryLog{}
-			f := &fakeLogging{pages: []any{page("", keyed("one", "1"))}, tail: tc.tail}
+			f, a := newLogging(t, page("", keyed("one", "1")))
+			f.On(tailRoute, tailing(tc.tail, false))
 
-			err := newLogging(t, f).CaptureEntries(t.Context(), testFilter, log, make(chan struct{}))
+			err := a.CaptureEntries(t.Context(), testFilter, log, make(chan struct{}))
 			if err == nil || !strings.Contains(err.Error(), tc.want) || classOf(err) != plugin.ClassInfrastructure {
 				t.Errorf("CaptureEntries() = %v, want an Infrastructure error saying %q", err, tc.want)
 			}
@@ -307,13 +226,17 @@ func TestCaptureEntries_ReportsAnEndedTail(t *testing.T) {
 func TestCaptureEntries_SendsAnArrayBody(t *testing.T) {
 	t.Parallel()
 
-	f := &fakeLogging{pages: []any{page("")}, tail: `[]`}
+	f, a := newLogging(t, page(""))
+	f.On(tailRoute, tailing(`[]`, false))
 
-	_ = newLogging(t, f).CaptureEntries(t.Context(), testFilter, &plugin.MemoryLog{}, make(chan struct{}))
+	_ = a.CaptureEntries(t.Context(), testFilter, &plugin.MemoryLog{}, make(chan struct{}))
+
+	// The tail is opened first, before any list
+	tail := f.Request(0)
 
 	var decoded []map[string]any
-	if err := json.Unmarshal(f.tailed(), &decoded); err != nil || len(decoded) != 1 {
-		t.Fatalf("tail body = %s, want an array of one request", f.tailed())
+	if err := json.Unmarshal(tail.Raw, &decoded); tail.Path != "/v2/entries:tail" || err != nil || len(decoded) != 1 {
+		t.Fatalf("first request = %s %s, want the tail, an array of one request", tail.Path, tail.Raw)
 	}
 
 	if got := decoded[0]["bufferWindow"]; got != bufferWindow {
@@ -329,15 +252,16 @@ func TestCaptureEntries_SendsAnArrayBody(t *testing.T) {
 func TestCaptureEntries_ClassifiesAFailedOpen(t *testing.T) {
 	t.Parallel()
 
-	f := &fakeLogging{tailStatus: http.StatusForbidden}
+	f, a := newLogging(t)
+	f.On(tailRoute, refusal(http.StatusForbidden))
 
-	err := newLogging(t, f).CaptureEntries(t.Context(), testFilter, &plugin.MemoryLog{}, make(chan struct{}))
+	err := a.CaptureEntries(t.Context(), testFilter, &plugin.MemoryLog{}, make(chan struct{}))
 	if !errors.Is(err, plugin.ErrUnauthorized) {
 		t.Fatalf("CaptureEntries() = %v, want the refusal", err)
 	}
 
-	if f.listed() != 0 {
-		t.Errorf("listed %d pages, want only the tail opened", f.listed())
+	if n := len(f.Requests(listRoute)); n != 0 {
+		t.Errorf("listed %d pages, want only the tail opened", n)
 	}
 }
 
@@ -345,18 +269,47 @@ func TestCaptureEntries_ClassifiesAFailedOpen(t *testing.T) {
 func TestCaptureEntries_ReportsAFailedCatchUp(t *testing.T) {
 	t.Parallel()
 
-	refused := &fakeLogging{listStatus: http.StatusTooManyRequests}
+	f, refused := newLogging(t)
+	f.On(listRoute, refusal(http.StatusTooManyRequests))
 
-	err := newLogging(t, refused).CaptureEntries(t.Context(), testFilter, &plugin.MemoryLog{}, ended())
+	err := refused.CaptureEntries(t.Context(), testFilter, &plugin.MemoryLog{}, plugin.Finished())
 	if classOf(err) != plugin.ClassInfrastructure {
 		t.Errorf("CaptureEntries() with the list refused = %v, want an Infrastructure error", err)
 	}
 
-	endless := &fakeLogging{pages: []any{page("more")}}
+	_, endless := newLogging(t, page("more"))
 
-	err = newLogging(t, endless).CaptureEntries(t.Context(), testFilter, &plugin.MemoryLog{}, ended())
+	err = endless.CaptureEntries(t.Context(), testFilter, &plugin.MemoryLog{}, plugin.Finished())
 	if !errors.Is(err, errPageCap) || classOf(err) != plugin.ClassInfrastructure {
 		t.Errorf("CaptureEntries() at the page cap = %v, want an Infrastructure error wrapping errPageCap", err)
+	}
+}
+
+// A log too long for one catch-up does not stop the tail: what is logged while
+// the run runs is still captured, and only the last catch-up reports the cap.
+func TestCaptureEntries_TailsPastAPageCap(t *testing.T) {
+	t.Parallel()
+
+	f, a := newLogging(t, page("more"))
+	f.On(tailRoute, tailing(tailOf(t, keyed("new", "9")), true))
+
+	log, end := &plugin.MemoryLog{}, make(chan struct{})
+	done := make(chan error, 1)
+
+	go func() { done <- a.CaptureEntries(t.Context(), testFilter, log, end) }()
+
+	for deadline := time.Now().Add(5 * time.Second); log.String() != "new\n"; {
+		if time.Now().After(deadline) {
+			t.Fatalf("the tail's line never arrived: %q", log.String())
+		}
+
+		time.Sleep(time.Millisecond)
+	}
+
+	close(end)
+
+	if err := <-done; !errors.Is(err, errPageCap) {
+		t.Errorf("CaptureEntries() = %v, want the last catch-up's errPageCap", err)
 	}
 }
 
@@ -365,11 +318,17 @@ func TestCaptureEntries_ReportsAFailedCatchUp(t *testing.T) {
 func TestCaptureEntries_ReportsAFailedWrite(t *testing.T) {
 	t.Parallel()
 
-	for name, f := range map[string]*fakeLogging{
-		"catch-up": {pages: []any{page("", keyed("one", "1"))}, tail: `[]`},
-		"tail":     {pages: []any{page("")}, tail: tailOf(t, keyed("one", "1")), hold: true},
+	for name, tc := range map[string]struct {
+		page any
+		tail http.HandlerFunc
+	}{
+		"catch-up": {page("", keyed("one", "1")), tailing(`[]`, false)},
+		"tail":     {page(""), tailing(tailOf(t, keyed("one", "1")), true)},
 	} {
-		err := newLogging(t, f).CaptureEntries(t.Context(), testFilter, &brokenLog{}, make(chan struct{}))
+		f, a := newLogging(t, tc.page)
+		f.On(tailRoute, tc.tail)
+
+		err := a.CaptureEntries(t.Context(), testFilter, &plugin.BrokenLog{}, make(chan struct{}))
 		if classOf(err) != plugin.ClassInternal {
 			t.Errorf("%s: CaptureEntries() = %v, want an Internal error", name, err)
 		}
@@ -383,10 +342,10 @@ func TestCaptureEntries_EndsWithItsContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	a := newLogging(t, &fakeLogging{pages: []any{page("")}})
+	_, a := newLogging(t, page(""))
 	a.Settle = time.Hour
 
-	if err := a.CaptureEntries(ctx, testFilter, &plugin.MemoryLog{}, ended()); !errors.Is(err, context.Canceled) {
+	if err := a.CaptureEntries(ctx, testFilter, &plugin.MemoryLog{}, plugin.Finished()); !errors.Is(err, context.Canceled) {
 		t.Errorf("CaptureEntries() = %v, want context.Canceled", err)
 	}
 }

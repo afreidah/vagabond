@@ -15,7 +15,6 @@ package cli
 import (
 	"context"
 	"crypto/tls"
-	"net"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -25,6 +24,7 @@ import (
 	"github.com/afreidah/vagabond/internal/nodes"
 	"github.com/afreidah/vagabond/internal/registry"
 	"github.com/afreidah/vagabond/internal/server"
+	"github.com/afreidah/vagabond/internal/testkit"
 	"github.com/afreidah/vagabond/internal/tlsconfig"
 	"github.com/afreidah/vagabond/internal/tlsconfig/tlstest"
 )
@@ -62,12 +62,7 @@ func serveTLS(t *testing.T, cfg string, ca *tlstest.CA) *testServer {
 		t.Fatalf("Server() = %v", err)
 	}
 
-	var lc net.ListenConfig
-
-	listener, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
+	listener := testkit.Loopback(t)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)

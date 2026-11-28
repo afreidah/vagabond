@@ -112,7 +112,7 @@ window.vagabondDiagram = {
     NOCAND: {
       title: 'ErrNoCandidates',
       badge: 'reject', badgeText: 'no candidates',
-      body: '<p><code>no provider can run this task</code>. Either admission admitted nothing, or every admitted provider refused the reservation, so nothing was submitted.</p><p>The task outcome carries the admission rejections, so a task with nowhere to run explains itself the way a plan does.</p>'
+      body: '<p><code>no provider can run this task</code>. Either admission admitted nothing, or every admitted provider refused the reservation, so nothing was submitted.</p><p>When admission admitted nothing, the error names each provider&rsquo;s rejection as <code>&lt;provider&gt; (&lt;reason&gt;): &lt;detail&gt;</code>, so a task with nowhere to run explains itself the way a plan does.</p>'
     },
     RANK: {
       title: 'Ranking',

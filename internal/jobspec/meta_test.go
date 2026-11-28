@@ -14,10 +14,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/hashicorp/hcl/v2"
-	"github.com/hashicorp/hcl/v2/hclsyntax"
-
 	"github.com/afreidah/vagabond/internal/ptr"
+	"github.com/afreidah/vagabond/internal/testkit"
 )
 
 // -------------------------------------------------------------------------
@@ -50,65 +48,52 @@ job "build" {
 }
 `
 
-// bodyOf parses src into an hcl.Body, failing the test on a syntax error.
-func bodyOf(t *testing.T, src string) hcl.Body {
-	t.Helper()
-
-	f, diags := hclsyntax.ParseConfig([]byte(src), "test.vagabond.hcl", hcl.InitialPos)
-	if diags.HasErrors() {
-		t.Fatalf("parsing: %s", diags.Error())
-	}
-
-	return f.Body
-}
-
 // -------------------------------------------------------------------------
 // DECLARED METADATA
 // -------------------------------------------------------------------------
 
 // A job's required keys are read along with the range that declared them.
-func TestRequiredMeta(t *testing.T) {
-	required, diags := RequiredMeta(bodyOf(t, parameterizedJob))
+func TestDeclarations(t *testing.T) {
+	decls, diags := declarations(testkit.Body(t, parameterizedJob))
 	if diags.HasErrors() {
-		t.Fatalf("RequiredMeta returned diagnostics: %s", diags.Error())
+		t.Fatalf("declarations() = %s", diags.Error())
 	}
 
-	if len(required) != 1 {
-		t.Fatalf("recorded %d requirements, want 1", len(required))
+	if len(decls) != 1 {
+		t.Fatalf("read %d declarations, want 1", len(decls))
 	}
 
-	req := required[0]
+	d := decls[0]
 
-	if req.Job != "build" {
-		t.Errorf("Job = %q, want build", req.Job)
+	if d.Job != "build" || !d.Parameterized {
+		t.Errorf("declaration = %+v, want parameterized build", d)
 	}
 
-	if len(req.Keys) != 1 || req.Keys[0] != "version" {
-		t.Errorf("Keys = %v, want [version]", req.Keys)
+	if len(d.Required) != 1 || d.Required[0] != "version" {
+		t.Errorf("Required = %v, want [version]", d.Required)
 	}
 
 	// The range lets a missing-metadata message point at the declaring line
-	if req.Range.Start.Line == 0 {
-		t.Error("the requirement carries no source range")
+	if d.Range.Start.Line == 0 {
+		t.Error("the declaration carries no source range")
 	}
 }
 
-// A job with no parameterized block requires nothing, which is the common case
-// and must not be reported as an empty requirement.
-func TestRequiredMeta_NoParameterizedBlock(t *testing.T) {
-	required, diags := RequiredMeta(bodyOf(t, minimalJob))
+// A job with no parameterized block requires nothing, which is the common case.
+func TestDeclarations_NoParameterizedBlock(t *testing.T) {
+	decls, diags := declarations(testkit.Body(t, minimalJob))
 	if diags.HasErrors() {
-		t.Fatalf("RequiredMeta returned diagnostics: %s", diags.Error())
+		t.Fatalf("declarations() = %s", diags.Error())
 	}
 
-	if len(required) != 0 {
-		t.Errorf("required = %v, want nothing", required)
+	if len(decls) != 1 || decls[0].Parameterized || len(decls[0].Required) != 0 {
+		t.Errorf("declarations() = %+v, want one that declares nothing", decls)
 	}
 }
 
 // A file may hold several jobs, and a caller deciding what to supply needs to
 // know which job wanted what.
-func TestRequiredMeta_PerJob(t *testing.T) {
+func TestDeclarations_PerJob(t *testing.T) {
 	src := parameterizedJob + `
 job "deploy" {
   type = "batch"
@@ -127,29 +112,28 @@ job "deploy" {
 }
 `
 
-	required, diags := RequiredMeta(bodyOf(t, src))
+	decls, diags := declarations(testkit.Body(t, src))
 	if diags.HasErrors() {
-		t.Fatalf("RequiredMeta returned diagnostics: %s", diags.Error())
+		t.Fatalf("declarations() = %s", diags.Error())
 	}
 
-	if len(required) != 2 {
-		t.Fatalf("recorded %d requirements, want 2", len(required))
+	if len(decls) != 2 {
+		t.Fatalf("read %d declarations, want 2", len(decls))
 	}
 
 	// File order, not map order, so a report follows the file.
-	if required[0].Job != "build" || required[1].Job != "deploy" {
-		t.Errorf("requirements are out of file order: %q then %q",
-			required[0].Job, required[1].Job)
+	if decls[0].Job != "build" || decls[1].Job != "deploy" {
+		t.Errorf("declarations are out of file order: %q then %q", decls[0].Job, decls[1].Job)
 	}
 
-	if len(required[1].Keys) != 2 {
-		t.Errorf("deploy requires %v, want two keys", required[1].Keys)
+	if len(decls[1].Required) != 2 {
+		t.Errorf("deploy requires %v, want two keys", decls[1].Required)
 	}
 }
 
-// A requirement list that is not strings is a job file error, not something to
+// A metadata list that is not strings is a job file error, not something to
 // silently skip.
-func TestRequiredMeta_RejectsNonStringKeys(t *testing.T) {
+func TestDeclarations_RejectsNonStringKeys(t *testing.T) {
 	src := `
 job "build" {
   type = "batch"
@@ -160,7 +144,7 @@ job "build" {
 }
 `
 
-	_, diags := RequiredMeta(bodyOf(t, src))
+	_, diags := declarations(testkit.Body(t, src))
 	if !diags.HasErrors() {
 		t.Fatal("a numeric meta_required entry produced no diagnostics")
 	}
@@ -175,45 +159,45 @@ job "build" {
 // -------------------------------------------------------------------------
 
 // Only a required key absent from supplied is reported; an empty value counts.
-func TestCheckRequiredMeta(t *testing.T) {
+func TestCheckRequired(t *testing.T) {
 	tests := []struct {
 		name     string
-		required []Requirement
+		decls    []Declaration
 		supplied map[string]string
 		wantErr  bool
 	}{
 		{
 			name:     "nothing required",
-			required: nil,
+			decls:    []Declaration{{Job: "build"}},
 			supplied: nil,
 		},
 		{
 			name:     "required and supplied",
-			required: []Requirement{{Job: "build", Keys: []string{"version"}}},
+			decls:    []Declaration{{Job: "build", Required: []string{"version"}}},
 			supplied: map[string]string{"version": "1.4.2"},
 		},
 		{
 			name:     "required and missing",
-			required: []Requirement{{Job: "build", Keys: []string{"version"}}},
+			decls:    []Declaration{{Job: "build", Required: []string{"version"}}},
 			supplied: nil,
 			wantErr:  true,
 		},
 		{
 			name:     "one of two missing",
-			required: []Requirement{{Job: "deploy", Keys: []string{"environment", "version"}}},
+			decls:    []Declaration{{Job: "deploy", Required: []string{"environment", "version"}}},
 			supplied: map[string]string{"version": "1.4.2"},
 			wantErr:  true,
 		},
 		{
 			name:     "an explicitly empty value counts as supplied",
-			required: []Requirement{{Job: "build", Keys: []string{"version"}}},
+			decls:    []Declaration{{Job: "build", Required: []string{"version"}}},
 			supplied: map[string]string{"version": ""},
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			diags := CheckRequiredMeta(tt.required, tt.supplied)
+			diags := checkRequired(tt.decls, tt.supplied)
 
 			if tt.wantErr && !diags.HasErrors() {
 				t.Error("expected diagnostics, got none")
@@ -227,9 +211,9 @@ func TestCheckRequiredMeta(t *testing.T) {
 }
 
 // The message names the job, the missing keys, and how to supply them.
-func TestCheckRequiredMeta_MessageIsActionable(t *testing.T) {
-	diags := CheckRequiredMeta(
-		[]Requirement{{Job: "deploy", Keys: []string{"environment", "version"}}},
+func TestCheckRequired_MessageIsActionable(t *testing.T) {
+	diags := checkRequired(
+		[]Declaration{{Job: "deploy", Required: []string{"environment", "version"}}},
 		map[string]string{"version": "1.4.2"},
 	)
 

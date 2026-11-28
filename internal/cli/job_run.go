@@ -11,13 +11,6 @@
 
 package cli
 
-import (
-	"context"
-	"os"
-	"os/signal"
-	"syscall"
-)
-
 // JobRunCommand implements `vagabond job run`.
 type JobRunCommand struct {
 	*Meta
@@ -100,7 +93,7 @@ func (c *JobRunCommand) Run(args []string) int {
 	}
 
 	// Interrupt stops the execution too, so no container is left billing
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := interruptible()
 	defer stop()
 
 	started, err := client.Run(ctx, c.namespace, string(src), meta)

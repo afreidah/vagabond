@@ -345,13 +345,10 @@ func (d *Dispatcher) RunTask(
 
 	admitted := scheduler.Admit(req, d.registry.Inputs(origin.Namespace, d.ledger.PoolUsage))
 
-	outcome := &TaskOutcome{
-		Task:       task.Name,
-		Rejections: admitted.Rejections,
-	}
+	outcome := &TaskOutcome{Task: task.Name}
 
 	if len(admitted.Candidates) == 0 {
-		return outcome, ErrNoCandidates
+		return outcome, noCandidates(admitted.Rejections)
 	}
 
 	return d.attempt(ctx, origin, req, scheduler.Rank(req, admitted.Candidates), outcome)
@@ -490,7 +487,10 @@ func (d *Dispatcher) prepare(
 		}
 	}
 
+	// Unrecorded, nothing would settle the charge; the node's room lapses on its own
 	if err := d.executions.Create(ctx, rec, origin.lease.key); err != nil {
+		_ = d.ledger.Drop(ctx, id)
+
 		if errors.Is(err, execution.ErrStale) {
 			origin.lease.lose()
 		}
@@ -515,9 +515,9 @@ func (d *Dispatcher) pause(ctx context.Context, p policy, tried, waited int) err
 // refused reports whether err is the ledger or a node turning a reservation
 // down.
 func refused(err error) bool {
-	var refusal *ledger.Refusal
+	_, refusal := errors.AsType[*ledger.Refusal](err)
 
-	return errors.As(err, &refusal) || errors.Is(err, plugin.ErrNoRoom)
+	return refusal || errors.Is(err, plugin.ErrNoRoom)
 }
 
 // -------------------------------------------------------------------------

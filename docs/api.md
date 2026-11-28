@@ -153,6 +153,7 @@ What happens to dispatches already running: [dispatch](dispatch.md).
 | `POST` | `/v1/job/{name}/dispatch` | write | [Dispatch a registered job](#dispatch-a-registered-job) |
 | `POST` | `/v1/jobs/run` | write | [Run a job file](#run-a-job-file) |
 | `GET` | `/v1/dispatch/{id}` | read | [Read a dispatch](#read-a-dispatch) |
+| `DELETE` | `/v1/dispatch/{id}` | write | [Cancel a dispatch](#cancel-a-dispatch) |
 | `POST` | `/v1/jobs/plan` | read | [Plan a job](#plan-a-job) |
 | `GET` | `/v1/executions` | read | [List executions](#list-executions) |
 | `GET` | `/v1/execution/{id}` | read | [Read an execution](#read-an-execution) |
@@ -496,6 +497,41 @@ id=0192a4c8-7f3e-7b21-9c4d-5e6f7a8b9c0d
 until [ "$(curl -s http://127.0.0.1:4747/v1/dispatch/$id | jq -r .State)" != running ]; do sleep 1; done
 ```
 
+### Cancel a dispatch
+
+`DELETE /v1/dispatch/{id}`
+
+Cancels the run wherever it stands, including while it waits out a retry's
+backoff with no execution in flight: it stops its tasks and ends `unanswered`.
+Only the server holding the dispatch calls the provider. `job run` and
+`job dispatch` send it on Ctrl-C.
+
+| Dispatch | Effect |
+|---|---|
+| Ended | Nothing |
+| Held by this server | Cancels it at once |
+| Otherwise (held by another server, or by none) | Records the request on the dispatch, keeping the first request's time. The holder sees it at its next lease renewal, within 20 s; a dispatch no server holds is cancelled by the server that claims it |
+
+| Parameter | In | Description |
+|---|---|---|
+| `id` | path | `DispatchID` from a dispatch or run |
+
+Response: [`Dispatch`](#read-a-dispatch), read once the cancel was asked for,
+so a run another server holds still reads `running`.
+
+Errors:
+
+| Status | Cause |
+|---|---|
+| 400 | Malformed ID |
+| 404 | No such dispatch |
+| 500 | `requesting the cancel of <dispatch-id>: <error>`, a store error other than an unreachable store |
+| 503 | Store unreachable |
+
+```bash
+curl -s -X DELETE http://127.0.0.1:4747/v1/dispatch/0192a4c8-7f3e-7b21-9c4d-5e6f7a8b9c0d
+```
+
 ## Plans
 
 ### Plan a job
@@ -812,7 +848,7 @@ Errors:
 |---|---|
 | 400 | Malformed ID |
 | 404 | No such execution |
-| 500 | `requesting the cancel of <id>: <error>`, a store error other than an unreachable store |
+| 500 | `requesting the cancel of <dispatch-id>: <error>`, a store error other than an unreachable store |
 | 503 | Store unreachable |
 
 ```bash
@@ -1077,7 +1113,7 @@ The namespace checked:
 | Route | Namespace |
 |---|---|
 | Job routes and `GET /v1/executions` | The one the request resolves to; see [Namespaces](#namespaces) |
-| `GET /v1/dispatch/{id}` | The dispatch's |
+| `GET` and `DELETE /v1/dispatch/{id}` | The dispatch's |
 | `GET` and `DELETE /v1/execution/{id}`, `GET /v1/execution/{id}/logs` | The execution's |
 
 - A route checks the namespace once it knows it. A job file is read first, so
@@ -1213,6 +1249,7 @@ client retries: a connection failure, or one of those four statuses.
 | `Run(ctx, namespace, source, meta)` | `POST /v1/jobs/run` |
 | `Plan(ctx, namespace, PlanRequest)` | `POST /v1/jobs/plan` |
 | `DispatchStatus(ctx, id)` | `GET /v1/dispatch/{id}` |
+| `CancelDispatch(ctx, id)` | `DELETE /v1/dispatch/{id}` |
 | `ListExecutions(ctx, namespace, ExecutionFilter)` | `GET /v1/executions`; a filter field left empty, or `Limit` 0, is not sent |
 | `Execution(ctx, id)` | `GET /v1/execution/{id}` |
 | `Logs(ctx, id, offset, w)` | `GET /v1/execution/{id}/logs?offset=`, copied to `w`, an `api.LogWriter` told through `StartsAt` where the body begins when that is past `offset` |

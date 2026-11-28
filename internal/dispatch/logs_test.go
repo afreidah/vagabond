@@ -197,7 +197,7 @@ func TestCapture_CallsAgainFromTheLog(t *testing.T) {
 
 	tests := map[string]error{
 		"cut short":    plugin.Infrastructure(errors.New("connection reset")),
-		"unauthorized": plugin.ClassifyHTTP(http.StatusUnauthorized, 0, errors.New("expired token")),
+		"unauthorized": plugin.ClassifyHTTP(http.StatusUnauthorized, errors.New("expired token")),
 	}
 
 	for name, early := range tests {

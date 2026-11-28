@@ -12,6 +12,7 @@ package quota
 
 import (
 	"math"
+	"strconv"
 	"time"
 )
 
@@ -81,6 +82,12 @@ func (m Meter) Natural(base int64) float64 {
 	}
 
 	return float64(base) / float64(scale)
+}
+
+// Amount renders base units as Natural does, written out in full for a
+// message: 1000000, never 1e+06.
+func (m Meter) Amount(base int64) string {
+	return strconv.FormatFloat(m.Natural(base), 'f', -1, 64)
 }
 
 // scale converts a limit from the unit an operator writes to the base unit

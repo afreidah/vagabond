@@ -13,7 +13,6 @@ package server
 
 import (
 	"errors"
-	"fmt"
 	"net/http"
 
 	"github.com/afreidah/vagabond/internal/execution"
@@ -145,20 +144,17 @@ func (s *Server) logsRequest(r *http.Request) (*execution.Record, int64, error) 
 // -------------------------------------------------------------------------
 
 // cancelExecution stops an execution's dispatch and answers with its record as
-// it stands. A dispatch running here is cancelled at once; any other is asked
-// to stop through its lease, which its holder renews within LeaseRenew.
+// it stands. One already ended leaves its dispatch to carry on.
 func (s *Server) cancelExecution(_ http.ResponseWriter, r *http.Request) (any, error) {
 	rec, err := s.record(r)
 	if err != nil {
 		return nil, err
 	}
 
-	if rec.Terminal() || s.stopDispatch(rec.Dispatch) {
-		return executionOf(rec), nil
-	}
-
-	if err := s.executions.RequestCancel(r.Context(), rec.Dispatch, s.now()); err != nil {
-		return nil, fmt.Errorf("requesting the cancel of %s: %w", rec.ID, err)
+	if !rec.Terminal() {
+		if err := s.stopRun(r.Context(), rec.Dispatch); err != nil {
+			return nil, err
+		}
 	}
 
 	return executionOf(rec), nil

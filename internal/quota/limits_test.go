@@ -385,6 +385,20 @@ func TestMeter_Natural(t *testing.T) {
 	}
 }
 
+// A message writes an amount out in full, however large, and its fraction
+// when it has one.
+func TestMeter_Amount(t *testing.T) {
+	for base, want := range map[int64]string{1_000_000: "1000000", 2_500_000_000: "2500000000"} {
+		if got := MeterExecutions.Amount(base); got != want {
+			t.Errorf("Amount(%d) = %q, want %q", base, got, want)
+		}
+	}
+
+	if got := MeterGBSeconds.Amount(gbSeconds / 2); got != "0.5" {
+		t.Errorf("Amount(half a GB-second) = %q, want 0.5", got)
+	}
+}
+
 // -------------------------------------------------------------------------
 // ADDITIVE POOLS
 // -------------------------------------------------------------------------

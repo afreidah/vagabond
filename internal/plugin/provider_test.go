@@ -56,8 +56,8 @@ func TestProvider_ContainerSubmitIsAsynchronous(t *testing.T) {
 		t.Fatalf("Submit produced an invalid submission: %v", err)
 	}
 
-	if sub.Synchronous() {
-		t.Error("a container submission reports as synchronous")
+	if sub.Result != nil {
+		t.Error("a container submission carries a result")
 	}
 
 	if sub.State != execution.StateAccepted {
@@ -130,8 +130,8 @@ func TestProvider_FunctionSubmitIsSynchronous(t *testing.T) {
 		t.Fatalf("Submit produced an invalid submission: %v", err)
 	}
 
-	if !sub.Synchronous() {
-		t.Fatal("a function submission does not report as synchronous")
+	if sub.Result == nil {
+		t.Fatal("a function submission carries no result")
 	}
 
 	if !sub.State.Terminal() {

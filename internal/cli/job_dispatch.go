@@ -11,13 +11,6 @@
 
 package cli
 
-import (
-	"context"
-	"os"
-	"os/signal"
-	"syscall"
-)
-
 // JobDispatchCommand implements `vagabond job dispatch`.
 type JobDispatchCommand struct {
 	*Meta
@@ -77,7 +70,7 @@ func (c *JobDispatchCommand) Run(args []string) int {
 		return ExitFailure
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := interruptible()
 	defer stop()
 
 	started, err := client.Dispatch(ctx, c.namespace, names[0], meta)

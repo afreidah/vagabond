@@ -218,9 +218,9 @@ func (s *Store) transaction(ctx context.Context, fn func(*db.Queries) error) err
 // isSerializationFailure reports whether err is SQLSTATE 40001, which a whole
 // transaction retry can resolve.
 func isSerializationFailure(err error) bool {
-	var pgErr *pgconn.PgError
+	pgErr, ok := errors.AsType[*pgconn.PgError](err)
 
-	return errors.As(err, &pgErr) && pgErr.Code == serializationFailure
+	return ok && pgErr.Code == serializationFailure
 }
 
 // -------------------------------------------------------------------------

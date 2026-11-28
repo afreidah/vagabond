@@ -15,12 +15,12 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
-	"net"
 	"net/http"
 	"testing"
 
 	"github.com/afreidah/vagabond/internal/api"
 	"github.com/afreidah/vagabond/internal/state/memory"
+	"github.com/afreidah/vagabond/internal/testkit"
 	"github.com/afreidah/vagabond/internal/tlsconfig"
 	"github.com/afreidah/vagabond/internal/tlsconfig/tlstest"
 )
@@ -47,12 +47,7 @@ func serveTLS(t *testing.T, ca, clientCA *tlstest.CA) string {
 		t.Fatalf("Server() = %v", err)
 	}
 
-	var lc net.ListenConfig
-
-	listener, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
+	listener := testkit.Loopback(t)
 
 	reg, led := fixtures(t)
 	srv := New(reg, led, memory.NewExecutions(), memory.NewJobs(), memory.NewProviders(), nil)

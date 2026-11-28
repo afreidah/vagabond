@@ -389,8 +389,9 @@ Reason codes are listed in [Scheduling](scheduling.md#reason-codes).
 - **Members:** each `plugin.Member` has a `Name`, its own `Capabilities` and
   `Labels`, matched as `node.label.<key>`.
 
-A field is added to `Capabilities` only when admission branches on it. A
-platform limit no job field maps to stays inside the plugin.
+A field is added to `Capabilities` only when admission branches on it or a
+plan reports it, as it does `ObservedAt`. A platform limit no job field maps
+to stays inside the plugin.
 
 ## Failures
 
@@ -398,38 +399,35 @@ Every error a plugin returns should be a `*plugin.Error`:
 
 ```go
 type Error struct {
-    Class      Class          // infrastructure or internal
-    Retryable  bool
-    RetryAfter time.Duration
-    Provider   string         // set by the caller, not the plugin
-    Op         string         // set by the caller, not the plugin
-    Err        error
+    Class Class // infrastructure or internal
+    Err   error
 }
 ```
 
-| Constructor | Class | `Retryable` | Reroutable | Use for |
-|---|---|---|---|---|
-| `plugin.Infrastructure(err)` | `infrastructure` | true | yes | The platform failed to give an answer: unreachable, throttled, 5xx, an inconsistent response |
-| `plugin.Internal(err)` | `internal` | false | no | Vagabond is at fault: a malformed request, a missing config key, a permission the operator did not grant |
+The error text reads `<class> failure: <err>`.
+
+| Constructor | Class | Reroutable | Use for |
+|---|---|---|---|
+| `plugin.Infrastructure(err)` | `infrastructure` | yes | The platform failed to give an answer: unreachable, throttled, 5xx, an inconsistent response |
+| `plugin.Internal(err)` | `internal` | no | Vagabond is at fault: a malformed request, a missing config key, a permission the operator did not grant |
 
 A task that ran and failed is neither. It is a result with a non-zero exit
 code.
 
 ### `ClassifyHTTP`
 
-`plugin.ClassifyHTTP(status int, retryAfter time.Duration, err error) *Error`
-is the default mapping for HTTP APIs. The error text reads
-`http <status>: <err>`, preceded by `not found: ` for a 404 and
-`unauthorized: ` for a 401 or 403.
+`plugin.ClassifyHTTP(status int, err error) *Error` is the default mapping
+for HTTP APIs. The wrapped error reads `http <status>: <err>`, preceded by
+`not found: ` for a 404 and `unauthorized: ` for a 401 or 403.
 
-| Status | Class | `RetryAfter` | Also wraps |
-|---|---|---|---|
-| 408, 429 | infrastructure | passed through | |
-| 404 | internal | 0 | `plugin.ErrNotFound` |
-| 401, 403 | internal | 0 | `plugin.ErrUnauthorized` |
-| other 4xx | internal | 0 | |
-| 5xx | infrastructure | passed through | |
-| anything else | infrastructure | 0 | |
+| Status | Class | Also wraps |
+|---|---|---|
+| 408, 429 | infrastructure | |
+| 404 | internal | `plugin.ErrNotFound` |
+| 401, 403 | internal | `plugin.ErrUnauthorized` |
+| other 4xx | internal | |
+| 5xx | infrastructure | |
+| anything else | infrastructure | |
 
 A platform that uses a status unusually builds the `*Error` directly.
 
@@ -442,13 +440,12 @@ Engine and OCI Functions do, and classifies what failed with
 | `rest` failure | Classified as |
 |---|---|
 | Already a `*plugin.Error`, as a token source's credential refusal | As it is |
-| `*rest.Refusal`: a non-2xx with its method, URL, status, headers and up to 64 KiB of body | Whatever `refused` returns, usually `ClassifyHTTP(r.Status, r.RetryAfter(), <the platform's message from r.Body>)` |
+| `*rest.Refusal`: a non-2xx with its method, URL, status, headers and up to 64 KiB of body | Whatever `refused` returns, usually `ClassifyHTTP(r.Status, <the platform's message from r.Body>)` |
 | `rest.ErrUnreachable`: no answer, or a body cut off | `infrastructure` |
 | Anything else: a payload that does not encode, a URL that does not parse, an answer that does not decode | `internal` |
 
-`r.RetryAfter()` reads a `Retry-After` header in whole seconds, 0 when absent
-or malformed. `rest.Excerpt(r.Body)` is the message for a body that matched
-none of the platform's error shapes, trimmed and cut at 500 characters.
+`rest.Excerpt(r.Body)` is the message for a body that matched none of the
+platform's error shapes, trimmed and cut at 500 characters.
 
 A refusal that is the task's own answer is not a failure. OCI Functions
 answers a function that crashed or timed out with a 502 or 504 naming the
@@ -778,7 +775,7 @@ func (p *Provider) call(ctx context.Context, method, path string, payload, out a
 	}, out)
 
 	return plugin.ClassifyResponse(err, func(r *rest.Refusal) error {
-		return plugin.ClassifyHTTP(r.Status, r.RetryAfter(), fmt.Errorf("%s %s: %s", method, path, r.Body))
+		return plugin.ClassifyHTTP(r.Status, fmt.Errorf("%s %s: %s", method, path, r.Body))
 	})
 }
 ```
@@ -841,7 +838,7 @@ Cover at least:
 |---|---|
 | Submit translates the task | The request body the fake received |
 | Submit makes one request per call | The fake's call count, with the SDK retryer disabled |
-| Each status, 404, 429 and 5xx | `Class`, `Retryable`, `errors.Is(err, plugin.ErrUnknownExecution)` where it applies |
+| Each status, 404, 429 and 5xx | `Class`, `errors.Is(err, plugin.ErrUnknownExecution)` where it applies |
 | Every platform state | The mapped `execution.State` |
 | Non-zero exit | Result returned, no error |
 | Cancel twice, or after the resource is gone | `nil` |

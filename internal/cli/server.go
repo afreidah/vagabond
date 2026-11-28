@@ -18,10 +18,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
-	"os"
-	"os/signal"
 	"strings"
-	"syscall"
 
 	"github.com/afreidah/vagabond/internal/config"
 	"github.com/afreidah/vagabond/internal/ledger"
@@ -105,13 +102,13 @@ func (c *ServerCommand) Run(args []string) int {
 	flags.BoolVar(&dev, "dev", false, "keep every store in memory")
 	logs.Register(flags)
 
-	if err := flags.Parse(args); err != nil {
+	if _, ok := c.parse(flags, args, noArgs, c.Help()); !ok {
 		return ExitFailure
 	}
 
 	logger := logging.New(c.ErrStream, logs)
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := interruptible()
 	defer stop()
 
 	// The server fills this as agents connect, and pool providers read it
@@ -235,10 +232,14 @@ func (m *Meta) loadRegistry(
 		return nil, nil, ExitFailure
 	}
 
-	reg, diags := registry.New(ctx, cfg, registry.WithNodes(conns))
-	if diags.HasErrors() {
-		renderDiagnostics(m.Ui, nil, diags, m.color())
+	reg, regDiags := registry.New(ctx, cfg, registry.WithNodes(conns))
 
+	// Warnings are shown too, alongside the errors or ahead of the start
+	if diags = append(diags, regDiags...); len(diags) > 0 {
+		renderDiagnostics(m.Ui, nil, diags, m.color())
+	}
+
+	if diags.HasErrors() {
 		return nil, nil, ExitFailure
 	}
 

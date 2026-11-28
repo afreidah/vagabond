@@ -89,7 +89,7 @@ window.vagabondDiagram = {
     EXHAUSTED: {
       title: 'quota-exhausted',
       badge: 'reject', badgeText: 'transient',
-      body: '<p>The provider is rejected for this task. The detail names the pool, in its unit:</p><p><code>Pool &quot;compute&quot; has 1000 of 200000 GB-seconds left and this task needs 1800, and the job will not pay for capacity beyond it.</code> A share begins <code>Namespace &quot;ci&quot;\'s pool</code>. Amounts print with Go&rsquo;s <code>%g</code>, so one million prints as <code>1e+06</code>.</p><p>Transient: when no provider is admitted, the plan is marked retryable, since a period reset can admit the same job.</p>'
+      body: '<p>The provider is rejected for this task. The detail names the pool, in its unit:</p><p><code>Pool &quot;compute&quot; has 1000 of 200000 GB-seconds left and this task needs 1800, and the job will not pay for capacity beyond it.</code> A share begins <code>Namespace &quot;ci&quot;\'s pool</code>. Amounts are written out in full, so one million prints as <code>1000000</code>.</p><p>Transient: when no provider is admitted, the plan is marked retryable, since a period reset can admit the same job.</p>'
     },
     RESERVE: {
       title: 'Reserve',

@@ -24,6 +24,7 @@ import (
 	"github.com/afreidah/vagabond/internal/plugin"
 	"github.com/afreidah/vagabond/internal/plugin/plugintest"
 	"github.com/afreidah/vagabond/internal/providers/gcp/gcptest"
+	"github.com/afreidah/vagabond/internal/providers/providertest"
 	"github.com/afreidah/vagabond/internal/ptr"
 	"github.com/afreidah/vagabond/internal/testkit"
 )
@@ -33,7 +34,7 @@ import (
 // -------------------------------------------------------------------------
 
 // newFake starts a fake Google and a Cloud Run provider pointed at it.
-func newFake(t *testing.T) (*gcptest.Google, *Provider) {
+func newFake(t *testing.T) (*providertest.Fake, *Provider) {
 	t.Helper()
 
 	g, api := gcptest.NewGoogle(t, "gcp-cloud-run")
@@ -71,8 +72,8 @@ func TestSubmitCreatesThenRuns(t *testing.T) {
 	}
 
 	create := g.Request(0)
-	if !strings.Contains(create.Query, "jobId=vagabond-"+id.String()) {
-		t.Errorf("create did not name the job: %q", create.Query)
+	if create.Query.Get("jobId") != "vagabond-"+id.String() {
+		t.Errorf("create did not name the job: %v", create.Query)
 	}
 
 	run := g.Request(1)
@@ -163,7 +164,7 @@ func TestSubmitCleansUpAfterAFailedRun(t *testing.T) {
 		t.Fatal("expected the run to fail")
 	}
 
-	last := g.Request(len(g.Requests) - 1)
+	last := g.Request(len(g.Requests("*")) - 1)
 	if last.Method != http.MethodDelete {
 		t.Errorf("last call was %s, want a DELETE cleaning up", last.Method)
 	}
@@ -268,8 +269,7 @@ func TestStatusWithNoExecution(t *testing.T) {
 		t.Fatal("expected an error")
 	}
 
-	var classified *plugin.Error
-	if !errors.As(err, &classified) || classified.Class != plugin.ClassInfrastructure {
+	if classified, ok := errors.AsType[*plugin.Error](err); !ok || classified.Class != plugin.ClassInfrastructure {
 		t.Errorf("error = %v, want an infrastructure failure", err)
 	}
 
@@ -341,11 +341,9 @@ func TestLogsFilterToTheJob(t *testing.T) {
 	g.Respond("POST /v2/entries:list", map[string]any{"entries": []any{map[string]any{"textPayload": "hello"}}})
 
 	id := testkit.NewID(t)
-	ended := make(chan struct{})
-	close(ended)
 
 	logs := &plugin.MemoryLog{}
-	if err := p.CaptureLogs(t.Context(), id, logs, ended); err != nil || logs.String() != "hello\n" {
+	if err := p.CaptureLogs(t.Context(), id, logs, plugin.Finished()); err != nil || logs.String() != "hello\n" {
 		t.Fatalf("CaptureLogs() = %q, %v; want the job's output", logs.String(), err)
 	}
 

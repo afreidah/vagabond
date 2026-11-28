@@ -107,7 +107,7 @@ func (m *Meta) follow(ctx context.Context, client *api.Client, started *api.Disp
 
 	switch {
 	case errors.Is(err, context.Canceled):
-		return f.interrupted(started.Job, last)
+		return f.interrupted(started)
 	case err != nil:
 		return m.lost(err, "dispatch", started.DispatchID)
 	}
@@ -452,23 +452,21 @@ func (f *follower) finished(d *api.Dispatch) int {
 	}
 }
 
-// interrupted stops the run's unfinished execution on the server, which stops
-// the whole run, and reports that the work did not finish.
-func (f *follower) interrupted(job string, last *api.Dispatch) int {
+// interrupted stops the run on the server wherever it stands, between
+// attempts included, and reports that the work did not finish.
+func (f *follower) interrupted(started *api.DispatchResponse) int {
 	ctx, cancel := context.WithTimeout(context.Background(), cancelTimeout)
 	defer cancel()
 
-	if last != nil {
-		for i := range last.Executions {
-			if e := &last.Executions[i]; !e.HasResult && e.Ended == nil {
-				if _, err := f.client.Cancel(ctx, e.ID); err != nil {
-					f.Ui.Warn(fmt.Sprintf("Could not stop %s: %s", e.ID, err))
-				}
-			}
-		}
+	if _, err := f.client.CancelDispatch(ctx, started.DispatchID); err != nil {
+		f.Ui.Error(fmt.Sprintf("Job %q was interrupted, and stopping its run failed: %s", started.Job, err))
+		f.Ui.Error(fmt.Sprintf("Dispatch %s may still be running. Check it with vagabond dispatch status %s.",
+			started.DispatchID, started.DispatchID))
+
+		return ExitNoCapacity
 	}
 
-	f.Ui.Error(fmt.Sprintf("Job %q was interrupted. The execution was stopped.", job))
+	f.Ui.Error(fmt.Sprintf("Job %q was interrupted. Its run was stopped.", started.Job))
 
 	return ExitNoCapacity
 }

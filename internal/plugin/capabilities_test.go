@@ -12,6 +12,7 @@
 package plugin
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -106,8 +107,8 @@ func TestCloudContainer(t *testing.T) {
 	before := time.Now()
 	caps := CloudContainer(testCloud)
 
-	if !caps.SupportsDriver(job.DriverContainer) || caps.SupportsDriver(job.DriverFunction) ||
-		!caps.SupportsArch(job.ArchAMD64) || caps.SupportsArch(job.ArchARM64) {
+	if !slices.Equal(caps.Drivers, []job.DriverName{job.DriverContainer}) ||
+		!slices.Equal(caps.Architectures, []job.Arch{job.ArchAMD64}) {
 		t.Errorf("drivers %v, architectures %v", caps.Drivers, caps.Architectures)
 	}
 
@@ -143,114 +144,11 @@ func TestCloudContainer_SharesNothing(t *testing.T) {
 // QUERIES
 // -------------------------------------------------------------------------
 
-// SupportsDriver answers from the advertised driver list.
-func TestCapabilities_SupportsDriver(t *testing.T) {
-	c := Capabilities{Drivers: []job.DriverName{job.DriverContainer}}
+// A task's own size wins, and what it leaves zero takes the provider default.
+func TestCapabilities_Sized(t *testing.T) {
+	c := Capabilities{DefaultResources: Resources{CPU: 1000, Memory: 2048}}
 
-	if !c.SupportsDriver(job.DriverContainer) {
-		t.Error("container driver reported unsupported")
-	}
-
-	if c.SupportsDriver(job.DriverFunction) {
-		t.Error("function driver reported supported")
-	}
-}
-
-// The zero value advertises nothing, which is the correct reading of a provider
-// nothing is known about. Admission rejects what it cannot confirm.
-func TestCapabilities_ZeroValueAdvertisesNothing(t *testing.T) {
-	var c Capabilities
-
-	if c.SupportsDriver(job.DriverContainer) {
-		t.Error("zero value claims driver support")
-	}
-
-	if c.SupportsArch(job.ArchAMD64) {
-		t.Error("zero value claims architecture support")
-	}
-}
-
-// The limit is inclusive, and zero means no limit.
-func TestCapabilities_WithinDuration(t *testing.T) {
-	tests := []struct {
-		name        string
-		maxDuration time.Duration
-		request     time.Duration
-		want        bool
-	}{
-		{name: "under the limit", maxDuration: 15 * time.Minute, request: 5 * time.Minute, want: true},
-		{name: "exactly at the limit", maxDuration: 15 * time.Minute, request: 15 * time.Minute, want: true},
-		{name: "over the limit", maxDuration: 15 * time.Minute, request: 16 * time.Minute, want: false},
-		{name: "no limit advertised", maxDuration: 0, request: 24 * time.Hour, want: true},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			c := Capabilities{MaxDuration: tt.maxDuration}
-			if got := c.WithinDuration(tt.request); got != tt.want {
-				t.Errorf("WithinDuration(%v) = %v, want %v", tt.request, got, tt.want)
-			}
-		})
-	}
-}
-
-// Each limit is checked against the size after defaults; nil admits anything.
-func TestCapabilities_WithinResources(t *testing.T) {
-	tests := []struct {
-		name     string
-		limits   Limits
-		defaults Resources
-		cpu      int
-		memory   int
-		want     bool
-	}{
-		{name: "both under", limits: Limits{CPU: new(2000), Memory: new(4096)}, cpu: 1000, memory: 2048, want: true},
-		{name: "cpu over", limits: Limits{CPU: new(2000), Memory: new(4096)}, cpu: 4000, memory: 2048, want: false},
-		{name: "memory over", limits: Limits{CPU: new(2000), Memory: new(4096)}, cpu: 1000, memory: 8192, want: false},
-		{name: "no limits advertised", cpu: 99999, memory: 99999, want: true},
-		{name: "zero room admits nothing", limits: Limits{CPU: new(0), Memory: new(0)}, cpu: 1, memory: 1, want: false},
-		{
-			name: "an undeclared size is checked at the default", limits: Limits{CPU: new(500)},
-			defaults: Resources{CPU: 1000}, want: false,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			c := Capabilities{MaxResources: tt.limits, DefaultResources: tt.defaults}
-			if got := c.WithinResources(Resources{CPU: tt.cpu, Memory: tt.memory}); got != tt.want {
-				t.Errorf("WithinResources(%d, %d) = %v, want %v", tt.cpu, tt.memory, got, tt.want)
-			}
-		})
-	}
-}
-
-// -------------------------------------------------------------------------
-// STALENESS
-// -------------------------------------------------------------------------
-
-// The bound is inclusive, and a snapshot never observed is always stale.
-func TestCapabilities_StaleAt(t *testing.T) {
-	now := time.Date(2026, 9, 17, 12, 0, 0, 0, time.UTC)
-
-	tests := []struct {
-		name       string
-		observedAt time.Time
-		maxAge     time.Duration
-		want       bool
-	}{
-		{name: "fresh", observedAt: now.Add(-time.Minute), maxAge: 5 * time.Minute, want: false},
-		{name: "exactly at the bound", observedAt: now.Add(-5 * time.Minute), maxAge: 5 * time.Minute, want: false},
-		{name: "past the bound", observedAt: now.Add(-6 * time.Minute), maxAge: 5 * time.Minute, want: true},
-		{name: "never observed", observedAt: time.Time{}, maxAge: time.Hour, want: true},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			c := Capabilities{ObservedAt: tt.observedAt}
-			if got := c.StaleAt(now, tt.maxAge); got != tt.want {
-				t.Errorf("StaleAt() = %v, want %v", got, tt.want)
-			}
-		})
+	if got := c.Sized(Resources{Memory: 512}); got != (Resources{CPU: 1000, Memory: 512}) {
+		t.Errorf("Sized = %+v, want 1000 millicores and 512 MiB", got)
 	}
 }

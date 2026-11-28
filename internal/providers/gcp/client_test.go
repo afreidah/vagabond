@@ -12,9 +12,19 @@
 package gcp_test
 
 import (
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/afreidah/vagabond/internal/plugin"
 	"github.com/afreidah/vagabond/internal/plugin/plugintest"
 	"github.com/afreidah/vagabond/internal/providers/gcp"
 	"github.com/afreidah/vagabond/internal/providers/gcp/gcptest"
@@ -75,5 +85,68 @@ func TestRecredential_ReplacesTheClient(t *testing.T) {
 
 	if err := api.Recredential(t.Context(), []byte(gcptest.Key)); err != nil || api.Client() == before {
 		t.Errorf("Recredential() = %v, client replaced: %v; want it replaced", err, api.Client() != before)
+	}
+}
+
+// signingKey is a service account key that signs for real, its tokens
+// fetched from tokens.
+func signingKey(t *testing.T, tokens string) []byte {
+	t.Helper()
+
+	private, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("GenerateKey() = %v", err)
+	}
+
+	block := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(private)})
+
+	key, err := json.Marshal(map[string]string{
+		"type": "service_account", "client_email": "dispatcher@test-project.iam.gserviceaccount.com",
+		"private_key": string(block), "token_uri": tokens,
+	})
+	if err != nil {
+		t.Fatalf("Marshal() = %v", err)
+	}
+
+	return key
+}
+
+// Google's token endpoint refusing the key, as it does for one revoked, is
+// unauthorized, so the key is resolved again; the endpoint failing is an
+// outage, rerouted like any other.
+func TestCall_ARefusedKeyIsUnauthorized(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		status       int
+		unauthorized bool
+	}{
+		{http.StatusBadRequest, true},
+		{http.StatusServiceUnavailable, false},
+	} {
+		t.Run(http.StatusText(tc.status), func(t *testing.T) {
+			t.Parallel()
+
+			tokens := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, `{"error":"invalid_grant","error_description":"Invalid JWT Signature."}`)
+			}))
+			t.Cleanup(tokens.Close)
+
+			api, diags := gcp.NewAPI(t.Context(), "gcp-cloud-run", "cloud-run", plugintest.Body(t, gcptest.Config), signingKey(t, tokens.URL))
+			if diags.HasErrors() {
+				t.Fatalf("NewAPI() failed: %s", diags.Error())
+			}
+
+			err := api.Call(t.Context(), http.MethodGet, tokens.URL+"/v2/jobs", nil, nil)
+			if got := errors.Is(err, plugin.ErrUnauthorized); got != tc.unauthorized {
+				t.Errorf("Call() = %v, unauthorized %t, want %t", err, got, tc.unauthorized)
+			}
+
+			if got := plugin.Reroutable(err); got == tc.unauthorized {
+				t.Errorf("Call() = %v, reroutable %t, want %t", err, got, !tc.unauthorized)
+			}
+		})
 	}
 }

@@ -94,11 +94,11 @@ func invalidJob(diags hcl.Diagnostics) error {
 // failure maps err to a status and body. Anything unrecognised is a 500 and is
 // logged, since it is the server's fault rather than the request's.
 func (s *Server) failure(r *http.Request, err error) (int, api.Error) {
-	var known *statusError
+	if known, ok := errors.AsType[*statusError](err); ok {
+		return known.status, known.body
+	}
 
 	switch {
-	case errors.As(err, &known):
-		return known.status, known.body
 	case errors.Is(err, jobs.ErrNotFound), errors.Is(err, execution.ErrNotFound):
 		return http.StatusNotFound, api.Error{Error: err.Error()}
 	case errors.Is(err, jobs.ErrStopped), errors.Is(err, execution.ErrStale):

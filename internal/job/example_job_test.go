@@ -18,9 +18,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hashicorp/hcl/v2"
-	"github.com/hashicorp/hcl/v2/hclsyntax"
-
 	"github.com/afreidah/vagabond/internal/ptr"
 )
 
@@ -28,30 +25,19 @@ import (
 // HELPERS
 // -------------------------------------------------------------------------
 
-// body parses src into a real hcl.Body rather than hcl.EmptyBody, so a change
-// that drops source ranges, which RawBlock exists to keep, is caught.
-func body(t *testing.T, src string) hcl.Body {
-	t.Helper()
-
-	f, diags := hclsyntax.ParseConfig([]byte(src), "example.vagabond.hcl", hcl.InitialPos)
-	if diags.HasErrors() {
-		t.Fatalf("parsing test body: %s", diags.Error())
-	}
-
-	return f.Body
-}
-
-// exampleJob uses every block and attribute the specification defines.
+// exampleJob uses every block and attribute the specification defines. Its
+// blocks are parsed rather than empty, so a change that drops source ranges,
+// which RawBlock exists to keep, is caught.
 func exampleJob(t *testing.T) Job {
 	t.Helper()
 
 	return Job{
 		Name: "go-test",
 		Type: new(TypeBatch),
-		Meta: &RawBlock{Body: body(t, `
+		Meta: rawBlock(t, `
 			project = "example"
 			purpose = "ci"
-		`)},
+		`),
 		Parameterized: &Parameterized{
 			MetaRequired: []string{"version"},
 		},
@@ -74,15 +60,15 @@ func exampleJob(t *testing.T) Job {
 		Tasks: []Task{{
 			Name:   "test",
 			Driver: DriverContainer,
-			Config: &RawBlock{Body: body(t, `
+			Config: rawBlock(t, `
 				image   = "golang:1.27"
 				command = "go"
 				args    = ["test", "./..."]
-			`)},
-			Env: &RawBlock{Body: body(t, `
+			`),
+			Env: rawBlock(t, `
 				CI          = "true"
 				CGO_ENABLED = "0"
-			`)},
+			`),
 			Source: &Source{
 				Type:        "git",
 				Repository:  "https://git.example.com/example/service.git",

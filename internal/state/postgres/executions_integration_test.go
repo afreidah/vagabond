@@ -5,8 +5,7 @@
 //
 // Author: Alex Freidah
 //
-// Every case runs against Postgres and CockroachDB, using the engines and open
-// helper from the store suite.
+// Every case runs against Postgres and CockroachDB through pgtest.Each.
 // -------------------------------------------------------------------------------
 
 package postgres_test
@@ -22,6 +21,7 @@ import (
 	"github.com/afreidah/vagabond/internal/execution"
 	"github.com/afreidah/vagabond/internal/quota"
 	"github.com/afreidah/vagabond/internal/state/postgres"
+	"github.com/afreidah/vagabond/internal/state/postgres/pgtest"
 	"github.com/afreidah/vagabond/internal/state/statetest"
 	"github.com/afreidah/vagabond/internal/testkit"
 )
@@ -89,118 +89,157 @@ func advance(t *testing.T, r *execution.Record, next execution.State) {
 // A finished, released record, bill, reason and where its output stands
 // included, reads back as written from a fresh read.
 func TestExecutions_RoundTrip(t *testing.T) {
-	for _, e := range engines() {
-		t.Run(e.Name, func(t *testing.T) {
-			ctx := context.Background()
-			store := open(ctx, t, e)
-			dispatch, lease := leased(ctx, t, store)
+	pgtest.Each(t, func(t *testing.T, _ *pgtest.Engine, store *postgres.Store) {
+		ctx := t.Context()
+		dispatch, lease := leased(ctx, t, store)
 
-			r := pendingRecord(t, dispatch)
-			r.Previous = testkit.NewID(t)
-			r.Attempt = 2
+		r := pendingRecord(t, dispatch)
+		r.Previous = testkit.NewID(t)
+		r.Attempt = 2
 
-			if err := store.Create(ctx, r, lease); err != nil {
-				t.Fatalf("Create() = %v", err)
-			}
+		if err := store.Create(ctx, r, lease); err != nil {
+			t.Fatalf("Create() = %v", err)
+		}
 
-			for _, next := range []execution.State{execution.StateSubmitted, execution.StateRunning} {
-				advance(t, r, next)
-
-				if err := store.Save(ctx, r, lease); err != nil {
-					t.Fatalf("Save(%s) = %v", next, err)
-				}
-			}
-
-			r.ProviderID = "vagabond-abc"
-			r.Result = &execution.Result{
-				ID:       r.ID,
-				ExitCode: new(137),
-				Duration: 12 * time.Second,
-				Billed:   &quota.Execution{Memory: 512, Duration: 13 * time.Second},
-				Reason:   "OOMKilled",
-			}
-
-			advance(t, r, execution.StateFailed)
-
-			r.LogsAt = r.EndedAt
-			r.LogsStart = 2 * execution.LogChunk
-			r.LogsTruncated = true
-			r.Released = r.EndedAt.Add(time.Second)
+		for _, next := range []execution.State{execution.StateSubmitted, execution.StateRunning} {
+			advance(t, r, next)
 
 			if err := store.Save(ctx, r, lease); err != nil {
-				t.Fatalf("Save(failed) = %v", err)
+				t.Fatalf("Save(%s) = %v", next, err)
 			}
+		}
 
-			got, err := store.Get(ctx, r.ID)
-			if err != nil {
-				t.Fatalf("Get() = %v", err)
-			}
+		r.ProviderID = "vagabond-abc"
+		r.Result = &execution.Result{
+			ID:       r.ID,
+			ExitCode: new(137),
+			Duration: 12 * time.Second,
+			Billed:   &quota.Execution{Memory: 512, Duration: 13 * time.Second},
+			Reason:   "OOMKilled",
+		}
 
-			if diff := cmp.Diff(r, got); diff != "" {
-				t.Errorf("round trip (-want +got):\n%s", diff)
-			}
-		})
-	}
+		advance(t, r, execution.StateFailed)
+
+		r.LogsAt = r.EndedAt
+		r.LogsStart = 2 * execution.LogChunk
+		r.LogsTruncated = true
+		r.Released = r.EndedAt.Add(time.Second)
+
+		if err := store.Save(ctx, r, lease); err != nil {
+			t.Fatalf("Save(failed) = %v", err)
+		}
+
+		got, err := store.Get(ctx, r.ID)
+		if err != nil {
+			t.Fatalf("Get() = %v", err)
+		}
+
+		if diff := cmp.Diff(r, got); diff != "" {
+			t.Errorf("round trip (-want +got):\n%s", diff)
+		}
+	})
+}
+
+// A platform's words with NUL or invalid UTF-8 in them, which a TEXT column
+// refuses, are written without them rather than refused, in an execution's
+// provider ID and reason and in a dispatch's error.
+func TestExecutions_TextIsMadeStorable(t *testing.T) {
+	pgtest.Each(t, func(t *testing.T, _ *pgtest.Engine, store *postgres.Store) {
+		ctx := t.Context()
+		dispatch, lease := leased(ctx, t, store)
+
+		r := pendingRecord(t, dispatch)
+		if err := store.Create(ctx, r, lease); err != nil {
+			t.Fatalf("Create() = %v", err)
+		}
+
+		advance(t, r, execution.StateSubmitted)
+		advance(t, r, execution.StateRunning)
+		advance(t, r, execution.StateFailed)
+
+		r.ProviderID = "job\x00-1"
+		r.Result = &execution.Result{ID: r.ID, Reason: "killed\x00 at \xff"}
+
+		if err := store.Save(ctx, r, lease); err != nil {
+			t.Fatalf("Save() = %v", err)
+		}
+
+		got, err := store.Get(ctx, r.ID)
+		if err != nil {
+			t.Fatalf("Get() = %v", err)
+		}
+
+		if got.ProviderID != "job-1" || got.Result.Reason != "killed at \U0000FFFD" {
+			t.Errorf("read back provider ID %q, reason %q", got.ProviderID, got.Result.Reason)
+		}
+
+		finished := &execution.Dispatch{
+			ID: dispatch, State: execution.DispatchUnanswered, Error: "no\x00 answer \xfe",
+			Owner: lease.Owner, Epoch: lease.Epoch, Ended: time.Now(),
+		}
+
+		if err := store.FinishDispatch(ctx, finished); err != nil {
+			t.Fatalf("FinishDispatch() = %v", err)
+		}
+
+		d, err := store.GetDispatch(ctx, dispatch)
+		if err != nil {
+			t.Fatalf("GetDispatch() = %v", err)
+		}
+
+		if d.Error != "no answer \U0000FFFD" {
+			t.Errorf("read back dispatch error %q", d.Error)
+		}
+	})
 }
 
 // The ID is the idempotency key, so recording it twice fails.
 func TestExecutions_CreateTwiceFails(t *testing.T) {
-	for _, e := range engines() {
-		t.Run(e.Name, func(t *testing.T) {
-			ctx := context.Background()
-			store := open(ctx, t, e)
-			dispatch, lease := leased(ctx, t, store)
+	pgtest.Each(t, func(t *testing.T, _ *pgtest.Engine, store *postgres.Store) {
+		ctx := t.Context()
+		dispatch, lease := leased(ctx, t, store)
 
-			r := pendingRecord(t, dispatch)
+		r := pendingRecord(t, dispatch)
 
-			if err := store.Create(ctx, r, lease); err != nil {
-				t.Fatalf("Create() = %v", err)
-			}
+		if err := store.Create(ctx, r, lease); err != nil {
+			t.Fatalf("Create() = %v", err)
+		}
 
-			if err := store.Create(ctx, r, lease); err == nil {
-				t.Error("Create() recorded the same ID twice")
-			}
-		})
-	}
+		if err := store.Create(ctx, r, lease); err == nil {
+			t.Error("Create() recorded the same ID twice")
+		}
+	})
 }
 
 // A reservation is reported until it is settled.
 func TestExecutions_Reserved(t *testing.T) {
-	for _, e := range engines() {
-		t.Run(e.Name, func(t *testing.T) {
-			ctx := context.Background()
-			store := open(ctx, t, e)
+	pgtest.Each(t, func(t *testing.T, _ *pgtest.Engine, store *postgres.Store) {
+		ctx := t.Context()
 
-			r := fnReservation(t, time.Now(), 1)
-			mustReserve(ctx, t, store, r)
+		r := fnReservation(t, time.Now(), 1)
+		mustReserve(ctx, t, store, r)
 
-			if held, err := store.Reserved(ctx, r.ID); err != nil || !held {
-				t.Fatalf("Reserved() = %v, %v; want true", held, err)
-			}
+		if held, err := store.Reserved(ctx, r.ID); err != nil || !held {
+			t.Fatalf("Reserved() = %v, %v; want true", held, err)
+		}
 
-			if err := store.Settle(ctx, r.ID, nil); err != nil {
-				t.Fatalf("Settle() = %v", err)
-			}
+		if err := store.Settle(ctx, r.ID, nil); err != nil {
+			t.Fatalf("Settle() = %v", err)
+		}
 
-			if held, err := store.Reserved(ctx, r.ID); err != nil || held {
-				t.Errorf("Reserved() after settling = %v, %v; want false", held, err)
-			}
-		})
-	}
+		if held, err := store.Reserved(ctx, r.ID); err != nil || held {
+			t.Errorf("Reserved() after settling = %v, %v; want false", held, err)
+		}
+	})
 }
 
 // Reading an ID nothing recorded is ErrNotFound.
 func TestExecutions_GetUnknown(t *testing.T) {
-	for _, e := range engines() {
-		t.Run(e.Name, func(t *testing.T) {
-			ctx := context.Background()
-			store := open(ctx, t, e)
-
-			if _, err := store.Get(ctx, testkit.NewID(t)); !errors.Is(err, execution.ErrNotFound) {
-				t.Errorf("Get() = %v, want ErrNotFound", err)
-			}
-		})
-	}
+	pgtest.Each(t, func(t *testing.T, _ *pgtest.Engine, store *postgres.Store) {
+		if _, err := store.Get(t.Context(), testkit.NewID(t)); !errors.Is(err, execution.ErrNotFound) {
+			t.Errorf("Get() = %v, want ErrNotFound", err)
+		}
+	})
 }
 
 // -------------------------------------------------------------------------
@@ -209,33 +248,21 @@ func TestExecutions_GetUnknown(t *testing.T) {
 
 // Both engines keep the lease rules every store keeps.
 func TestExecutions_LeaseContract(t *testing.T) {
-	for _, e := range engines() {
-		t.Run(e.Name, func(t *testing.T) {
-			statetest.LeaseContract(t, func(t *testing.T) statetest.Store {
-				return open(t.Context(), t, e)
-			})
-		})
-	}
+	pgtest.Each(t, func(t *testing.T, e *pgtest.Engine, _ *postgres.Store) {
+		statetest.LeaseContract(t, func(t *testing.T) statetest.Store { return pgtest.Open(t, e) })
+	})
 }
 
 // Both engines keep the output rules every store keeps.
 func TestExecutions_LogContract(t *testing.T) {
-	for _, e := range engines() {
-		t.Run(e.Name, func(t *testing.T) {
-			statetest.LogContract(t, func(t *testing.T) statetest.Store {
-				return open(t.Context(), t, e)
-			})
-		})
-	}
+	pgtest.Each(t, func(t *testing.T, e *pgtest.Engine, _ *postgres.Store) {
+		statetest.LogContract(t, func(t *testing.T) statetest.Store { return pgtest.Open(t, e) })
+	})
 }
 
 // Both engines keep the listing rules every store keeps.
 func TestExecutions_ListContract(t *testing.T) {
-	for _, e := range engines() {
-		t.Run(e.Name, func(t *testing.T) {
-			statetest.ListContract(t, func(t *testing.T) statetest.Store {
-				return open(t.Context(), t, e)
-			})
-		})
-	}
+	pgtest.Each(t, func(t *testing.T, e *pgtest.Engine, _ *postgres.Store) {
+		statetest.ListContract(t, func(t *testing.T) statetest.Store { return pgtest.Open(t, e) })
+	})
 }

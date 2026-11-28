@@ -352,22 +352,21 @@ func TestSubmit_ClassifiesRefusals(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name      string
-		fake      *fakeOCI
-		class     plugin.Class
-		retryable bool
-		is        error
-		invokes   int
+		name    string
+		fake    *fakeOCI
+		class   plugin.Class
+		is      error
+		invokes int
 	}{
 		{
 			name:  "busy",
 			fake:  &fakeOCI{status: http.StatusServiceUnavailable, code: "FunctionInvokeServiceUnavailable"},
-			class: plugin.ClassInfrastructure, retryable: true, invokes: 1,
+			class: plugin.ClassInfrastructure, invokes: 1,
 		},
 		{
 			name:  "rate limited",
 			fake:  &fakeOCI{status: http.StatusTooManyRequests, code: "TooManyRequests"},
-			class: plugin.ClassInfrastructure, retryable: true, invokes: 1,
+			class: plugin.ClassInfrastructure, invokes: 1,
 		},
 		{
 			name:  "event too large",
@@ -393,8 +392,8 @@ func TestSubmit_ClassifiesRefusals(t *testing.T) {
 			_, err := submit(t, newTestProvider(t, tt.fake))
 
 			failure, ok := errors.AsType[*plugin.Error](err)
-			if !ok || failure.Class != tt.class || failure.Retryable != tt.retryable {
-				t.Fatalf("Submit() = %v, want %s retryable %v", err, tt.class, tt.retryable)
+			if !ok || failure.Class != tt.class {
+				t.Fatalf("Submit() = %v, want %s", err, tt.class)
 			}
 
 			if tt.is != nil && !errors.Is(err, tt.is) {
@@ -471,11 +470,11 @@ func TestCapabilities(t *testing.T) {
 		t.Fatalf("Capabilities() = %v", err)
 	}
 
-	if !caps.WithinResources(plugin.Resources{CPU: 8000, Memory: 3072}) || caps.WithinResources(plugin.Resources{Memory: 3073}) {
+	if caps.MaxResources.CPU != nil || *caps.MaxResources.Memory != 3072 {
 		t.Error("memory limit is not 3072 MiB, or CPU is limited")
 	}
 
-	if !caps.WithinDuration(300*time.Second) || caps.WithinDuration(301*time.Second) {
+	if caps.MaxDuration != 300*time.Second {
 		t.Error("duration limit is not 300 s")
 	}
 }

@@ -12,8 +12,9 @@
 package cloudbuild
 
 import (
+	"context"
 	"errors"
-	"net/url"
+	"slices"
 	"testing"
 	"time"
 
@@ -24,6 +25,7 @@ import (
 	"github.com/afreidah/vagabond/internal/plugin"
 	"github.com/afreidah/vagabond/internal/plugin/plugintest"
 	"github.com/afreidah/vagabond/internal/providers/gcp/gcptest"
+	"github.com/afreidah/vagabond/internal/providers/providertest"
 	"github.com/afreidah/vagabond/internal/testkit"
 )
 
@@ -35,12 +37,12 @@ import (
 const buildsPath = "/v1/projects/test-project/locations/us-central1/builds"
 
 // newFake starts a fake Google and a Cloud Build provider pointed at it.
-func newFake(t *testing.T) (*gcptest.Google, *Provider) {
+func newFake(t *testing.T) (*providertest.Fake, *Provider) {
 	t.Helper()
 
 	g, api := gcptest.NewGoogle(t, "gcp-cloud-build")
 
-	return g, &Provider{API: api, buildURL: g.URL}
+	return g, &Provider{API: api, buildURL: g.URL, relist: time.Millisecond}
 }
 
 // listing is a builds:list response holding one build.
@@ -138,8 +140,8 @@ func TestSubmitRefusals(t *testing.T) {
 	g, p := newFake(t)
 
 	noImage := &job.Task{Name: "test", Driver: job.DriverContainer, Config: plugintest.RawBlock(t, `command = "go"`)}
-	if _, err := p.Submit(t.Context(), testkit.NewID(t), noImage); err == nil || len(g.Requests) != 0 {
-		t.Errorf("Submit(no image) = %v after %d calls, want an error before any", err, len(g.Requests))
+	if _, err := p.Submit(t.Context(), testkit.NewID(t), noImage); err == nil || len(g.Requests("*")) != 0 {
+		t.Errorf("Submit(no image) = %v after %d calls, want an error before any", err, len(g.Requests("*")))
 	}
 
 	// Nothing registered, so the create 404s
@@ -172,9 +174,8 @@ func TestStatusFindsTheBuildByTag(t *testing.T) {
 		t.Errorf("status = %+v, want b-1 running since 10:00", status)
 	}
 
-	query, _ := url.ParseQuery(g.Request(0).Query)
-	if want := `tags="vagabond-` + id.String() + `"`; query.Get("filter") != want {
-		t.Errorf("filter = %q, want %q", query.Get("filter"), want)
+	if want, got := `tags="vagabond-`+id.String()+`"`, g.Request(0).Query.Get("filter"); got != want {
+		t.Errorf("filter = %q, want %q", got, want)
 	}
 }
 
@@ -309,17 +310,44 @@ func TestCancelStopsTheBuild(t *testing.T) {
 	}
 }
 
-// A build no listing shows, or one already gone, has nothing to stop.
-func TestCancelWithNothingToStop(t *testing.T) {
+// A build the listing shows only after a lag, as one just created, is still
+// found and stopped.
+func TestCancelFindsALaggingBuild(t *testing.T) {
 	t.Parallel()
 
 	g, p := newFake(t)
-	g.RespondInTurn("GET "+buildsPath, map[string]any{"builds": []any{}}, listing(map[string]any{"id": "b-1"}))
+	g.Respond("GET "+buildsPath, map[string]any{"builds": []any{}}, listing(map[string]any{"id": "b-1"}))
+	g.Respond("POST "+buildsPath+"/b-1:cancel", map[string]any{})
 
-	for range 2 {
-		if err := p.Cancel(t.Context(), testkit.NewID(t)); err != nil {
-			t.Errorf("Cancel() = %v, want nil", err)
-		}
+	if err := p.Cancel(t.Context(), testkit.NewID(t)); err != nil {
+		t.Fatalf("Cancel() = %v", err)
+	}
+
+	if cancel := g.Request(2); cancel.Path != buildsPath+"/b-1:cancel" {
+		t.Errorf("third request = %+v, want the cancel of b-1", cancel)
+	}
+}
+
+// A build no listing shows is looked for until the call ends, which ends the
+// cancel with it, and one already gone has nothing to stop.
+func TestCancelWithNothingToStop(t *testing.T) {
+	t.Parallel()
+
+	never, p := newFake(t)
+	never.Respond("GET "+buildsPath, map[string]any{"builds": []any{}})
+
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+
+	if err := p.Cancel(ctx, testkit.NewID(t)); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("Cancel() of a build never listed = %v, want the call's end", err)
+	}
+
+	gone, p := newFake(t)
+	gone.Respond("GET "+buildsPath, listing(map[string]any{"id": "b-1"}))
+
+	if err := p.Cancel(t.Context(), testkit.NewID(t)); err != nil {
+		t.Errorf("Cancel() of a build already gone = %v, want nil", err)
 	}
 }
 
@@ -338,7 +366,7 @@ func TestCaptureLogs(t *testing.T) {
 
 	logs := &plugin.MemoryLog{}
 
-	if err := p.CaptureLogs(t.Context(), testkit.NewID(t), logs, ended()); err != nil {
+	if err := p.CaptureLogs(t.Context(), testkit.NewID(t), logs, plugin.Finished()); err != nil {
 		t.Fatalf("CaptureLogs failed: %v", err)
 	}
 
@@ -361,19 +389,11 @@ func TestLogsWithNoBuild(t *testing.T) {
 
 	id := testkit.NewID(t)
 
-	for _, over := range []<-chan struct{}{ended(), make(chan struct{})} {
+	for _, over := range []<-chan struct{}{plugin.Finished(), make(chan struct{})} {
 		if err := p.CaptureLogs(t.Context(), id, &plugin.MemoryLog{}, over); !errors.Is(err, plugin.ErrUnknownExecution) {
 			t.Errorf("CaptureLogs() = %v, want an unknown execution", err)
 		}
 	}
-}
-
-// ended is an ended that has closed, for a capture of a finished build.
-func ended() <-chan struct{} {
-	ch := make(chan struct{})
-	close(ch)
-
-	return ch
 }
 
 // -------------------------------------------------------------------------
@@ -396,7 +416,7 @@ func TestNew(t *testing.T) {
 
 	caps, _ := p.Capabilities(t.Context())
 	if *caps.MaxResources.CPU != 2000 || *caps.MaxResources.Memory != 8192 || caps.MaxDuration != 24*time.Hour ||
-		!caps.SupportsDriver(job.DriverContainer) {
+		!slices.Contains(caps.Drivers, job.DriverContainer) {
 		t.Errorf("capabilities = %+v, want the e2-standard-2 machine for 24 hours", caps)
 	}
 

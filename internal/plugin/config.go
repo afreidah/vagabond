@@ -18,6 +18,8 @@ import (
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/gohcl"
+
+	"github.com/afreidah/vagabond/internal/hclx"
 )
 
 // DecodeConfig decodes provider name's config block into a T. needs names
@@ -54,11 +56,8 @@ func EmptySettings(name string, settings map[string]string) hcl.Diagnostics {
 
 	for _, setting := range slices.Sorted(maps.Keys(settings)) {
 		if strings.TrimSpace(settings[setting]) == "" {
-			diags = append(diags, &hcl.Diagnostic{
-				Severity: hcl.DiagError,
-				Summary:  "Empty provider setting",
-				Detail:   fmt.Sprintf("Provider %q sets %s to an empty string.", name, setting),
-			})
+			diags = append(diags, hclx.Error("Empty provider setting",
+				fmt.Sprintf("Provider %q sets %s to an empty string.", name, setting)))
 		}
 	}
 

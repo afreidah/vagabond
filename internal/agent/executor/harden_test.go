@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/containerd/containerd/v2/client"
+	"github.com/containerd/containerd/v2/core/containers"
 	"github.com/containerd/containerd/v2/core/snapshots"
 	"github.com/containerd/containerd/v2/pkg/oci"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
@@ -48,27 +49,25 @@ func TestNew_RefusesAnUnknownCapability(t *testing.T) {
 	}
 }
 
-// labelled is a container with labels, and no other method set.
+// labelled is a container whose record holds labels, and no other method set.
 type labelled struct {
 	client.Container
 
 	labels map[string]string
 }
 
-// ID names the container.
-func (labelled) ID() string { return "exec-1" }
-
-// Labels returns the labels it was given.
-func (l labelled) Labels(context.Context) (map[string]string, error) { return l.labels, nil }
+// Info returns a record holding the labels it was given.
+func (l labelled) Info(context.Context, ...client.InfoOpts) (containers.Container, error) {
+	return containers.Container{ID: "exec-1", Labels: l.labels}, nil
+}
 
 // A container without a range label, as one made with -no-userns or before
 // ranges, holds no range.
 func TestLabelsOf_NoIDRange(t *testing.T) {
 	t.Parallel()
 
-	got, err := labelsOf(t.Context(), labelled{labels: map[string]string{}})
-	if err != nil || got.idRange != -1 {
-		t.Errorf("labelsOf() range = %d, %v; want -1", got.idRange, err)
+	if got := labelsOf(t.Context(), labelled{labels: map[string]string{}}); got.idRange != -1 {
+		t.Errorf("labelsOf() range = %d, want -1", got.idRange)
 	}
 }
 

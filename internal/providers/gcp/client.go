@@ -120,7 +120,7 @@ func newHTTPClient(ctx context.Context, credentials []byte) (*http.Client, error
 func (a *API) Call(ctx context.Context, method, url string, payload, out any) error {
 	err := rest.Call(ctx, a.Client(), &rest.Request{Method: method, URL: url, Payload: payload}, out)
 
-	return plugin.ClassifyResponse(err, refused)
+	return classify(err)
 }
 
 // Open sends one request and returns the response with its body unread, for
@@ -128,13 +128,25 @@ func (a *API) Call(ctx context.Context, method, url string, payload, out any) er
 func (a *API) Open(ctx context.Context, method, url string, payload any) (*http.Response, error) {
 	resp, err := rest.Open(ctx, a.Client(), &rest.Request{Method: method, URL: url, Payload: payload})
 
-	return resp, plugin.ClassifyResponse(err, refused)
+	return resp, classify(err)
+}
+
+// classify sorts a failed call. Google's token endpoint refusing the key, as
+// it does with 400 for one revoked or never issued, is unauthorized, so the
+// key is resolved again; its outages, and every other failure, go by the
+// answer.
+func classify(err error) error {
+	if r, ok := errors.AsType[*oauth2.RetrieveError](err); ok && r.Response != nil && r.Response.StatusCode < 500 {
+		return plugin.Internal(fmt.Errorf("%w: Google refused the service account key: %w", plugin.ErrUnauthorized, err))
+	}
+
+	return plugin.ClassifyResponse(err, refused)
 }
 
 // refused classifies a non-2xx by its status, carrying Google's own message
 // from the body.
 func refused(r *rest.Refusal) error {
-	return plugin.ClassifyHTTP(r.Status, r.RetryAfter(), fmt.Errorf("%s: %s", r.Method, googleError(r.Body)))
+	return plugin.ClassifyHTTP(r.Status, fmt.Errorf("%s: %s", r.Method, googleError(r.Body)))
 }
 
 // googleError renders whatever Google said went wrong, lifting the message out

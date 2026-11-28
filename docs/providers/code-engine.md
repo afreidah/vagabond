@@ -482,15 +482,15 @@ Every error is a `*plugin.Error`. Dispatch reroutes `infrastructure` failures
 within the task's retry budget and stops on `internal` ones; see
 [Dispatch](../dispatch.md).
 
-| Condition | Class | Retryable | Notes |
+| Condition | Class | Reroutable | Notes |
 |---|---|---|---|
 | Connection, DNS or TLS failure, or error reading the response body | infrastructure | yes | |
 | IAM refuses the key: 400, 401 or 403 | internal | no | Wraps `ErrUnauthorized`: on a dispatch call the key is resolved again and the call made once more |
 | IAM answers any other failure status | as for any call | | |
 | IAM answers 200 without a token | internal | no | |
-| HTTP 408 or 429 | infrastructure | yes | `RetryAfter` from a `Retry-After` header in seconds, else 0 |
-| HTTP 5xx | infrastructure | yes | `RetryAfter` as above |
-| Error code `quota_exceeded` or `requests_too_many`, whatever the status | infrastructure | yes | `RetryAfter` as above |
+| HTTP 408 or 429 | infrastructure | yes | |
+| HTTP 5xx | infrastructure | yes | |
+| Error code `quota_exceeded` or `requests_too_many`, whatever the status | infrastructure | yes | |
 | HTTP 404 on the run | internal | no | Wraps `ErrUnknownExecution` |
 | HTTP 404 on `Cancel` or `Release` | none | | Returns `nil` |
 | HTTP 400, e.g. `field_invalid` or `spec_too_large` | internal | no | Code Engine's code and message are included |

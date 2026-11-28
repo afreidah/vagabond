@@ -109,8 +109,8 @@ placeholders filled from the task and the provider:
 | `constraint-unmet` | `The job requires <attribute> <operator> "<value>" and this provider publishes "<value>".` (or `publishes nothing for it.` when the attribute is absent) |
 | `quota-exhausted` | `Pool "<pool>" has <left> of <limit> <unit> left and this task needs <charge>, and the job will not pay for capacity beyond it.` For a namespace share the detail begins `Namespace "<ns>"'s pool "<pool>"`. |
 
-Durations print in Go form (`15m0s`). Quota amounts print in the pool's unit
-with `%g`, so values of one million or more print in exponent form (`1e+06`).
+Durations print in Go form (`15m0s`). Quota amounts print in the pool's unit,
+written out in full (`1000000`, `0.5`).
 
 ### Check order
 

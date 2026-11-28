@@ -15,9 +15,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
-	"strings"
-	"time"
 
 	"github.com/afreidah/vagabond/internal/rest"
 )
@@ -36,25 +33,6 @@ const (
 	ClassInfrastructure Class = "infrastructure"
 	ClassInternal       Class = "internal"
 )
-
-// classNames is the vocabulary Valid and Classes check against.
-var classNames = []Class{ClassInfrastructure, ClassInternal}
-
-// Classes returns a copy of the valid failure classes, so a caller cannot
-// reorder the vocabulary for everyone else.
-func Classes() []Class {
-	return slices.Clone(classNames)
-}
-
-// Valid reports whether c is a class Vagabond records.
-func (c Class) Valid() bool {
-	return slices.Contains(classNames, c)
-}
-
-// String returns the class as it is persisted and reported.
-func (c Class) String() string {
-	return string(c)
-}
 
 // Reroutable reports whether a failure of this class may be retried on a
 // different provider. An internal failure reproduces wherever it is sent.
@@ -88,43 +66,20 @@ func IgnoreNotFound(err error) error {
 // since one that expired is the common cause.
 var ErrUnauthorized = errors.New("unauthorized")
 
-// Error is a failed provider operation, classified.
-//
-// Retryable is independent of Class: a 429 and a 503 are both infrastructure
-// wanting different backoff, and a 400 must never be retried. Provider and Op
-// are set by the dispatcher on the way out, since it knows both.
+// Error is a failed provider operation: who is at fault, and the cause.
 type Error struct {
-	Class      Class
-	Retryable  bool
-	RetryAfter time.Duration
-	Provider   string
-	Op         string
-	Err        error
+	Class Class
+	Err   error
 }
 
-// Error renders the classification, the operation, and the underlying cause.
+// Error renders the classification and the underlying cause, as
+// "infrastructure failure: http 503: ...".
 func (e *Error) Error() string {
-	var b strings.Builder
-
-	b.WriteString(string(e.Class))
-	b.WriteString(" failure")
-
-	if e.Provider != "" {
-		b.WriteString(" from ")
-		b.WriteString(e.Provider)
+	if e.Err == nil {
+		return string(e.Class) + " failure"
 	}
 
-	if e.Op != "" {
-		b.WriteString(" during ")
-		b.WriteString(e.Op)
-	}
-
-	if e.Err != nil {
-		b.WriteString(": ")
-		b.WriteString(e.Err.Error())
-	}
-
-	return b.String()
+	return string(e.Class) + " failure: " + e.Err.Error()
 }
 
 // Unwrap returns the underlying cause so that errors.Is and errors.As reach
@@ -150,33 +105,21 @@ func (e *Error) Reroutable() bool {
 
 // Infrastructure reports that a provider failed to give an answer.
 func Infrastructure(err error) *Error {
-	return &Error{Class: ClassInfrastructure, Retryable: true, Err: err}
+	return &Error{Class: ClassInfrastructure, Err: err}
 }
 
-// Internal reports that Vagabond is at fault. Never retryable: the same request
-// produces the same failure wherever it goes.
+// Internal reports that Vagabond is at fault. Never reroutable: the same
+// request produces the same failure wherever it goes.
 func Internal(err error) *Error {
-	return &Error{Class: ClassInternal, Retryable: false, Err: err}
-}
-
-// WithContext fills in the provider and operation, and is what the dispatcher
-// calls on the way out.
-func (e *Error) WithContext(provider, op string) *Error {
-	e.Provider = provider
-	e.Op = op
-
-	return e
+	return &Error{Class: ClassInternal, Err: err}
 }
 
 // Reroutable reports whether an arbitrary error may be retried on another
 // provider. An error that is not a *Error is not: nobody has classified it.
 func Reroutable(err error) bool {
-	var classified *Error
-	if !errors.As(err, &classified) {
-		return false
-	}
+	classified, ok := errors.AsType[*Error](err)
 
-	return classified.Reroutable()
+	return ok && classified.Reroutable()
 }
 
 // -------------------------------------------------------------------------
@@ -189,15 +132,12 @@ func Reroutable(err error) bool {
 // A 4xx is internal except 408 and 429, which are the provider declining. A
 // 5xx, or any unrecognized status, is infrastructure. A plugin whose platform
 // uses a status unusually builds an Error directly.
-func ClassifyHTTP(status int, retryAfter time.Duration, err error) *Error {
+func ClassifyHTTP(status int, err error) *Error {
 	wrapped := fmt.Errorf("http %d: %w", status, err)
 
 	switch {
 	case status == http.StatusRequestTimeout, status == http.StatusTooManyRequests:
-		e := Infrastructure(wrapped)
-		e.RetryAfter = retryAfter
-
-		return e
+		return Infrastructure(wrapped)
 
 	case status == http.StatusNotFound:
 		return Internal(fmt.Errorf("%w: %w", ErrNotFound, wrapped))
@@ -207,12 +147,6 @@ func ClassifyHTTP(status int, retryAfter time.Duration, err error) *Error {
 
 	case status >= 400 && status < 500:
 		return Internal(wrapped)
-
-	case status >= 500:
-		e := Infrastructure(wrapped)
-		e.RetryAfter = retryAfter
-
-		return e
 
 	default:
 		return Infrastructure(wrapped)

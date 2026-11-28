@@ -174,8 +174,8 @@ Pool "compute" has 1000 of 200000 GB-seconds left and this task needs 1800, and 
 Namespace "ci"'s pool "compute" has 100 of 100000 GB-seconds left and this task needs 150, and the job will not pay for capacity beyond it.
 ```
 
-Amounts print in the pool's unit with Go's `%g`, so one million or more prints
-as `1e+06`.
+Amounts print in the pool's unit, written out in full: one million prints as
+`1000000`.
 
 - The check applies only when `max_cost_usd` is unset or 0. A job with
   `max_cost_usd > 0` passes it at any usage.

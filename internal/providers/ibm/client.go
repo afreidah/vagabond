@@ -202,10 +202,7 @@ func (p *Provider) refused(r *rest.Refusal) error {
 		return slices.Contains(decliningCodes, code)
 	})
 	if declining {
-		e := plugin.Infrastructure(fmt.Errorf("http %d: %w", r.Status, cause))
-		e.RetryAfter = r.RetryAfter()
-
-		return e
+		return plugin.Infrastructure(fmt.Errorf("http %d: %w", r.Status, cause))
 	}
 
 	if r.Status == http.StatusForbidden {
@@ -213,7 +210,7 @@ func (p *Provider) refused(r *rest.Refusal) error {
 			cause, p.cfg.Region, p.cfg.ProjectID)
 	}
 
-	return plugin.ClassifyHTTP(r.Status, r.RetryAfter(), cause)
+	return plugin.ClassifyHTTP(r.Status, cause)
 }
 
 // -------------------------------------------------------------------------
@@ -229,7 +226,7 @@ func iamRefusal(r *rest.Refusal) error {
 		return plugin.Internal(fmt.Errorf("%w: IAM refused the API key: %s",
 			plugin.ErrUnauthorized, iamError(r.Body)))
 	default:
-		return plugin.ClassifyHTTP(r.Status, r.RetryAfter(), fmt.Errorf("iam: %s", iamError(r.Body)))
+		return plugin.ClassifyHTTP(r.Status, fmt.Errorf("iam: %s", iamError(r.Body)))
 	}
 }
 

@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/afreidah/vagabond/internal/plugin"
+	"github.com/afreidah/vagabond/internal/providers/providertest"
 	"github.com/afreidah/vagabond/internal/testkit"
 )
 
@@ -40,14 +41,6 @@ func waitingPod(name string) map[string]any {
 			}},
 		},
 	}
-}
-
-// ended is an ended that has closed, for a capture of a finished run.
-func ended() <-chan struct{} {
-	ch := make(chan struct{})
-	close(ch)
-
-	return ch
 }
 
 // serving answers a log request with text.
@@ -71,12 +64,12 @@ func TestCaptureLogs_WaitsThenFollows(t *testing.T) {
 	id := testkit.NewID(t)
 	podName := plugin.ResourceName(id) + "-0-0"
 
-	f.on("GET "+podsPath(),
-		reply(http.StatusOK, podList()),
-		reply(http.StatusOK, podList(waitingPod(podName))),
-		reply(http.StatusOK, podList(podBody(podName, time.Now(), nil))),
-		reply(http.StatusOK, podList(podBody(podName, time.Now(), new(0)))))
-	f.on("GET "+podsPath()+"/"+podName+"/log", serving("out\nerr\n"))
+	f.Respond("GET "+podsPath(),
+		podList(),
+		podList(waitingPod(podName)),
+		podList(podBody(podName, time.Now(), nil)),
+		podList(podBody(podName, time.Now(), new(0))))
+	f.On("GET "+podsPath()+"/"+podName+"/log", serving("out\nerr\n"))
 
 	logs, end := &plugin.MemoryLog{}, make(chan struct{})
 	done := make(chan error, 1)
@@ -97,12 +90,12 @@ func TestCaptureLogs_WaitsThenFollows(t *testing.T) {
 		t.Fatalf("CaptureLogs() = %v", err)
 	}
 
-	reads := f.requestsTo("GET " + podsPath() + "/" + podName + "/log")
-	if len(reads) != 1 || reads[0].query.Get("follow") != "true" || reads[0].query.Get("container") != userContainer {
+	reads := f.Requests("GET " + podsPath() + "/" + podName + "/log")
+	if len(reads) != 1 || reads[0].Query.Get("follow") != "true" || reads[0].Query.Get("container") != userContainer {
 		t.Errorf("log requests = %v, want one follow of the task's container", reads)
 	}
 
-	if n := len(f.requestsTo("GET " + podsPath())); n != 4 {
+	if n := len(f.Requests("GET " + podsPath())); n != 4 {
 		t.Errorf("%d pod lookups, want 4", n)
 	}
 }
@@ -116,8 +109,8 @@ func TestCaptureLogs_ReportsACutFollow(t *testing.T) {
 	id := testkit.NewID(t)
 	podName := plugin.ResourceName(id) + "-0-0"
 
-	f.on("GET "+podsPath(), reply(http.StatusOK, podList(podBody(podName, time.Now(), nil))))
-	f.on("GET "+podsPath()+"/"+podName+"/log", serving("out\n"))
+	f.Respond("GET "+podsPath(), podList(podBody(podName, time.Now(), nil)))
+	f.On("GET "+podsPath()+"/"+podName+"/log", serving("out\n"))
 
 	logs := &plugin.MemoryLog{}
 
@@ -139,8 +132,8 @@ func TestCaptureLogs_FollowsFromTheLog(t *testing.T) {
 	id := testkit.NewID(t)
 	podName := plugin.ResourceName(id) + "-0-0"
 
-	f.on("GET "+podsPath(), reply(http.StatusOK, podList(podBody(podName, time.Now(), new(0)))))
-	f.on("GET "+podsPath()+"/"+podName+"/log", serving("out\nerr\n"))
+	f.Respond("GET "+podsPath(), podList(podBody(podName, time.Now(), new(0))))
+	f.On("GET "+podsPath()+"/"+podName+"/log", serving("out\nerr\n"))
 
 	logs := &plugin.MemoryLog{}
 	_, _ = logs.Write([]byte("out\n"))
@@ -162,16 +155,16 @@ func TestCaptureLogs_FollowRefusals(t *testing.T) {
 	id := testkit.NewID(t)
 	podName := plugin.ResourceName(id) + "-0-0"
 
-	f.on("GET "+podsPath(), reply(http.StatusOK, podList(podBody(podName, time.Now(), nil))))
-	f.on("GET "+podsPath()+"/"+podName+"/log",
-		reply(http.StatusForbidden, map[string]any{"kind": "Status", "message": "forbidden", "reason": "Forbidden", "code": 403}))
+	f.Respond("GET "+podsPath(), podList(podBody(podName, time.Now(), nil)))
+	f.On("GET "+podsPath()+"/"+podName+"/log",
+		providertest.Reply(http.StatusForbidden, map[string]any{"kind": "Status", "message": "forbidden", "reason": "Forbidden", "code": 403}))
 
 	if err := p.CaptureLogs(t.Context(), id, &plugin.MemoryLog{}, make(chan struct{})); !errors.Is(err, plugin.ErrUnauthorized) {
 		t.Errorf("CaptureLogs() = %v, want unauthorized", err)
 	}
 
 	g, q := newFakeIBM(t)
-	g.on("GET "+podsPath(), reply(http.StatusServiceUnavailable, map[string]any{"message": "unavailable"}))
+	g.On("GET "+podsPath(), providertest.Reply(http.StatusServiceUnavailable, map[string]any{"message": "unavailable"}))
 
 	if err := q.CaptureLogs(t.Context(), id, &plugin.MemoryLog{}, make(chan struct{})); !plugin.Reroutable(err) {
 		t.Errorf("CaptureLogs() = %v, want an infrastructure failure", err)
@@ -184,7 +177,7 @@ func TestCaptureLogs_CancelWhileWaiting(t *testing.T) {
 
 	f, p := newFakeIBM(t)
 
-	f.on("GET "+podsPath(), reply(http.StatusOK, podList()))
+	f.Respond("GET "+podsPath(), podList())
 
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
@@ -208,11 +201,11 @@ func TestCaptureLogs_ReadsAFinishedRunWhole(t *testing.T) {
 	podName := plugin.ResourceName(id) + "-0-0"
 	text := strings.Repeat("x", 5*maxResponse/4)
 
-	f.on("GET "+podsPath(), reply(http.StatusOK, podList(podBody(podName, time.Now(), new(0)))))
-	f.on("GET "+podsPath()+"/"+podName+"/log", serving(text))
+	f.Respond("GET "+podsPath(), podList(podBody(podName, time.Now(), new(0))))
+	f.On("GET "+podsPath()+"/"+podName+"/log", serving(text))
 
 	logs := &plugin.MemoryLog{}
-	if err := p.CaptureLogs(t.Context(), id, logs, ended()); err != nil {
+	if err := p.CaptureLogs(t.Context(), id, logs, plugin.Finished()); err != nil {
 		t.Fatalf("CaptureLogs() = %v", err)
 	}
 
@@ -220,13 +213,13 @@ func TestCaptureLogs_ReadsAFinishedRunWhole(t *testing.T) {
 		t.Errorf("read %d bytes, want all %d", len(logs.String()), len(text))
 	}
 
-	got := f.requestsTo("GET " + podsPath() + "/" + podName + "/log")[0]
-	if got.query.Has("follow") || got.query.Has("limitBytes") || got.query.Get("container") != userContainer {
-		t.Errorf("log query = %v", got.query)
+	got := f.Requests("GET " + podsPath() + "/" + podName + "/log")[0]
+	if got.Query.Has("follow") || got.Query.Has("limitBytes") || got.Query.Get("container") != userContainer {
+		t.Errorf("log query = %v", got.Query)
 	}
 
-	if !strings.HasPrefix(got.header.Get("Accept"), "text/plain") {
-		t.Errorf("Accept = %q", got.header.Get("Accept"))
+	if !strings.HasPrefix(got.Header.Get("Accept"), "text/plain") {
+		t.Errorf("Accept = %q", got.Header.Get("Accept"))
 	}
 }
 
@@ -236,9 +229,9 @@ func TestCaptureLogs_PodGone(t *testing.T) {
 
 	f, p := newFakeIBM(t)
 
-	f.on("GET "+podsPath(), reply(http.StatusOK, podList()))
+	f.Respond("GET "+podsPath(), podList())
 
-	if err := p.CaptureLogs(t.Context(), testkit.NewID(t), &plugin.MemoryLog{}, ended()); !plugin.Reroutable(err) {
+	if err := p.CaptureLogs(t.Context(), testkit.NewID(t), &plugin.MemoryLog{}, plugin.Finished()); !plugin.Reroutable(err) {
 		t.Fatalf("CaptureLogs() = %v, want an infrastructure failure", err)
 	}
 }
@@ -252,13 +245,13 @@ func TestCaptureLogs_NeverStarted(t *testing.T) {
 	id := testkit.NewID(t)
 	podName := plugin.ResourceName(id) + "-0-0"
 
-	f.on("GET "+podsPath(), reply(http.StatusOK, podList(waitingPod(podName))))
+	f.Respond("GET "+podsPath(), podList(waitingPod(podName)))
 
-	if err := p.CaptureLogs(t.Context(), id, &plugin.MemoryLog{}, ended()); err != nil {
+	if err := p.CaptureLogs(t.Context(), id, &plugin.MemoryLog{}, plugin.Finished()); err != nil {
 		t.Fatalf("CaptureLogs() = %v", err)
 	}
 
-	if n := len(f.requestsTo("GET " + podsPath() + "/" + podName + "/log")); n != 0 {
+	if n := len(f.Requests("GET " + podsPath() + "/" + podName + "/log")); n != 0 {
 		t.Errorf("asked for the log %d times, want none", n)
 	}
 }
@@ -271,8 +264,8 @@ func TestCaptureLogs_CutRead(t *testing.T) {
 	id := testkit.NewID(t)
 	podName := plugin.ResourceName(id) + "-0-0"
 
-	f.on("GET "+podsPath(), reply(http.StatusOK, podList(podBody(podName, time.Now(), new(0)))))
-	f.on("GET "+podsPath()+"/"+podName+"/log", func(w http.ResponseWriter, _ *http.Request) {
+	f.Respond("GET "+podsPath(), podList(podBody(podName, time.Now(), new(0))))
+	f.On("GET "+podsPath()+"/"+podName+"/log", func(w http.ResponseWriter, _ *http.Request) {
 		// Promise more than is sent, so the client sees the body end early
 		w.Header().Set("Content-Length", "100")
 		_, _ = io.WriteString(w, "partial")
@@ -280,7 +273,7 @@ func TestCaptureLogs_CutRead(t *testing.T) {
 
 	logs := &plugin.MemoryLog{}
 
-	if err := p.CaptureLogs(t.Context(), id, logs, ended()); !plugin.Reroutable(err) {
+	if err := p.CaptureLogs(t.Context(), id, logs, plugin.Finished()); !plugin.Reroutable(err) {
 		t.Fatalf("CaptureLogs() = %v, want an infrastructure failure", err)
 	}
 
@@ -298,18 +291,18 @@ func TestCaptureLogs_ReadRefusals(t *testing.T) {
 	id := testkit.NewID(t)
 	podName := plugin.ResourceName(id) + "-0-0"
 
-	f.on("GET "+podsPath(), reply(http.StatusOK, podList(podBody(podName, time.Now(), new(0)))))
-	f.on("GET "+podsPath()+"/"+podName+"/log",
-		reply(http.StatusForbidden, map[string]any{"kind": "Status", "message": "forbidden", "reason": "Forbidden", "code": 403}))
+	f.Respond("GET "+podsPath(), podList(podBody(podName, time.Now(), new(0))))
+	f.On("GET "+podsPath()+"/"+podName+"/log",
+		providertest.Reply(http.StatusForbidden, map[string]any{"kind": "Status", "message": "forbidden", "reason": "Forbidden", "code": 403}))
 
-	if err := p.CaptureLogs(t.Context(), id, &plugin.MemoryLog{}, ended()); !errors.Is(err, plugin.ErrUnauthorized) {
+	if err := p.CaptureLogs(t.Context(), id, &plugin.MemoryLog{}, plugin.Finished()); !errors.Is(err, plugin.ErrUnauthorized) {
 		t.Errorf("CaptureLogs() = %v, want unauthorized", err)
 	}
 
 	g, q := newFakeIBM(t)
-	g.on("GET "+podsPath(), reply(http.StatusServiceUnavailable, map[string]any{"message": "unavailable"}))
+	g.On("GET "+podsPath(), providertest.Reply(http.StatusServiceUnavailable, map[string]any{"message": "unavailable"}))
 
-	if err := q.CaptureLogs(t.Context(), id, &plugin.MemoryLog{}, ended()); !plugin.Reroutable(err) {
+	if err := q.CaptureLogs(t.Context(), id, &plugin.MemoryLog{}, plugin.Finished()); !plugin.Reroutable(err) {
 		t.Errorf("CaptureLogs() = %v, want an infrastructure failure", err)
 	}
 }

@@ -11,6 +11,8 @@ package dispatch
 
 import (
 	"errors"
+	"fmt"
+	"strings"
 
 	"github.com/afreidah/vagabond/internal/execution"
 	"github.com/afreidah/vagabond/internal/scheduler"
@@ -21,8 +23,23 @@ import (
 // -------------------------------------------------------------------------
 
 // ErrNoCandidates reports a task no configured provider can run, so nothing
-// was attempted; the outcome's rejections say why.
+// was attempted.
 var ErrNoCandidates = errors.New("no provider can run this task")
+
+// noCandidates is ErrNoCandidates saying why each provider turned the task
+// down, each as provider, reason and the reason's own sentence.
+func noCandidates(rejections []scheduler.Rejection) error {
+	if len(rejections) == 0 {
+		return ErrNoCandidates
+	}
+
+	why := make([]string, 0, len(rejections))
+	for _, r := range rejections {
+		why = append(why, fmt.Sprintf("%s (%s): %s", r.Provider, r.Reason, r.Detail))
+	}
+
+	return fmt.Errorf("%w: %s", ErrNoCandidates, strings.Join(why, " "))
+}
 
 // ErrExhausted reports that every attempt ended in an infrastructure failure.
 var ErrExhausted = errors.New("every attempt failed")
@@ -48,38 +65,18 @@ type Attempt struct {
 // produced one, and the error returned alongside says whether nothing was
 // eligible or everything failed.
 type TaskOutcome struct {
-	Task       string
-	Provider   string
-	ID         execution.ID
-	State      execution.State // the terminal state the provider reported; the verdict
-	Result     *execution.Result
-	Attempts   []Attempt             // every provider tried, including the one that answered
-	Rejections []scheduler.Rejection // why the ineligible providers were never tried
+	Task     string
+	Provider string
+	ID       execution.ID
+	State    execution.State // the terminal state the provider reported; the verdict
+	Result   *execution.Result
+	Attempts []Attempt // every provider tried, including the one that answered
 }
 
 // Succeeded reports whether the task ran and the provider reported it
 // succeeded. False when no result was produced, so no nil check is needed.
 func (o *TaskOutcome) Succeeded() bool {
 	return o.Result != nil && o.State == execution.StateSucceeded
-}
-
-// Rerouted reports whether this task was submitted to more than one provider.
-func (o *TaskOutcome) Rerouted() bool {
-	return o.Tried() > 1
-}
-
-// Tried counts the providers the task was actually submitted to, leaving out
-// the ones the ledger refused.
-func (o *TaskOutcome) Tried() int {
-	n := 0
-
-	for i := range o.Attempts {
-		if !o.Attempts[i].Refused {
-			n++
-		}
-	}
-
-	return n
 }
 
 // JobOutcome is what became of every task in a job, in declaration order. A

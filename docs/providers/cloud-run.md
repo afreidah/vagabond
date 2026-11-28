@@ -113,10 +113,12 @@ credentials {
   `credentials` block is resolved again, at most once a minute, the client is
   rebuilt from the new key, and the call is made once more. See
   [`credentials` block](../configuration.md#credentials-block).
-- A key the token endpoint refuses, such as a deleted one, fails before any
-  API call. It is classified `infrastructure`, is not resolved again, and is
-  rerouted when the task's `retry` block allows. Replacing a deleted key needs
-  a restart.
+- A key the token endpoint refuses with a status below 500, such as a deleted
+  one, fails before any API call. It is treated as a 401: on a dispatch call
+  the `credentials` block is resolved again and the call made once more, so a
+  replaced key takes effect without a restart. The token endpoint failing with
+  5xx is classified `infrastructure` and rerouted when the task's `retry`
+  block allows.
 
 ## IAM
 
@@ -375,8 +377,9 @@ show the same entries in timestamp order.
 **Paging.** `entries:list` returns one page per storage shard, so an empty
 page with a `nextPageToken` is not the end. The reader follows tokens until
 the token is empty or it has read 20 pages. A catch-up that stops at 20 pages
-returns an infrastructure error after appending what it read; at the end, the
-output is then marked truncated.
+appends what it read. While the run runs, the tail then carries on; the last
+catch-up stopping there returns an infrastructure error, and the output is
+marked truncated.
 
 **Quotas.** Each page is one request against Cloud Logging's quota of 60
 `entries:list` requests a minute per project, which cannot be raised, and each
@@ -412,12 +415,13 @@ Every error is a `*plugin.Error`. Dispatch reroutes `infrastructure` failures
 within the task's retry budget and stops on `internal` ones; see
 [Dispatch](../dispatch.md).
 
-| Condition | Class | Retryable | Notes |
+| Condition | Class | Reroutable | Notes |
 |---|---|---|---|
 | Connection, DNS or TLS failure, or error reading the response body | infrastructure | yes | |
-| Token exchange refused, e.g. a deleted or disabled key | infrastructure | yes | Raised by the OAuth2 transport before the API call; the key is not resolved again |
-| HTTP 408 or 429 | infrastructure | yes | `RetryAfter` from a `Retry-After` header in seconds, else 0 |
-| HTTP 5xx | infrastructure | yes | `RetryAfter` as above |
+| Token exchange refused below 500, e.g. a deleted or disabled key | internal | no | Raised by the OAuth2 transport before the API call. Wraps `ErrUnauthorized`: on a dispatch call the key is resolved again and the call made once more |
+| Token exchange failing with 5xx | infrastructure | yes | |
+| HTTP 408 or 429 | infrastructure | yes | |
+| HTTP 5xx | infrastructure | yes | |
 | HTTP 404 on the executions listing | internal | no | Wraps `ErrUnknownExecution` |
 | HTTP 404 on the tasks call | internal | no | Wraps `ErrNotFound` |
 | HTTP 404 on `Cancel` or `Release` | none | | Returns `nil` |
@@ -513,7 +517,8 @@ provider "gcp-cloud-run" {
 - **CPU and memory pairs:** Cloud Run constrains which memory sizes each vCPU
   count accepts. A pairing it rejects fails `Submit` with a 400, classified
   internal, and is not rerouted.
-- **Sub-second timeouts** are truncated to whole seconds.
+- **Sub-second timeouts** are rounded up to whole seconds, so `90.5s` is sent
+  as `91s`: the run is never ended before its timeout.
 - **Exit code absent:** a task stopped before its process ran has a nil exit
   code. Dispatch judges success from the state, so it fails as `failed`.
 - **Hand-run executions:** if someone runs a `vagabond-` job by hand, `Status`

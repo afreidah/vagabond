@@ -246,11 +246,11 @@ stream or sweep.
 
 ## Failure classification
 
-| Condition | Class | Retryable | Notes |
+| Condition | Class | Reroutable | Notes |
 |---|---|---|---|
 | Task `config` names no `function` | internal | no | Raised before any call |
 | `env` block fails to evaluate | internal | no | Raised before any call |
-| HTTP 429 (`TooManyRequestsException`, concurrency or rate throttling) | infrastructure | yes | `RetryAfter` 0 |
+| HTTP 429 (`TooManyRequestsException`, concurrency or rate throttling) | infrastructure | yes | |
 | HTTP 5xx (`ServiceException` and other service-side errors) | infrastructure | yes | |
 | HTTP 404 (`ResourceNotFoundException`, no such function, version or alias) | internal | no | Wraps `ErrNotFound` |
 | HTTP 401 or 403 (access denied, expired token) | internal | no | Wraps `ErrUnauthorized`. With a `credentials` block, the block is resolved again and the call made once more; with the default chain, the error is returned as is |
