@@ -16,6 +16,11 @@
 # The API token comes from the VAGABOND_TOKEN secret, passed through the
 # environment so it stays off the command line. Without the secret no token is
 # sent, which only a server declaring no tokens accepts.
+#
+# The API is HTTPS, verified against the CA in the VAGABOND_CA_PEM secret. The
+# CLI reads its CA from a file, and the host's Docker daemon cannot see this
+# job container's files, so the CA is copied into the CLI's container before
+# it starts.
 # -------------------------------------------------------------------------------
 
 name: Static analysis
@@ -32,15 +37,22 @@ jobs:
       - name: Run the static-analysis job
         env:
           VAGABOND_TOKEN: ${{ secrets.VAGABOND_TOKEN }}
+          VAGABOND_CA_PEM: ${{ secrets.VAGABOND_CA_PEM }}
         run: |
           set -euo pipefail
 
-          docker run --rm --pull always \
-            -e VAGABOND_ADDR=http://vagabond.service.consul:4747 \
+          cid=$(docker create --pull always \
+            -e VAGABOND_ADDR=https://vagabond.service.consul:4747 \
+            -e VAGABOND_TLS_CA=/tmp/vagabond-ca.pem \
             -e VAGABOND_TOKEN \
             registry.munchbox.cc/vagabond:latest \
             job dispatch \
               -meta repo=afreidah/vagabond \
               -meta commit=${{ github.sha }} \
               -meta targets="vet lint fmt-check govulncheck" \
-              static-analysis
+              static-analysis)
+          trap 'docker rm -f "$cid" >/dev/null' EXIT
+
+          printf '%s\n' "$VAGABOND_CA_PEM" > vagabond-ca.pem
+          docker cp vagabond-ca.pem "$cid:/tmp/vagabond-ca.pem"
+          docker start -a "$cid"
