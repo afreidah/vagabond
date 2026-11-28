@@ -4,8 +4,8 @@
 // Author: Alex Freidah
 //
 // The providers a deployment can dispatch to, and what an operator wants to say
-// about each. Decoded with the same machinery job files use, so a mistake here
-// is reported the same way: with a line, a column, and every problem in one run.
+// about each. Decoded with the same machinery job files use, so every problem
+// in a file is reported in one run, and a syntax error with its line and column.
 // -------------------------------------------------------------------------------
 
 package config
@@ -15,7 +15,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/hashicorp/hcl/v2"
@@ -24,7 +23,9 @@ import (
 	"github.com/zclconf/go-cty/cty"
 
 	"github.com/afreidah/vagabond/internal/execution"
+	"github.com/afreidah/vagabond/internal/hclx"
 	"github.com/afreidah/vagabond/internal/job"
+	"github.com/afreidah/vagabond/internal/ptr"
 	"github.com/afreidah/vagabond/internal/quota"
 )
 
@@ -286,26 +287,19 @@ func loadDir(dir string) (*File, hcl.Diagnostics) {
 
 // duplicate reports a block that may appear once, declared again in file.
 func duplicate(file, block, why string) *hcl.Diagnostic {
-	return &hcl.Diagnostic{
-		Severity: hcl.DiagError,
-		Summary:  fmt.Sprintf("Duplicate %s", block),
-		Detail: fmt.Sprintf("%s declares a %s block, but one is already declared in an "+
-			"earlier file. %s", file, block, why),
-	}
+	return hclx.Error(fmt.Sprintf("Duplicate %s", block), fmt.Sprintf("%s declares a %s block, "+
+		"but one is already declared in an earlier file. %s", file, block, why))
 }
 
-// LoadFile reads and decodes the named configuration file.
+// LoadFile reads, decodes and validates the named configuration file,
+// returning what decoded alongside its diagnostics.
 func LoadFile(path string) (*File, hcl.Diagnostics) {
-	src, err := os.ReadFile(path)
-	if err != nil {
-		return nil, hcl.Diagnostics{{
-			Severity: hcl.DiagError,
-			Summary:  "Cannot read configuration",
-			Detail:   fmt.Sprintf("Reading %s: %s.", path, err),
-		}}
+	file, diags := decode(path)
+	if file == nil {
+		return nil, diags
 	}
 
-	return Load(path, src)
+	return file, append(diags, file.validate()...)
 }
 
 // Load decodes configuration from source, returning what decoded alongside its
@@ -324,11 +318,7 @@ func Load(filename string, src []byte) (*File, hcl.Diagnostics) {
 func decode(path string) (*File, hcl.Diagnostics) {
 	src, err := os.ReadFile(path)
 	if err != nil {
-		return nil, hcl.Diagnostics{{
-			Severity: hcl.DiagError,
-			Summary:  "Cannot read configuration",
-			Detail:   fmt.Sprintf("Reading %s: %s.", path, err),
-		}}
+		return nil, hcl.Diagnostics{hclx.Error("Cannot read configuration", fmt.Sprintf("Reading %s: %s.", path, err))}
 	}
 
 	return decodeSource(path, src)
@@ -355,24 +345,16 @@ func (f *File) validate() hcl.Diagnostics {
 	var diags hcl.Diagnostics
 
 	if f.Store != nil && f.Store.DSN == "" {
-		diags = append(diags, &hcl.Diagnostic{
-			Severity: hcl.DiagError,
-			Summary:  "Empty store DSN",
-			Detail: "The store block names no database. Set dsn to a Postgres or " +
-				"CockroachDB connection string, or run the server with -dev to keep " +
-				"everything in memory.",
-		})
+		diags = append(diags, hclx.Error("Empty store DSN", "The store block names no database. "+
+			"Set dsn to a Postgres or CockroachDB connection string, or run the server with -dev "+
+			"to keep everything in memory."))
 	}
 
 	diags = append(diags, f.Server.validate()...)
 
 	if mode := f.Scheduling.TierMode(); !mode.Valid() {
-		diags = append(diags, &hcl.Diagnostic{
-			Severity: hcl.DiagError,
-			Summary:  "Unknown tier mode",
-			Detail: fmt.Sprintf("The scheduling block sets tiers to %q. Valid modes are "+
-				"strict and weighted.", mode),
-		})
+		diags = append(diags, hclx.Error("Unknown tier mode", fmt.Sprintf("The scheduling block "+
+			"sets tiers to %q. Valid modes are %s.", mode, hclx.Join(job.TierModes()))))
 	}
 
 	seen := make(map[string]bool, len(f.Providers))
@@ -381,12 +363,8 @@ func (f *File) validate() hcl.Diagnostics {
 		p := &f.Providers[i]
 
 		if seen[p.Name] {
-			diags = append(diags, &hcl.Diagnostic{
-				Severity: hcl.DiagError,
-				Summary:  "Duplicate provider",
-				Detail: fmt.Sprintf("Two providers are named %q. The name is what a "+
-					"job's provider list refers to, so it must identify one.", p.Name),
-			})
+			diags = append(diags, hclx.Error("Duplicate provider", fmt.Sprintf("Two providers are "+
+				"named %q. The name is what a job's provider list refers to, so it must identify one.", p.Name)))
 		}
 
 		seen[p.Name] = true
@@ -410,33 +388,22 @@ func (s *ServerBlock) validate() hcl.Diagnostics {
 	}
 
 	if s.AgentTLS != nil && s.AgentTLS.CA == "" {
-		diags = append(diags, &hcl.Diagnostic{
-			Severity: hcl.DiagError,
-			Summary:  "Missing agent CA",
-			Detail: "The agent_tls block names no ca. An agent registers under its " +
-				"certificate's common name, so every agent certificate must be " +
-				"verified against a CA.",
-		})
+		diags = append(diags, hclx.Error("Missing agent CA", "The agent_tls block names no ca. "+
+			"An agent registers under its certificate's common name, so every agent certificate "+
+			"must be verified against a CA."))
 	}
 
 	if s.MaxLogMiB != nil && *s.MaxLogMiB < 1 {
-		diags = append(diags, &hcl.Diagnostic{
-			Severity: hcl.DiagError,
-			Summary:  "Invalid max_log_mib",
-			Detail: fmt.Sprintf("The server block sets max_log_mib to %d. It is how many "+
-				"MiB of each execution's output are kept, so it must be at least 1.", *s.MaxLogMiB),
-		})
+		diags = append(diags, hclx.Error("Invalid max_log_mib", fmt.Sprintf("The server block sets "+
+			"max_log_mib to %d. It is how many MiB of each execution's output are kept, so it "+
+			"must be at least 1.", *s.MaxLogMiB)))
 	}
 
 	if s.LogRetention != nil {
 		if retain, err := s.LogRetention.Std(); err != nil || retain <= 0 {
-			diags = append(diags, &hcl.Diagnostic{
-				Severity: hcl.DiagError,
-				Summary:  "Invalid log_retention",
-				Detail: fmt.Sprintf("The server block sets log_retention to %q. It is how long "+
-					"output is kept after its execution ends, a duration above zero such as "+
-					"\"168h\".", *s.LogRetention),
-			})
+			diags = append(diags, hclx.Error("Invalid log_retention", fmt.Sprintf("The server block "+
+				"sets log_retention to %q. It is how long output is kept after its execution ends, "+
+				"a duration above zero such as \"168h\".", *s.LogRetention)))
 		}
 	}
 
@@ -454,11 +421,7 @@ func (f *File) validateNamespaces(providers map[string]bool) hcl.Diagnostics {
 		ns := &f.Namespaces[i]
 
 		if seen[ns.Name] {
-			diags = append(diags, &hcl.Diagnostic{
-				Severity: hcl.DiagError,
-				Summary:  "Duplicate namespace",
-				Detail:   fmt.Sprintf("Two namespaces are named %q.", ns.Name),
-			})
+			diags = append(diags, hclx.Error("Duplicate namespace", fmt.Sprintf("Two namespaces are named %q.", ns.Name)))
 		}
 
 		seen[ns.Name] = true
@@ -471,18 +434,11 @@ func (f *File) validateNamespaces(providers map[string]bool) hcl.Diagnostics {
 
 			switch {
 			case !providers[q.Provider]:
-				diags = append(diags, &hcl.Diagnostic{
-					Severity: hcl.DiagError,
-					Summary:  "Unknown provider in namespace quota",
-					Detail:   owner + " names a provider that is not configured.",
-				})
+				diags = append(diags, hclx.Error("Unknown provider in namespace quota",
+					owner+" names a provider that is not configured."))
 			case shares[q.Provider]:
-				diags = append(diags, &hcl.Diagnostic{
-					Severity: hcl.DiagError,
-					Summary:  "Duplicate namespace quota",
-					Detail: fmt.Sprintf("Namespace %q declares two quotas for provider %q.",
-						ns.Name, q.Provider),
-				})
+				diags = append(diags, hclx.Error("Duplicate namespace quota", fmt.Sprintf(
+					"Namespace %q declares two quotas for provider %q.", ns.Name, q.Provider)))
 			}
 
 			shares[q.Provider] = true
@@ -499,21 +455,13 @@ func (p *Provider) validate() hcl.Diagnostics {
 	var diags hcl.Diagnostics
 
 	if p.Type == "" {
-		diags = append(diags, &hcl.Diagnostic{
-			Severity: hcl.DiagError,
-			Summary:  "Missing provider type",
-			Detail: fmt.Sprintf("Provider %q does not say what kind it is, so nothing "+
-				"can be constructed for it.", p.Name),
-		})
+		diags = append(diags, hclx.Error("Missing provider type", fmt.Sprintf("Provider %q does "+
+			"not say what kind it is, so nothing can be constructed for it.", p.Name)))
 	}
 
 	if p.TierOf() < 0 {
-		diags = append(diags, &hcl.Diagnostic{
-			Severity: hcl.DiagError,
-			Summary:  "Invalid provider tier",
-			Detail: fmt.Sprintf("Provider %q has tier %d. Tiers start at 0, the most "+
-				"preferred.", p.Name, p.TierOf()),
-		})
+		diags = append(diags, hclx.Error("Invalid provider tier", fmt.Sprintf("Provider %q has "+
+			"tier %d. Tiers start at 0, the most preferred.", p.Name, p.TierOf())))
 	}
 
 	diags = append(diags, p.Credentials.validate(fmt.Sprintf("Provider %q", p.Name))...)
@@ -539,10 +487,10 @@ func validatePools(owner string, pools []PoolBlock) hcl.Diagnostics {
 		case !quota.Meter(pool.Meter).Valid():
 			diags = append(diags, poolDiag(owner, pool.Name, fmt.Sprintf(
 				"meters %q, which is not something Vagabond counts. Known meters are %s.",
-				pool.Meter, joinMeters())))
+				pool.Meter, hclx.Join(quota.Meters()))))
 		case !quota.Period(pool.Period).Valid():
 			diags = append(diags, poolDiag(owner, pool.Name, fmt.Sprintf(
-				"resets %q. Known periods are %s.", pool.Period, joinPeriods())))
+				"resets %q. Known periods are %s.", pool.Period, hclx.Join(quota.Periods()))))
 		case pool.Limit <= 0:
 			diags = append(diags, poolDiag(owner, pool.Name, fmt.Sprintf(
 				"has a limit of %d. A pool exists to refuse an execution, so its limit "+
@@ -558,31 +506,7 @@ func validatePools(owner string, pools []PoolBlock) hcl.Diagnostics {
 // poolDiag builds one pool diagnostic, since each names the owner and the pool
 // the same way.
 func poolDiag(owner, pool, problem string) *hcl.Diagnostic {
-	return &hcl.Diagnostic{
-		Severity: hcl.DiagError,
-		Summary:  "Invalid quota pool",
-		Detail:   fmt.Sprintf("%s pool %q %s", owner, pool, problem),
-	}
-}
-
-// joinMeters lists the known meters for a diagnostic.
-func joinMeters() string {
-	names := make([]string, 0, len(quota.Meters()))
-	for _, m := range quota.Meters() {
-		names = append(names, string(m))
-	}
-
-	return strings.Join(names, ", ")
-}
-
-// joinPeriods lists the known periods for a diagnostic.
-func joinPeriods() string {
-	names := make([]string, 0, len(quota.Periods()))
-	for _, p := range quota.Periods() {
-		names = append(names, string(p))
-	}
-
-	return strings.Join(names, ", ")
+	return hclx.Error("Invalid quota pool", fmt.Sprintf("%s pool %q %s", owner, pool, problem))
 }
 
 // -------------------------------------------------------------------------
@@ -592,20 +516,12 @@ func joinPeriods() string {
 // IsEnabled reports whether the provider should be considered. It defaults to
 // true, so turning a declared provider off is the deliberate act.
 func (p *Provider) IsEnabled() bool {
-	if p.Enabled == nil {
-		return true
-	}
-
-	return *p.Enabled
+	return ptr.DerefOr(p.Enabled, true)
 }
 
-// TierOf returns the provider's tier, 0 when unset.
+// TierOf returns the provider's tier, 0 when unset, the most preferred.
 func (p *Provider) TierOf() int {
-	if p.Tier == nil {
-		return 0
-	}
-
-	return *p.Tier
+	return ptr.Deref(p.Tier)
 }
 
 // ConfigBody returns the provider's own configuration block, undecoded, or nil
@@ -665,7 +581,13 @@ func (p *Provider) Tags() (map[string]string, hcl.Diagnostics) {
 
 	for name, attr := range attrs {
 		value, valueDiags := attr.Expr.Value(nil)
-		diags = append(diags, valueDiags...)
+
+		// A value that did not evaluate is reported once, by its own diagnostics
+		if valueDiags.HasErrors() {
+			diags = append(diags, valueDiags...)
+
+			continue
+		}
 
 		if value.IsNull() || !value.IsKnown() || value.Type() != cty.String {
 			diags = append(diags, &hcl.Diagnostic{

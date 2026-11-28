@@ -61,11 +61,6 @@ var engines = []*Engine{
 	{Name: "cockroach", start: startCockroach},
 }
 
-// Engines returns every engine, for a suite that runs each case against both.
-func Engines() []*Engine {
-	return engines
-}
-
 // Postgres returns the Postgres engine, for a suite that needs only one.
 func Postgres() *Engine {
 	return engines[0]
@@ -89,12 +84,22 @@ func Main(m *testing.M) {
 // STORES
 // -------------------------------------------------------------------------
 
+// Each runs fn once per engine, as a subtest named for it, with a store from
+// Open, so a suite covers both engines without writing the loop itself.
+func Each(t *testing.T, fn func(t *testing.T, e *Engine, store *postgres.Store)) {
+	t.Helper()
+
+	for _, e := range engines {
+		t.Run(e.Name, func(t *testing.T) { fn(t, e, Open(t, e)) })
+	}
+}
+
 // Open returns a store on e's shared database with every table emptied,
 // closed when the test ends.
 func Open(t *testing.T, e *Engine) *postgres.Store {
 	t.Helper()
 
-	ctx := context.Background()
+	ctx := t.Context()
 	dsn := e.ready(t)
 
 	if err := empty(ctx, dsn); err != nil {

@@ -18,10 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"go.uber.org/mock/gomock"
-
 	"github.com/afreidah/vagabond/internal/api"
-	"github.com/afreidah/vagabond/internal/ledger"
 	"github.com/afreidah/vagabond/internal/quota"
 	"github.com/afreidah/vagabond/internal/scheduler"
 	"github.com/afreidah/vagabond/internal/state"
@@ -212,21 +209,22 @@ func TestProviders_SwitchingAnUnknownProvider(t *testing.T) {
 }
 
 // A provider the configuration file turns off cannot be enabled through the
-// API. The mock registry fails the test if the handler goes on to read the
-// disabled set again.
+// API, and the refusal leaves an operator's disable of it in the store.
 func TestProviders_EnableRefusesWhatTheConfigurationTurnsOff(t *testing.T) {
-	ctrl := gomock.NewController(t)
+	reg, led := configured(t, `
+provider "off" {
+  type    = "fake-function"
+  enabled = false
+}
+`)
+	providers := memory.NewProviders()
 
-	reg := NewMockserverRegistry(ctrl)
-	reg.EXPECT().Inputs(gomock.Any(), gomock.Any()).Return([]scheduler.Input{{Provider: "off"}})
-
-	led, err := ledger.New(t.Context(), quota.Budgets{}, ledger.NewMemory(nil))
-	if err != nil {
-		t.Fatalf("ledger: %v", err)
+	// Also disabled through the API, so an enable that went through would delete this
+	if err := providers.DisableProvider(t.Context(), "off", state.Disabled{At: time.Now()}); err != nil {
+		t.Fatalf("DisableProvider() = %v", err)
 	}
 
-	srv := httptest.NewServer(New(reg, led, memory.NewExecutions(), NewMockserverJobs(ctrl), memory.NewProviders(),
-		nil).Handler())
+	srv := httptest.NewServer(New(reg, led, memory.NewExecutions(), memory.NewJobs(), providers, nil).Handler())
 	t.Cleanup(srv.Close)
 
 	var body api.Error
@@ -234,14 +232,17 @@ func TestProviders_EnableRefusesWhatTheConfigurationTurnsOff(t *testing.T) {
 		http.StatusConflict || !strings.Contains(body.Error, "configuration file") {
 		t.Errorf("enable = %d %q, want 409 pointing at the configuration file", status, body.Error)
 	}
+
+	if disabled, err := providers.DisabledProviders(t.Context()); err != nil || len(disabled) != 1 {
+		t.Errorf("DisabledProviders() = %v, %v; want off still disabled", disabled, err)
+	}
 }
 
 // With the store unreachable, disabling and enabling answer 503, and a failed
 // read keeps the disabled set the registry last had.
 func TestProviders_StoreUnreachable(t *testing.T) {
 	reg, led := fixtures(t)
-	s := New(reg, led, memory.NewExecutions(), NewMockserverJobs(gomock.NewController(t)), downProviders{},
-		nil)
+	s := New(reg, led, memory.NewExecutions(), memory.NewJobs(), downProviders{}, nil)
 
 	srv := httptest.NewServer(s.Handler())
 	t.Cleanup(srv.Close)

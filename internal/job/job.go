@@ -11,12 +11,7 @@
 
 package job
 
-import (
-	"errors"
-	"fmt"
-	"slices"
-	"strings"
-)
+import "slices"
 
 // -------------------------------------------------------------------------
 // CONSTANTS
@@ -73,9 +68,6 @@ const (
 
 var typeNames = []Type{TypeBatch}
 
-// ErrUnknownType is the sentinel behind every unknown-job-type failure.
-var ErrUnknownType = errors.New("unknown job type")
-
 // Types returns the valid job types in declaration order, as a copy.
 func Types() []Type {
 	return slices.Clone(typeNames)
@@ -89,48 +81,6 @@ func (t Type) Valid() bool {
 // String returns the job type as written in a job file.
 func (t Type) String() string {
 	return string(t)
-}
-
-// ParseType converts s into a Type, or reports that it is not one.
-func ParseType(s string) (Type, error) {
-	t := Type(s)
-	if !t.Valid() {
-		return "", unknownType(s)
-	}
-
-	return t, nil
-}
-
-// MarshalText implements encoding.TextMarshaler.
-func (t Type) MarshalText() ([]byte, error) {
-	if !t.Valid() {
-		return nil, unknownType(string(t))
-	}
-
-	return []byte(t), nil
-}
-
-// UnmarshalText implements encoding.TextUnmarshaler.
-func (t *Type) UnmarshalText(text []byte) error {
-	parsed, err := ParseType(string(text))
-	if err != nil {
-		return err
-	}
-
-	*t = parsed
-
-	return nil
-}
-
-// unknownType builds the ErrUnknownType failure for name, listing valid ones.
-func unknownType(name string) error {
-	valid := make([]string, 0, len(typeNames))
-	for _, t := range typeNames {
-		valid = append(valid, string(t))
-	}
-
-	return fmt.Errorf("%w %q: valid job types are %s",
-		ErrUnknownType, name, strings.Join(valid, ", "))
 }
 
 // -------------------------------------------------------------------------

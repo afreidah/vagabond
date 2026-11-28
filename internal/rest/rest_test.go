@@ -15,12 +15,13 @@ import (
 	"errors"
 	"io"
 	"maps"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
+	"unicode/utf8"
+
+	"github.com/afreidah/vagabond/internal/testkit"
 )
 
 // -------------------------------------------------------------------------
@@ -134,8 +135,8 @@ func TestOpen_RefusalKeepsWhatCameBack(t *testing.T) {
 		t.Fatalf("Open() = %v, want a Refusal", err)
 	}
 
-	if r.Status != http.StatusTooManyRequests || r.URL.Path != "/runs" || len(r.Body) != maxRefusal || r.RetryAfter() != 30*time.Second {
-		t.Errorf("refusal = %d %s, %d bytes, retry after %s", r.Status, r.URL.Path, len(r.Body), r.RetryAfter())
+	if r.Status != http.StatusTooManyRequests || r.URL.Path != "/runs" || len(r.Body) != maxRefusal || r.Header.Get("Retry-After") != "30" {
+		t.Errorf("refusal = %d %s, %d bytes, headers %v", r.Status, r.URL.Path, len(r.Body), r.Header)
 	}
 
 	if want := "GET /runs: 429 Too Many Requests"; r.Error() != want {
@@ -143,42 +144,11 @@ func TestOpen_RefusalKeepsWhatCameBack(t *testing.T) {
 	}
 }
 
-// Retry-After is read as whole seconds; an absent, malformed or negative value
-// is zero, leaving the wait to the caller.
-func TestRefusal_RetryAfter(t *testing.T) {
-	cases := map[string]time.Duration{
-		"30":   30 * time.Second,
-		"0":    0,
-		"":     0,
-		"soon": 0,
-		"-5":   0,
-	}
-
-	for header, want := range cases {
-		r := &Refusal{Header: http.Header{}}
-		if header != "" {
-			r.Header.Set("Retry-After", header)
-		}
-
-		if got := r.RetryAfter(); got != want {
-			t.Errorf("RetryAfter(%q) = %v, want %v", header, got, want)
-		}
-	}
-}
-
 // A call nothing answers is ErrUnreachable, with the transport's own words.
 func TestOpen_NoAnswer(t *testing.T) {
-	var lc net.ListenConfig
+	addr := testkit.FreeAddress(t)
 
-	l, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-
-	addr := l.Addr().String()
-	_ = l.Close()
-
-	err = opened(t, &Request{Method: http.MethodGet, URL: "http://" + addr})
+	err := opened(t, &Request{Method: http.MethodGet, URL: "http://" + addr})
 	if !errors.Is(err, ErrUnreachable) || !strings.Contains(err.Error(), addr) {
 		t.Errorf("Open() on a closed port = %v, want ErrUnreachable naming the address", err)
 	}
@@ -231,5 +201,11 @@ func TestExcerpt(t *testing.T) {
 	got := Excerpt([]byte(strings.Repeat("x", 600)))
 	if len(got) != 503 || !strings.HasSuffix(got, "...") {
 		t.Errorf("Excerpt(long) is %d characters", len(got))
+	}
+
+	// A two-byte character across the cut is left out whole
+	got = Excerpt([]byte(strings.Repeat("x", 499) + strings.Repeat("é", 10)))
+	if !utf8.ValidString(got) || got != strings.Repeat("x", 499)+"..." {
+		t.Errorf("Excerpt(cut mid-character) = %q, want valid UTF-8 ending before it", got)
 	}
 }

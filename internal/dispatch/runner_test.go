@@ -570,12 +570,13 @@ func TestRecord_TasksShareTheDispatch(t *testing.T) {
 }
 
 // The record must exist before Submit, so one that cannot be written stops the
-// dispatch.
+// dispatch, and the quota reserved for it is given back.
 func TestRecord_UnrecordableAttemptIsNotSubmitted(t *testing.T) {
 	t.Parallel()
 
 	p := &scriptedProvider{name: "a", pollsToFinish: 1, finalState: execution.StateSucceeded}
 	reg := newRegistry(p)
+	before := usageOf(reg, "a")["requests"]
 
 	d, store := flaky(reg)
 	store.failCreate = true
@@ -586,6 +587,10 @@ func TestRecord_UnrecordableAttemptIsNotSubmitted(t *testing.T) {
 
 	if p.submits != 0 {
 		t.Errorf("submitted %d times with no record", p.submits)
+	}
+
+	if got := usageOf(reg, "a")["requests"]; got != before {
+		t.Errorf("requests = %d after the failed record, want %d as before", got, before)
 	}
 }
 

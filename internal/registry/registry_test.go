@@ -59,6 +59,19 @@ func build(t *testing.T, src string) *Registry {
 	return r
 }
 
+// providerNames lists every configured provider in the order admission reads
+// them, enabled or not.
+func providerNames(r *Registry) []string {
+	inputs := r.Inputs(job.DefaultNamespace, nil)
+
+	names := make([]string, 0, len(inputs))
+	for i := range inputs {
+		names = append(names, inputs[i].Provider)
+	}
+
+	return names
+}
+
 // -------------------------------------------------------------------------
 // ACCEPTANCE
 // -------------------------------------------------------------------------
@@ -89,7 +102,7 @@ func TestFixtureLoadsIntoInputs(t *testing.T) {
 
 	// Ordered by name, so a plan built from them is diffable.
 	want := []string{"container-primary", "function-primary", "worker-primary"}
-	if diff := cmp.Diff(want, r.Names()); diff != "" {
+	if diff := cmp.Diff(want, providerNames(r)); diff != "" {
 		t.Errorf("names mismatch (-want +got):\n%s", diff)
 	}
 
@@ -232,7 +245,7 @@ provider "mike"   { type = "fake-worker" }
 `)
 
 	want := []string{"alpha", "mike", "zulu"}
-	if diff := cmp.Diff(want, r.Names()); diff != "" {
+	if diff := cmp.Diff(want, providerNames(r)); diff != "" {
 		t.Errorf("names mismatch (-want +got):\n%s", diff)
 	}
 }

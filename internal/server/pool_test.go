@@ -10,21 +10,15 @@
 package server
 
 import (
-	"context"
-	"net"
 	"net/http"
-	"net/http/httptest"
 	"testing"
 
-	"go.uber.org/mock/gomock"
-
 	"github.com/afreidah/vagabond/internal/api"
-	"github.com/afreidah/vagabond/internal/config"
 	"github.com/afreidah/vagabond/internal/execution"
-	"github.com/afreidah/vagabond/internal/ledger"
 	"github.com/afreidah/vagabond/internal/nodes"
 	"github.com/afreidah/vagabond/internal/registry"
 	"github.com/afreidah/vagabond/internal/state/memory"
+	"github.com/afreidah/vagabond/internal/testkit"
 )
 
 // poolJob runs a container on the homelab pool.
@@ -49,49 +43,17 @@ job "local" {
 // A job routed to a pool runs on the node that joined it, and records which
 // node that was.
 func TestPool_RunsAJobOnANode(t *testing.T) {
-	ctx := t.Context()
-
-	cfg, diags := config.Load("test.hcl", []byte(`provider "homelab" { type = "containerd" }`))
-	if diags.HasErrors() {
-		t.Fatalf("config: %s", diags.Error())
-	}
-
 	// The pool and the server share one set of nodes, as vagabond server wires it.
 	conns := nodes.New(nil)
 
-	reg, diags := registry.New(ctx, cfg, registry.WithNodes(conns))
-	if diags.HasErrors() {
-		t.Fatalf("registry: %s", diags.Error())
-	}
+	reg, led := configured(t, `provider "homelab" { type = "containerd" }`, registry.WithNodes(conns))
+	srv := New(reg, led, memory.NewExecutions(), memory.NewJobs(), memory.NewProviders(), nil, WithNodes(conns))
 
-	led, err := ledger.New(ctx, reg.Budgets(), ledger.NewMemory(nil))
-	if err != nil {
-		t.Fatalf("ledger: %v", err)
-	}
-
-	srv := New(reg, led, memory.NewExecutions(), NewMockserverJobs(gomock.NewController(t)),
-		memory.NewProviders(), nil, WithNodes(conns))
-
-	var lc net.ListenConfig
-
-	listener, err := lc.Listen(ctx, "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-
-	serveCtx, stop := context.WithCancel(context.Background())
-	t.Cleanup(stop)
-
-	go func() { _ = srv.ServeAgents(serveCtx, listener) }()
-
-	httpServer := httptest.NewServer(srv.Handler())
-	t.Cleanup(httpServer.Close)
-
-	agents := &agentHarness{srv: srv, address: listener.Addr().String(), api: httpServer.URL}
+	agents := serveOn(t, srv, testkit.Loopback(t))
 	agents.connect(t, "box1", finishing())
 	agents.node(t, "box1")
 
-	h := &harness{url: httpServer.URL}
+	h := &harness{url: agents.api}
 
 	var started api.DispatchResponse
 	if status := h.call(t, http.MethodPost, "/v1/jobs/run", api.RunRequest{Source: poolJob}, &started); status != http.StatusOK {

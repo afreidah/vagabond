@@ -70,9 +70,8 @@ func (d *Dispatcher) newRunner(provider plugin.Provider, l *lease, rec *executio
 // start runs the runner in the background, counted against its lease, on ctx
 // naming its execution on every line logged with it, and returns it.
 func (r *runner) start(ctx context.Context) *runner {
-	r.lease.runners.Add(1)
-
-	go r.run(logging.With(ctx, "execution_id", r.rec.ID))
+	ctx = logging.With(ctx, "execution_id", r.rec.ID)
+	r.lease.runners.Go(func() { r.run(ctx) })
 
 	return r
 }
@@ -91,7 +90,6 @@ func (r *runner) wait() answer {
 // provider stops when ctx ends or the dispatch is cancelled; the steps after
 // it run however the run ends. A panic fails the execution as internal.
 func (r *runner) run(ctx context.Context) {
-	defer r.lease.runners.Done()
 	defer panics.Catch(ctx, r.d.logger, "execution", func(err error) { r.panicked(ctx, err) })
 
 	work := context.WithoutCancel(ctx)

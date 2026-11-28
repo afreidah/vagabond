@@ -6,7 +6,8 @@
 // Admission decides whether a provider could run a task without calling that
 // provider, so everything admission needs is expressed here as data: values
 // observed earlier and cached, never handles that reach the network when read.
-// A field earns its place only if admission branches on it.
+// A field earns its place only if admission branches on it or a plan reports
+// it.
 // -------------------------------------------------------------------------------
 
 package plugin
@@ -74,10 +75,11 @@ type Limits struct {
 // Capabilities is what a provider advertises so that admission can decide
 // without contacting it.
 //
-// ObservedAt makes staleness visible, so admission can decline to decide on old
-// data. The zero value advertises nothing, because admission rejects what it
-// cannot confirm. EstimatedCost is zero for every current provider and exists
-// so that max_cost_usd = 0 is checked against a published number.
+// ObservedAt is when the snapshot was taken; admission does not read it, and a
+// plan reports it with each candidate. The zero value advertises nothing,
+// because admission rejects what it cannot confirm. EstimatedCost is zero for
+// every current provider and exists so that max_cost_usd = 0 is checked
+// against a published number.
 //
 // Methods take a pointer receiver: a value copy still shares the slices'
 // backing arrays, so it buys no immutability. Clone takes a real copy.
@@ -170,49 +172,8 @@ func CloudContainer(cloud Cloud) Capabilities {
 // QUERIES
 // -------------------------------------------------------------------------
 
-// SupportsDriver reports whether the provider satisfies the given execution
-// contract.
-func (c *Capabilities) SupportsDriver(d job.DriverName) bool {
-	return slices.Contains(c.Drivers, d)
-}
-
-// SupportsArch reports whether the provider offers the given architecture.
-func (c *Capabilities) SupportsArch(a job.Arch) bool {
-	return slices.Contains(c.Architectures, a)
-}
-
-// WithinDuration reports whether the provider runs a task for d. A zero
-// MaxDuration means no limit was advertised, not a limit of zero.
-func (c *Capabilities) WithinDuration(d time.Duration) bool {
-	return c.MaxDuration == 0 || d <= c.MaxDuration
-}
-
 // Sized returns r with the provider's defaults in place of anything r leaves
 // zero: the size a task actually runs at here.
 func (c *Capabilities) Sized(r Resources) Resources {
 	return r.Or(c.DefaultResources)
-}
-
-// WithinResources reports whether the provider accepts a task of size r, once
-// sized by its defaults. A nil limit admits anything.
-func (c *Capabilities) WithinResources(r Resources) bool {
-	r = c.Sized(r)
-
-	if limit := c.MaxResources.CPU; limit != nil && r.CPU > *limit {
-		return false
-	}
-
-	limit := c.MaxResources.Memory
-
-	return limit == nil || r.Memory <= *limit
-}
-
-// StaleAt reports whether the observation is older than maxAge as of now. An
-// unset ObservedAt counts as stale, since its age is unknown.
-func (c *Capabilities) StaleAt(now time.Time, maxAge time.Duration) bool {
-	if c.ObservedAt.IsZero() {
-		return true
-	}
-
-	return now.Sub(c.ObservedAt) > maxAge
 }

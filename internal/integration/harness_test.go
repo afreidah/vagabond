@@ -110,13 +110,7 @@ func (h *harness) serve(opts ...server.Option) *api.Client {
 		h.t.Fatalf("ledger: %v", err)
 	}
 
-	var lc net.ListenConfig
-
-	listener, err := lc.Listen(ctx, "tcp", "127.0.0.1:0")
-	if err != nil {
-		h.t.Fatalf("listen: %v", err)
-	}
-
+	listener := testkit.Loopback(h.t)
 	srv := server.New(h.registry, led, h.store, h.store, h.store, nil, opts...)
 	done := make(chan error, 1)
 

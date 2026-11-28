@@ -18,6 +18,7 @@ import (
 
 	"github.com/hashicorp/hcl/v2"
 
+	"github.com/afreidah/vagabond/internal/hclx"
 	"github.com/afreidah/vagabond/internal/job"
 )
 
@@ -73,7 +74,7 @@ func (f *File) validateTokens() hcl.Diagnostics {
 		t := &f.Tokens[i]
 
 		if seen[t.Name] {
-			diags = append(diags, tokenDiag("Duplicate token", fmt.Sprintf("Two tokens are named %q. "+
+			diags = append(diags, hclx.Error("Duplicate token", fmt.Sprintf("Two tokens are named %q. "+
 				"The name is what logs and records show for a request, so it must identify one.", t.Name)))
 		}
 
@@ -93,7 +94,7 @@ func (t *Token) validate(declared map[string]bool) hcl.Diagnostics {
 	owner := fmt.Sprintf("Token %q", t.Name)
 
 	if t.Credentials == nil {
-		diags = append(diags, tokenDiag("Missing token secret", owner+
+		diags = append(diags, hclx.Error("Missing token secret", owner+
 			" has no credentials block, so there is no secret to compare requests against."))
 	}
 
@@ -101,10 +102,10 @@ func (t *Token) validate(declared map[string]bool) hcl.Diagnostics {
 
 	switch {
 	case t.Management && len(t.Namespaces) > 0:
-		diags = append(diags, tokenDiag("Management token lists namespaces", owner+
+		diags = append(diags, hclx.Error("Management token lists namespaces", owner+
 			" is a management token, which acts in every namespace, so its namespace blocks mean nothing."))
 	case !t.Management && len(t.Namespaces) == 0:
-		diags = append(diags, tokenDiag("Token allows nothing", owner+
+		diags = append(diags, hclx.Error("Token allows nothing", owner+
 			" names no namespace and is not a management token. Add a namespace block, or set management = true."))
 	}
 
@@ -113,27 +114,22 @@ func (t *Token) validate(declared map[string]bool) hcl.Diagnostics {
 	for _, ns := range t.Namespaces {
 		switch {
 		case !declared[ns.Name]:
-			diags = append(diags, tokenDiag("Unknown namespace in token", fmt.Sprintf("%s names namespace "+
+			diags = append(diags, hclx.Error("Unknown namespace in token", fmt.Sprintf("%s names namespace "+
 				"%q, which is not declared. Declare it with a namespace block, or name default.", owner, ns.Name)))
 		case named[ns.Name]:
-			diags = append(diags, tokenDiag("Duplicate token namespace",
+			diags = append(diags, hclx.Error("Duplicate token namespace",
 				fmt.Sprintf("%s names namespace %q twice.", owner, ns.Name)))
 		}
 
 		named[ns.Name] = true
 
 		if ns.Policy != PolicyRead && ns.Policy != PolicyWrite {
-			diags = append(diags, tokenDiag("Unknown token policy", fmt.Sprintf("%s gives namespace %q "+
+			diags = append(diags, hclx.Error("Unknown token policy", fmt.Sprintf("%s gives namespace %q "+
 				"the policy %q. Valid policies are read and write.", owner, ns.Name, ns.Policy)))
 		}
 	}
 
 	return diags
-}
-
-// tokenDiag is an error about a token block.
-func tokenDiag(summary, detail string) *hcl.Diagnostic {
-	return &hcl.Diagnostic{Severity: hcl.DiagError, Summary: summary, Detail: detail}
 }
 
 // -------------------------------------------------------------------------

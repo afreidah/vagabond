@@ -37,24 +37,12 @@ func (s *Server) dispatchJob(_ http.ResponseWriter, r *http.Request) (any, error
 		return nil, err
 	}
 
-	ns, err := s.namespace(r, nil)
+	j, origin, err := s.registered(r, r.PathValue("name"), req.Meta)
 	if err != nil {
 		return nil, err
 	}
 
-	name := r.PathValue("name")
-
-	version, err := jobs.Current(r.Context(), s.jobs, ns, name)
-	if err != nil {
-		return nil, err
-	}
-
-	j, err := loadVersion(version, req.Meta)
-	if err != nil {
-		return nil, err
-	}
-
-	return s.launch(r.Context(), dispatch.Origin{Namespace: ns, JobVersion: version.Version}, j, req.Meta)
+	return s.launch(r.Context(), origin, j, req.Meta)
 }
 
 // runJob starts a run of a job file without registering it, the API's
@@ -66,28 +54,52 @@ func (s *Server) runJob(_ http.ResponseWriter, r *http.Request) (any, error) {
 		return nil, err
 	}
 
-	parsed, diags := jobs.Load("job", []byte(req.Source), req.Meta)
-	if diags.HasErrors() {
-		return nil, invalidJob(diags)
+	j, origin, err := s.fromSource(r, req.Source, req.Meta)
+	if err != nil {
+		return nil, err
 	}
-
-	j := &parsed.Spec.Jobs[0]
 
 	if j.Periodic != nil {
 		return nil, badRequest(fmt.Errorf("job %q is periodic; register it with vagabond job register", j.Name))
 	}
 
-	ns, err := s.namespace(r, j)
-	if err != nil {
-		return nil, err
-	}
-
-	return s.launch(r.Context(), dispatch.Origin{Namespace: ns}, j, req.Meta)
+	return s.launch(r.Context(), origin, j, req.Meta)
 }
 
 // dispatchStatus answers with a run's record, including why it got no answer,
 // and every execution it has created so far, oldest first.
 func (s *Server) dispatchStatus(_ http.ResponseWriter, r *http.Request) (any, error) {
+	rec, err := s.dispatchRecord(r)
+	if err != nil {
+		return nil, err
+	}
+
+	runs, err := s.executions.DispatchExecutions(r.Context(), rec.ID)
+	if err != nil {
+		return nil, err
+	}
+
+	return dispatchOf(rec, runs), nil
+}
+
+// cancelDispatch stops a run wherever it stands, waiting out a retry's
+// backoff included, and answers with it as it stands once asked.
+func (s *Server) cancelDispatch(w http.ResponseWriter, r *http.Request) (any, error) {
+	rec, err := s.dispatchRecord(r)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := s.stopRun(r.Context(), rec.ID); err != nil {
+		return nil, err
+	}
+
+	return s.dispatchStatus(w, r)
+}
+
+// dispatchRecord reads the dispatch the request names, refused to a caller
+// without the route's access to its namespace.
+func (s *Server) dispatchRecord(r *http.Request) (*execution.Dispatch, error) {
 	id, err := executionID(r)
 	if err != nil {
 		return nil, err
@@ -102,17 +114,51 @@ func (s *Server) dispatchStatus(_ http.ResponseWriter, r *http.Request) (any, er
 		return nil, err
 	}
 
-	runs, err := s.executions.DispatchExecutions(r.Context(), id)
-	if err != nil {
-		return nil, err
-	}
-
-	return dispatchOf(rec, runs), nil
+	return rec, nil
 }
 
 // -------------------------------------------------------------------------
 // RUNNING
 // -------------------------------------------------------------------------
+
+// registered loads the current version of job name, in the namespace the
+// request names, with meta. Its origin carries the namespace and version.
+func (s *Server) registered(r *http.Request, name string, meta map[string]string) (*job.Job, dispatch.Origin, error) {
+	ns, err := s.namespace(r, nil)
+	if err != nil {
+		return nil, dispatch.Origin{}, err
+	}
+
+	version, err := jobs.Current(r.Context(), s.jobs, ns, name)
+	if err != nil {
+		return nil, dispatch.Origin{}, err
+	}
+
+	j, err := loadVersion(version, meta)
+	if err != nil {
+		return nil, dispatch.Origin{}, err
+	}
+
+	return j, dispatch.Origin{Namespace: ns, JobVersion: version.Version}, nil
+}
+
+// fromSource loads a job file sent with the request, with meta, and resolves
+// the namespace it runs in: its own, else the one the request names.
+func (s *Server) fromSource(r *http.Request, source string, meta map[string]string) (*job.Job, dispatch.Origin, error) {
+	parsed, diags := jobs.Load("job", []byte(source), meta)
+	if diags.HasErrors() {
+		return nil, dispatch.Origin{}, invalidJob(diags)
+	}
+
+	j := &parsed.Spec.Jobs[0]
+
+	ns, err := s.namespace(r, j)
+	if err != nil {
+		return nil, dispatch.Origin{}, err
+	}
+
+	return j, dispatch.Origin{Namespace: ns}, nil
+}
 
 // loadVersion loads a registered version of a job with meta, refusing
 // metadata the job does not declare. A refusal and a version that no longer
@@ -224,16 +270,23 @@ func (s *Server) runningIDs() []execution.ID {
 	return ids
 }
 
-// stopDispatch cancels a dispatch running in this process, and reports whether
-// there was one to cancel.
-func (s *Server) stopDispatch(id execution.ID) bool {
+// stopRun cancels dispatch id: at once when it runs in this process, any other
+// through its lease, which its holder renews within LeaseRenew. One already
+// done is left as it is.
+func (s *Server) stopRun(ctx context.Context, id execution.ID) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-
 	cancel, ok := s.running[id]
+	s.mu.Unlock()
+
 	if ok {
 		cancel()
+
+		return nil
 	}
 
-	return ok
+	if err := s.executions.RequestCancel(ctx, id, s.now()); err != nil {
+		return fmt.Errorf("requesting the cancel of %s: %w", id, err)
+	}
+
+	return nil
 }

@@ -14,10 +14,11 @@ package jobspec
 import (
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/zclconf/go-cty/cty"
+
+	"github.com/afreidah/vagabond/internal/hclx"
 )
 
 // -------------------------------------------------------------------------
@@ -58,87 +59,106 @@ func metaObject(values map[string]cty.Value) cty.Value {
 }
 
 // -------------------------------------------------------------------------
-// REQUIRED METADATA
+// DECLARED METADATA
 // -------------------------------------------------------------------------
 
-// requiredMetaSchema matches the blocks that declare required metadata, without
-// decoding anything that could reference a value.
-var requiredMetaSchema = &hcl.BodySchema{
-	Blocks: []hcl.BlockHeaderSchema{{Type: "job", LabelNames: []string{"name"}}},
-}
+// The schemas that reach each job's parameterized lists, without decoding
+// anything that could reference a value.
+var (
+	jobsSchema = &hcl.BodySchema{
+		Blocks: []hcl.BlockHeaderSchema{{Type: "job", LabelNames: []string{"name"}}},
+	}
 
-var parameterizedSchema = &hcl.BodySchema{
-	Blocks: []hcl.BlockHeaderSchema{{Type: "parameterized"}},
-}
+	parameterizedSchema = &hcl.BodySchema{
+		Blocks: []hcl.BlockHeaderSchema{{Type: "parameterized"}},
+	}
 
-var metaRequiredSchema = &hcl.BodySchema{
-	Attributes: []hcl.AttributeSchema{{Name: "meta_required"}, {Name: "meta_optional"}},
-}
+	metaListsSchema = &hcl.BodySchema{
+		Attributes: []hcl.AttributeSchema{{Name: "meta_required"}, {Name: "meta_optional"}},
+	}
+)
 
-// Requirement is one job's declared metadata and where it declared it, so a
+// Declaration is what a job's parameterized block says a submission may
+// supply. Parameterized is false for a job with no such block, which takes no
+// metadata at dispatch at all. Range is where meta_required is written, so a
 // message about a missing key points at the line that asked for it.
-type Requirement struct {
-	Job   string
-	Keys  []string
-	Range hcl.Range
+type Declaration struct {
+	Job           string
+	Parameterized bool
+	Required      []string
+	Optional      []string
+	Range         hcl.Range
 }
 
-// RequiredMeta returns what every job in the body declares, in file order so a
-// caller's report follows the file.
-func RequiredMeta(body hcl.Body) ([]Requirement, hcl.Diagnostics) {
-	content, _, diags := body.PartialContent(requiredMetaSchema)
+// Declared reads the first job's declaration from source, before anything is
+// evaluated.
+func Declared(filename string, source []byte) (Declaration, hcl.Diagnostics) {
+	file, diags := parseSource(Config{Filename: filename, Source: source})
+	if file == nil {
+		return Declaration{}, diags
+	}
+
+	decls, declDiags := declarations(file.Body)
+	diags = append(diags, declDiags...)
+
+	if len(decls) == 0 {
+		return Declaration{}, diags
+	}
+
+	return decls[0], diags
+}
+
+// declarations reads what every job in body declares, in file order so a
+// report about them follows the file.
+func declarations(body hcl.Body) ([]Declaration, hcl.Diagnostics) {
+	content, _, diags := body.PartialContent(jobsSchema)
 	if content == nil {
 		return nil, diags
 	}
 
-	required := make([]Requirement, 0, len(content.Blocks))
+	decls := make([]Declaration, 0, len(content.Blocks))
 
 	for _, block := range content.Blocks {
-		name := ""
-		if len(block.Labels) > 0 {
-			name = block.Labels[0]
-		}
-
-		keys, declRange, keyDiags := jobRequiredMeta(block.Body)
-		diags = append(diags, keyDiags...)
-
-		if len(keys) == 0 {
-			continue
-		}
-
-		required = append(required, Requirement{
-			Job:   name,
-			Keys:  keys,
-			Range: declRange,
-		})
+		d, blockDiags := declaration(block)
+		diags = append(diags, blockDiags...)
+		decls = append(decls, d)
 	}
 
-	return required, diags
+	return decls, diags
 }
 
-// jobRequiredMeta reads meta_required out of one job's parameterized block,
-// along with the range of the declaration itself.
-func jobRequiredMeta(body hcl.Body) ([]string, hcl.Range, hcl.Diagnostics) {
-	content, _, diags := body.PartialContent(parameterizedSchema)
-	if content == nil || len(content.Blocks) == 0 {
-		return nil, hcl.Range{}, diags
+// declaration reads one job block's name and parameterized lists. A job with
+// no parameterized block declares nothing.
+func declaration(block *hcl.Block) (Declaration, hcl.Diagnostics) {
+	var d Declaration
+
+	if len(block.Labels) > 0 {
+		d.Job = block.Labels[0]
 	}
 
-	attrs, _, attrDiags := content.Blocks[0].Body.PartialContent(metaRequiredSchema)
+	params, _, diags := block.Body.PartialContent(parameterizedSchema)
+	if params == nil || len(params.Blocks) == 0 {
+		return d, diags
+	}
+
+	d.Parameterized = true
+
+	attrs, _, attrDiags := params.Blocks[0].Body.PartialContent(metaListsSchema)
 	diags = append(diags, attrDiags...)
 
 	if attrs == nil {
-		return nil, hcl.Range{}, diags
+		return d, diags
 	}
 
-	attr, ok := attrs.Attributes["meta_required"]
-	if !ok {
-		return nil, hcl.Range{}, diags
+	if attr, ok := attrs.Attributes["meta_required"]; ok {
+		d.Required, d.Range = stringList(attr, &diags), attr.Range
 	}
 
-	keys := stringList(attr, &diags)
+	if attr, ok := attrs.Attributes["meta_optional"]; ok {
+		d.Optional = stringList(attr, &diags)
+	}
 
-	return keys, attr.Range, diags
+	return d, diags
 }
 
 // stringList evaluates a list-of-strings attribute against a nil context, since
@@ -174,71 +194,12 @@ func stringList(attr *hcl.Attribute, diags *hcl.Diagnostics) []string {
 }
 
 // -------------------------------------------------------------------------
-// DECLARED METADATA
+// CHECKING SUBMISSIONS
 // -------------------------------------------------------------------------
-
-// Declaration is what a job's parameterized block says a submission may
-// supply. Parameterized is false for a job with no such block, which takes no
-// metadata at dispatch at all.
-type Declaration struct {
-	Job           string
-	Parameterized bool
-	Required      []string
-	Optional      []string
-}
-
-// Declared reads the first job's declaration from source, before anything is
-// evaluated.
-func Declared(filename string, source []byte) (Declaration, hcl.Diagnostics) {
-	file, diags := parseSource(Config{Filename: filename, Source: source})
-	if file == nil {
-		return Declaration{}, diags
-	}
-
-	content, _, contentDiags := file.Body.PartialContent(requiredMetaSchema)
-	diags = append(diags, contentDiags...)
-
-	if content == nil || len(content.Blocks) == 0 {
-		return Declaration{}, diags
-	}
-
-	block := content.Blocks[0]
-	d := Declaration{}
-
-	if len(block.Labels) > 0 {
-		d.Job = block.Labels[0]
-	}
-
-	params, _, paramDiags := block.Body.PartialContent(parameterizedSchema)
-	diags = append(diags, paramDiags...)
-
-	if params == nil || len(params.Blocks) == 0 {
-		return d, diags
-	}
-
-	d.Parameterized = true
-
-	attrs, _, attrDiags := params.Blocks[0].Body.PartialContent(metaRequiredSchema)
-	diags = append(diags, attrDiags...)
-
-	if attrs == nil {
-		return d, diags
-	}
-
-	if attr, ok := attrs.Attributes["meta_required"]; ok {
-		d.Required = stringList(attr, &diags)
-	}
-
-	if attr, ok := attrs.Attributes["meta_optional"]; ok {
-		d.Optional = stringList(attr, &diags)
-	}
-
-	return d, diags
-}
 
 // References binds each declared key to its own ${meta.key} text, so a job
 // validates at register while an undeclared reference still fails.
-func (d Declaration) References() map[string]string {
+func (d *Declaration) References() map[string]string {
 	refs := make(map[string]string, len(d.Required)+len(d.Optional))
 
 	for _, key := range append(append([]string(nil), d.Required...), d.Optional...) {
@@ -250,7 +211,7 @@ func (d Declaration) References() map[string]string {
 
 // CheckDispatch refuses metadata a dispatch may not supply: any for a job not
 // parameterized, keys in neither list, and missing required keys.
-func (d Declaration) CheckDispatch(supplied map[string]string) error {
+func (d *Declaration) CheckDispatch(supplied map[string]string) error {
 	if !d.Parameterized {
 		if len(supplied) > 0 {
 			return fmt.Errorf("job %q is not parameterized, so dispatch takes no metadata", d.Job)
@@ -271,41 +232,35 @@ func (d Declaration) CheckDispatch(supplied map[string]string) error {
 		slices.Sort(unpermitted)
 
 		return fmt.Errorf("job %q does not declare metadata %s; declare it in meta_required or meta_optional",
-			d.Job, strings.Join(unpermitted, ", "))
+			d.Job, hclx.Join(unpermitted))
 	}
 
 	if missing := missingKeys(d.Required, supplied); len(missing) > 0 {
 		return fmt.Errorf("job %q requires metadata that was not supplied: %s",
-			d.Job, strings.Join(missing, ", "))
+			d.Job, hclx.Join(missing))
 	}
 
 	return nil
 }
 
-// -------------------------------------------------------------------------
-// ENFORCEMENT
-// -------------------------------------------------------------------------
-
-// CheckRequiredMeta reports metadata a job declared that the caller did not
-// supply, so a submission fails before any provider is contacted.
-func CheckRequiredMeta(required []Requirement, supplied map[string]string) hcl.Diagnostics {
+// checkRequired reports metadata each job declared that the caller did not
+// supply, at the line declaring it, so a submission fails before any provider
+// is contacted.
+func checkRequired(decls []Declaration, supplied map[string]string) hcl.Diagnostics {
 	var diags hcl.Diagnostics
 
-	for _, req := range required {
-		missing := missingKeys(req.Keys, supplied)
-		if len(missing) == 0 {
-			continue
-		}
+	for i := range decls {
+		d := &decls[i]
 
-		diags = append(diags, &hcl.Diagnostic{
-			Severity: hcl.DiagError,
-			Summary:  fmt.Sprintf("Unset metadata for job %q", req.Job),
-			Detail: fmt.Sprintf(
-				"This job requires metadata that was not supplied: %s. "+
-					"Pass each one with -meta <key>=<value>.",
-				strings.Join(missing, ", ")),
-			Subject: req.Range.Ptr(),
-		})
+		if missing := missingKeys(d.Required, supplied); len(missing) > 0 {
+			diags = append(diags, &hcl.Diagnostic{
+				Severity: hcl.DiagError,
+				Summary:  fmt.Sprintf("Unset metadata for job %q", d.Job),
+				Detail: fmt.Sprintf("This job requires metadata that was not supplied: %s. "+
+					"Pass each one with -meta <key>=<value>.", hclx.Join(missing)),
+				Subject: d.Range.Ptr(),
+			})
+		}
 	}
 
 	return diags

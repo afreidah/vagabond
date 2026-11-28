@@ -13,6 +13,7 @@
 package memory
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"fmt"
@@ -76,7 +77,7 @@ func (s *Jobs) Register(
 
 	s.versions[key] = append(s.versions[key], jobs.Version{
 		Namespace: namespace, Name: name, Version: version,
-		Source: append([]byte(nil), source...), Fingerprint: fingerprint, Created: now,
+		Source: bytes.Clone(source), Fingerprint: fingerprint, Created: now,
 	})
 
 	next := jobs.Job{Namespace: namespace, Name: name, Version: version, Updated: now, Periodic: jobs.Schedule(periodic)}
@@ -198,7 +199,7 @@ func (s *Jobs) Version(_ context.Context, namespace, name string, version int64)
 
 	for _, v := range s.versions[jobKey{namespace, name}] {
 		if v.Version == version {
-			v.Source = append([]byte(nil), v.Source...)
+			v.Source = bytes.Clone(v.Source)
 
 			return &v, nil
 		}

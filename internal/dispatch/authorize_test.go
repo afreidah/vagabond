@@ -35,7 +35,7 @@ func (p *expiringProvider) Submit(ctx context.Context, id execution.ID, task *jo
 	if !p.fresh {
 		p.submits++
 
-		return plugin.Submission{}, plugin.ClassifyHTTP(http.StatusForbidden, 0, errors.New("expired token"))
+		return plugin.Submission{}, plugin.ClassifyHTTP(http.StatusForbidden, errors.New("expired token"))
 	}
 
 	return p.scriptedProvider.Submit(ctx, id, task)
@@ -103,7 +103,7 @@ func TestAuthorized_NothingToRefresh(t *testing.T) {
 
 	p := &scriptedProvider{
 		name:      "a",
-		submitErr: plugin.ClassifyHTTP(http.StatusForbidden, 0, errors.New("denied")),
+		submitErr: plugin.ClassifyHTTP(http.StatusForbidden, errors.New("denied")),
 	}
 
 	reg := newRegistry(p)

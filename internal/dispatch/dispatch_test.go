@@ -14,11 +14,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/hashicorp/hcl/v2"
-	"github.com/hashicorp/hcl/v2/hclsyntax"
 
 	"github.com/afreidah/vagabond/internal/execution"
 	"github.com/afreidah/vagabond/internal/job"
@@ -27,6 +27,7 @@ import (
 	"github.com/afreidah/vagabond/internal/quota"
 	"github.com/afreidah/vagabond/internal/scheduler"
 	"github.com/afreidah/vagabond/internal/state/memory"
+	"github.com/afreidah/vagabond/internal/testkit"
 )
 
 // -------------------------------------------------------------------------
@@ -340,18 +341,6 @@ func newDispatcher(t *testing.T, reg *fakeRegistry) *Dispatcher {
 	}))
 }
 
-// rawBlock parses src as the body of a task's config block.
-func rawBlock(t *testing.T, src string) *job.RawBlock {
-	t.Helper()
-
-	f, diags := hclsyntax.ParseConfig([]byte(src), "test.hcl", hcl.InitialPos)
-	if diags.HasErrors() {
-		t.Fatalf("parsing failed: %s", diags.Error())
-	}
-
-	return &job.RawBlock{Body: f.Body}
-}
-
 // containerTask is a task any container provider can run.
 func containerTask(t *testing.T, retry *job.Retry) *job.Task {
 	t.Helper()
@@ -359,7 +348,7 @@ func containerTask(t *testing.T, retry *job.Retry) *job.Task {
 	return &job.Task{
 		Name:      "test",
 		Driver:    job.DriverContainer,
-		Config:    rawBlock(t, "image = \"alpine:3.20\"\n"),
+		Config:    &job.RawBlock{Body: testkit.Body(t, `image = "alpine:3.20"`)},
 		Resources: &job.Resources{CPU: new(1000), Memory: new(512)},
 		Timeout:   new(job.Duration("5m")),
 		Retry:     retry,
@@ -517,8 +506,8 @@ func TestInfrastructureFailureReroutes(t *testing.T) {
 		t.Errorf("answered by %q, want b", outcome.Provider)
 	}
 
-	if !outcome.Rerouted() {
-		t.Error("the reroute was not recorded")
+	if len(outcome.Attempts) != 2 {
+		t.Errorf("attempts = %+v, want the reroute recorded", outcome.Attempts)
 	}
 
 	// The abandoned attempt keeps the failure that explains the reroute
@@ -677,22 +666,21 @@ func TestBudgetIsCappedByCandidates(t *testing.T) {
 // NOWHERE TO RUN
 // -------------------------------------------------------------------------
 
-// A task no provider admits fails with ErrNoCandidates and its rejections.
+// A task no provider admits fails with ErrNoCandidates, saying why each
+// provider turned it down, since that is what a reader acts on.
 func TestNoCandidates(t *testing.T) {
 	t.Parallel()
 
 	reg := newRegistry(&scriptedProvider{name: "a"})
 	reg.inputs[0].Enabled = false
 
-	outcome, err := newDispatcher(t, reg).
-		runTaskIn(t, containerTask(t, nil), nil, nil)
+	_, err := newDispatcher(t, reg).runTaskIn(t, containerTask(t, nil), nil, nil)
 	if !errors.Is(err, ErrNoCandidates) {
 		t.Fatalf("error = %v, want ErrNoCandidates", err)
 	}
 
-	// The rejections are the actionable part, so they survive the error.
-	if len(outcome.Rejections) == 0 {
-		t.Error("no rejections were reported")
+	if want := "a (" + string(scheduler.ReasonProviderDisabled) + "): "; !strings.Contains(err.Error(), want) {
+		t.Errorf("error = %q, want it to contain %q", err, want)
 	}
 }
 
@@ -959,12 +947,8 @@ func TestRefusedProviderDoesNotSpendAnAttempt(t *testing.T) {
 		t.Errorf("ran on %q, want b", outcome.Provider)
 	}
 
-	if len(outcome.Attempts) != 2 || !outcome.Attempts[0].Refused {
+	if len(outcome.Attempts) != 2 || !outcome.Attempts[0].Refused || outcome.Attempts[1].Refused {
 		t.Errorf("attempts = %+v, want the refusal recorded ahead of the run", outcome.Attempts)
-	}
-
-	if outcome.Rerouted() {
-		t.Error("a refusal was reported as a reroute")
 	}
 }
 

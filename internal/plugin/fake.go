@@ -6,7 +6,8 @@
 // In-memory providers covering the three execution families. They prove the
 // interface can be satisfied without contorting an implementation, and let
 // admission, scheduling, and dispatch be tested end to end with no cloud
-// account. An in-memory log takes a provider's capture under test.
+// account. An in-memory log takes a provider's capture under test, and a
+// broken one fails it.
 // -------------------------------------------------------------------------------
 
 package plugin
@@ -14,6 +15,7 @@ package plugin
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"sync"
@@ -332,4 +334,26 @@ func (l *MemoryLog) Start() int64 {
 	defer l.mu.Unlock()
 
 	return l.start
+}
+
+// ErrBrokenLog is what every write to a BrokenLog fails with.
+var ErrBrokenLog = errors.New("the log refused the write")
+
+// BrokenLog is a Log every write to fails, as one whose lease moved does.
+type BrokenLog struct {
+	MemoryLog
+}
+
+// Write fails with ErrBrokenLog, keeping nothing.
+func (*BrokenLog) Write([]byte) (int, error) {
+	return 0, ErrBrokenLog
+}
+
+// Finished is a capture's ended channel already closed, for a capture of a run
+// that has finished.
+func Finished() <-chan struct{} {
+	ch := make(chan struct{})
+	close(ch)
+
+	return ch
 }

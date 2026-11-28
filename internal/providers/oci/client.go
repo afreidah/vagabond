@@ -115,7 +115,7 @@ func functionFailed(r *rest.Refusal) bool {
 // refused classifies any other non-2xx by its status, carrying OCI's own code
 // and message from the body.
 func refused(r *rest.Refusal) error {
-	return plugin.ClassifyHTTP(r.Status, r.RetryAfter(), fmt.Errorf("%s: %s", r.Method, ociError(r.Body)))
+	return plugin.ClassifyHTTP(r.Status, fmt.Errorf("%s: %s", r.Method, ociError(r.Body)))
 }
 
 // ociError renders what OCI said went wrong, or the body as received when it

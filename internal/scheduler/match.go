@@ -13,12 +13,14 @@
 package scheduler
 
 import (
+	"cmp"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/afreidah/vagabond/internal/job"
 	"github.com/afreidah/vagabond/internal/plugin"
+	"github.com/afreidah/vagabond/internal/ptr"
 )
 
 // -------------------------------------------------------------------------
@@ -94,90 +96,49 @@ func setContains(set, want string) bool {
 // provider.max_duration is published as "15m0s"; a bare number is not a valid
 // duration, so nothing numeric is misread as one.
 func compare(op job.Operator, got, want string) bool {
-	if result, ok := compareDurations(op, got, want); ok {
-		return result
+	sign, ok := compareAs(got, want, time.ParseDuration)
+	if !ok {
+		sign, ok = compareAs(got, want, func(s string) (int64, error) { return strconv.ParseInt(s, 10, 64) })
 	}
 
-	if result, ok := compareIntegers(op, got, want); ok {
-		return result
+	if !ok {
+		sign, ok = compareAs(got, want, func(s string) (float64, error) { return strconv.ParseFloat(s, 64) })
 	}
 
-	if result, ok := compareFloats(op, got, want); ok {
-		return result
+	if !ok {
+		sign = strings.Compare(got, want)
 	}
 
-	return ordered(op, strings.Compare(got, want))
+	return ordered(op, sign)
 }
 
-// compareDurations reads both sides as durations, reporting whether it could.
-func compareDurations(op job.Operator, got, want string) (result, ok bool) {
-	left, leftErr := time.ParseDuration(got)
-	if leftErr != nil {
-		return false, false
+// compareAs reads both operands with parse and returns the sign of got minus
+// want, reporting whether both read.
+func compareAs[T cmp.Ordered](got, want string, parse func(string) (T, error)) (int, bool) {
+	left, err := parse(got)
+	if err != nil {
+		return 0, false
 	}
 
-	right, rightErr := time.ParseDuration(want)
-	if rightErr != nil {
-		return false, false
+	right, err := parse(want)
+	if err != nil {
+		return 0, false
 	}
 
-	return ordered(op, compareOrdered(left, right)), true
+	return cmp.Compare(left, right), true
 }
 
-// compareIntegers reads both sides as integers, reporting whether it could.
-func compareIntegers(op job.Operator, got, want string) (result, ok bool) {
-	left, leftErr := strconv.ParseInt(got, 10, 64)
-	if leftErr != nil {
-		return false, false
-	}
-
-	right, rightErr := strconv.ParseInt(want, 10, 64)
-	if rightErr != nil {
-		return false, false
-	}
-
-	return ordered(op, compareOrdered(left, right)), true
-}
-
-// compareFloats reads both sides as floats, reporting whether it could.
-func compareFloats(op job.Operator, got, want string) (result, ok bool) {
-	left, leftErr := strconv.ParseFloat(got, 64)
-	if leftErr != nil {
-		return false, false
-	}
-
-	right, rightErr := strconv.ParseFloat(want, 64)
-	if rightErr != nil {
-		return false, false
-	}
-
-	return ordered(op, compareOrdered(left, right)), true
-}
-
-// compareOrdered returns the sign of left minus right, in the shape
-// strings.Compare already uses.
-func compareOrdered[T int64 | float64 | time.Duration](left, right T) int {
-	switch {
-	case left < right:
-		return -1
-	case left > right:
-		return 1
-	default:
-		return 0
-	}
-}
-
-// ordered turns a comparison result into the answer an operator wanted.
-func ordered(op job.Operator, cmp int) bool {
+// ordered turns the sign of a comparison into the answer an operator wanted.
+func ordered(op job.Operator, sign int) bool {
 	switch op {
 	case job.OperatorLess:
-		return cmp < 0
+		return sign < 0
 	case job.OperatorLessEqual:
-		return cmp <= 0
+		return sign <= 0
 	case job.OperatorGreater:
-		return cmp > 0
+		return sign > 0
 	case job.OperatorGreaterEqual:
-		return cmp >= 0
+		return sign >= 0
 	default:
 		return false
 	}
@@ -267,9 +228,5 @@ const defaultAffinityWeight = 50
 
 // affinityWeight returns an affinity's declared weight, or the default.
 func affinityWeight(a *job.Affinity) int {
-	if a.Weight == nil {
-		return defaultAffinityWeight
-	}
-
-	return *a.Weight
+	return ptr.DerefOr(a.Weight, defaultAffinityWeight)
 }

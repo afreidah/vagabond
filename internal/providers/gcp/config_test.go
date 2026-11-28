@@ -13,6 +13,7 @@ package gcp
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/afreidah/vagabond/internal/plugin/plugintest"
 )
@@ -95,5 +96,27 @@ regoin                  = "typo"
 
 	if got := diags[0].Subject; got == nil || got.Start.Line != 5 {
 		t.Errorf("diagnostic did not point at line 5: %v", got)
+	}
+}
+
+// -------------------------------------------------------------------------
+// RUN LIMIT
+// -------------------------------------------------------------------------
+
+// A timeout is sent in whole seconds rounded up, so the platform never ends a
+// run before it; none is the longest run allowed.
+func TestTimeout(t *testing.T) {
+	t.Parallel()
+
+	for d, want := range map[time.Duration]string{
+		0:                      "86400s",
+		500 * time.Millisecond: "1s",
+		90 * time.Second:       "90s",
+		90*time.Second + 500e6: "91s",
+		15*time.Minute + 1:     "901s",
+	} {
+		if got := Timeout(d); got != want {
+			t.Errorf("Timeout(%s) = %q, want %q", d, got, want)
+		}
 	}
 }

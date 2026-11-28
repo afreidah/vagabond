@@ -4,9 +4,9 @@
 // Author: Alex Freidah
 //
 // How a provider's or an API token's secret is obtained, rather than the
-// secret itself: from a file, an environment variable, or a command. Vagabond integrates with no
-// secret store, so no client library enters the binary; exec delegates the
-// question to a command the operator already trusts.
+// secret itself: from a file, an environment variable, or a command. Vagabond
+// integrates with no secret store, so no client library enters the binary;
+// exec delegates the question to a command the operator already trusts.
 // -------------------------------------------------------------------------------
 
 package config
@@ -22,6 +22,8 @@ import (
 	"time"
 
 	"github.com/hashicorp/hcl/v2"
+
+	"github.com/afreidah/vagabond/internal/hclx"
 )
 
 // -------------------------------------------------------------------------
@@ -60,20 +62,13 @@ func (c *CredentialsBlock) validate(owner string) hcl.Diagnostics {
 
 	switch {
 	case len(sources) == 0:
-		return hcl.Diagnostics{{
-			Severity: hcl.DiagError,
-			Summary:  "Missing credential source",
-			Detail:   owner + " declares a credentials block naming none of file, env or exec.",
-		}}
+		return hcl.Diagnostics{hclx.Error("Missing credential source",
+			owner+" declares a credentials block naming none of file, env or exec.")}
 
 	case len(sources) > 1:
-		return hcl.Diagnostics{{
-			Severity: hcl.DiagError,
-			Summary:  "Ambiguous credential source",
-			Detail: fmt.Sprintf("%s names %s. Exactly one source is allowed, because "+
-				"which one wins would otherwise decide which secret is used.",
-				owner, strings.Join(sources, " and ")),
-		}}
+		return hcl.Diagnostics{hclx.Error("Ambiguous credential source", fmt.Sprintf("%s names %s. "+
+			"Exactly one source is allowed, because which one wins would otherwise decide which "+
+			"secret is used.", owner, strings.Join(sources, " and ")))}
 	}
 
 	return nil
@@ -102,9 +97,9 @@ func (c *CredentialsBlock) sources() []string {
 // RESOLUTION
 // -------------------------------------------------------------------------
 
-// Resolve returns the secret this block points at, called once at startup, as
-// the registry is built or the server reads its tokens, so a plan never
-// reaches a secret store. Nil yields nothing.
+// Resolve returns the secret this block points at, read as the registry is
+// built or refreshes a credential, or as the server reads its tokens; a plan
+// never reaches a secret store. Nil yields nothing.
 func (c *CredentialsBlock) Resolve(ctx context.Context) ([]byte, error) {
 	if c == nil {
 		return nil, nil

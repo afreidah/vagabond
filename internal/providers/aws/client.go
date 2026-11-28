@@ -85,7 +85,7 @@ func staticCredential(raw []byte) (credentials.StaticCredentialsProvider, error)
 // AWS, so it is infrastructure.
 func classify(err error) error {
 	if resp, ok := errors.AsType[*awshttp.ResponseError](err); ok {
-		return plugin.ClassifyHTTP(resp.HTTPStatusCode(), 0, err)
+		return plugin.ClassifyHTTP(resp.HTTPStatusCode(), err)
 	}
 
 	return plugin.Infrastructure(err)

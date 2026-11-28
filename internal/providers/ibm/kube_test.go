@@ -15,6 +15,8 @@ import (
 	"net/http"
 	"testing"
 	"time"
+
+	"github.com/afreidah/vagabond/internal/providers/providertest"
 )
 
 // -------------------------------------------------------------------------
@@ -34,13 +36,13 @@ func TestNamespace_ReadOnce(t *testing.T) {
 		}
 	}
 
-	calls := f.requestsTo("GET /api/v1/project/" + testProject + "/config")
+	calls := f.Requests("GET /api/v1/project/" + testProject + "/config")
 	if len(calls) != 1 {
 		t.Fatalf("%d kubeconfig reads, want 1", len(calls))
 	}
 
-	if calls[0].header.Get("X-Delegated-Refresh-Token") != "drt" || calls[0].header.Get("Authorization") != "Bearer tok" {
-		t.Errorf("kubeconfig headers = %v", calls[0].header)
+	if calls[0].Header.Get("X-Delegated-Refresh-Token") != "drt" || calls[0].Header.Get("Authorization") != "Bearer tok" {
+		t.Errorf("kubeconfig headers = %v", calls[0].Header)
 	}
 }
 
@@ -50,9 +52,9 @@ func TestNamespace_FailureNotCached(t *testing.T) {
 
 	f, p := newFakeIBM(t)
 
-	f.on("GET /api/v1/project/"+testProject+"/config",
-		reply(http.StatusBadGateway, map[string]any{"code": "internal", "message": "An internal error occurred."}),
-		reply(http.StatusOK, kubeconfig(testNamespace)))
+	f.On("GET /api/v1/project/"+testProject+"/config",
+		providertest.Reply(http.StatusBadGateway, map[string]any{"code": "internal", "message": "An internal error occurred."}),
+		providertest.Reply(http.StatusOK, kubeconfig(testNamespace)))
 
 	if _, err := p.namespace(t.Context()); err == nil {
 		t.Fatal("namespace() survived a 502")
@@ -68,13 +70,13 @@ func TestNamespace_UnusableKubeconfig(t *testing.T) {
 	t.Parallel()
 
 	for name, handler := range map[string]http.HandlerFunc{
-		"no namespace": reply(http.StatusOK, map[string]any{"current-context": "other", "contexts": []any{}}),
+		"no namespace": providertest.Reply(http.StatusOK, map[string]any{"current-context": "other", "contexts": []any{}}),
 		"not json": func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = io.WriteString(w, "apiVersion: v1")
 		},
 	} {
 		f, p := newFakeIBM(t)
-		f.on("GET /api/v1/project/"+testProject+"/config", handler)
+		f.On("GET /api/v1/project/"+testProject+"/config", handler)
 
 		if _, err := p.namespace(t.Context()); err == nil {
 			t.Errorf("%s: namespace() succeeded", name)
@@ -93,10 +95,10 @@ func TestRunPod_NewestByLabel(t *testing.T) {
 	f, p := newFakeIBM(t)
 	now := time.Now().Truncate(time.Second)
 
-	f.on("GET "+podsPath(), reply(http.StatusOK, podList(
+	f.Respond("GET "+podsPath(), podList(
 		podBody("run1-0-0", now.Add(-time.Minute), new(1)),
 		podBody("run1-0-1", now, new(0)),
-	)))
+	))
 
 	found, err := p.runPod(t.Context(), "run1")
 	if err != nil {
@@ -107,7 +109,7 @@ func TestRunPod_NewestByLabel(t *testing.T) {
 		t.Fatalf("runPod() = %+v, want run1-0-1", found)
 	}
 
-	selector := f.requestsTo("GET " + podsPath())[0].query.Get("labelSelector")
+	selector := f.Requests("GET " + podsPath())[0].Query.Get("labelSelector")
 	if selector != jobRunLabel+"=run1" {
 		t.Errorf("labelSelector = %q", selector)
 	}
@@ -119,7 +121,7 @@ func TestRunPod_None(t *testing.T) {
 
 	f, p := newFakeIBM(t)
 
-	f.on("GET "+podsPath(), reply(http.StatusOK, podList()))
+	f.Respond("GET "+podsPath(), podList())
 
 	if found, err := p.runPod(t.Context(), "run1"); err != nil || found != nil {
 		t.Fatalf("runPod() = %+v, %v; want nil, nil", found, err)
@@ -141,7 +143,7 @@ func TestPod_ReadsTheUserContainer(t *testing.T) {
 	statuses[0]["name"] = "istio-proxy"
 
 	f, p := newFakeIBM(t)
-	f.on("GET "+podsPath(), reply(http.StatusOK, podList(sidecar)))
+	f.Respond("GET "+podsPath(), podList(sidecar))
 
 	found, err := p.runPod(t.Context(), "run1")
 	if err != nil {
@@ -158,7 +160,7 @@ func TestPod_Running(t *testing.T) {
 	t.Parallel()
 
 	f, p := newFakeIBM(t)
-	f.on("GET "+podsPath(), reply(http.StatusOK, podList(podBody("run1-0-0", time.Now(), nil))))
+	f.Respond("GET "+podsPath(), podList(podBody("run1-0-0", time.Now(), nil)))
 
 	found, err := p.runPod(t.Context(), "run1")
 	if err != nil {

@@ -11,6 +11,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"slices"
@@ -283,7 +284,7 @@ type chunkWriter struct {
 
 // Write sends p, copied, since the stream may hold it past the call.
 func (w *chunkWriter) Write(p []byte) (int, error) {
-	chunk := &agentrpc.LogChunk{Data: append([]byte(nil), p...), Offset: w.offset}
+	chunk := &agentrpc.LogChunk{Data: bytes.Clone(p), Offset: w.offset}
 	if err := w.stream.Send(chunk); err != nil {
 		return 0, err
 	}

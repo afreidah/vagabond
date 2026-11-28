@@ -57,11 +57,6 @@ type Submission struct {
 	Result     *execution.Result
 }
 
-// Synchronous reports whether the work finished inside Submit.
-func (s *Submission) Synchronous() bool {
-	return s.Result != nil
-}
-
 // Validate checks that a provider reported something coherent, so a plugin bug
 // surfaces at the call site rather than as a stuck execution hours later.
 func (s *Submission) Validate() error {

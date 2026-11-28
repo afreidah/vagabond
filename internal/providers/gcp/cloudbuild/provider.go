@@ -21,9 +21,11 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/hashicorp/hcl/v2"
 
+	"github.com/afreidah/vagabond/internal/backoff"
 	"github.com/afreidah/vagabond/internal/execution"
 	"github.com/afreidah/vagabond/internal/job"
 	"github.com/afreidah/vagabond/internal/plugin"
@@ -39,6 +41,10 @@ const Type = "cloud-build"
 
 // buildEndpoint is Cloud Build's API.
 const buildEndpoint = "https://cloudbuild.googleapis.com"
+
+// relistWait is how long Cancel waits before looking again for a build the
+// listing does not show yet, as it can lag one just created.
+const relistWait = 2 * time.Second
 
 // The machine every build runs on: e2-standard-2, the only one the free
 // minutes count, with 2 vCPU and 8 GB. Builds may run for 24 hours.
@@ -68,12 +74,14 @@ var (
 	_ plugin.Recredentialer = (*Provider)(nil)
 )
 
-// Provider dispatches container tasks to Cloud Build. The endpoint is a field
-// so a test can point the plugin at a local server.
+// Provider dispatches container tasks to Cloud Build. The endpoint and the
+// wait before listing again are fields so a test can point the plugin at a
+// local server and not wait.
 type Provider struct {
 	*gcp.API
 
 	buildURL string
+	relist   time.Duration
 }
 
 // New builds a Cloud Build provider from its configuration block, returning
@@ -86,7 +94,7 @@ func New(
 		return nil, diags
 	}
 
-	return &Provider{API: api, buildURL: buildEndpoint}, diags
+	return &Provider{API: api, buildURL: buildEndpoint, relist: relistWait}, diags
 }
 
 // Capabilities reports the one machine every build runs on: constants, since
@@ -311,13 +319,19 @@ func (p *Provider) buildLogs(ctx context.Context, id execution.ID) (string, erro
 // CANCEL
 // -------------------------------------------------------------------------
 
-// Cancel stops an execution's build. A build no listing shows has nothing to
-// stop, and a cancelled build keeps its record and output, so nothing else is
-// released.
+// Cancel stops an execution's build. The listing can lag a build just created,
+// so one it does not show is looked for again until ctx ends, which ends it
+// with ctx's error. A cancelled build keeps its record and output, so nothing
+// else is released.
 func (p *Provider) Cancel(ctx context.Context, id execution.ID) error {
 	b, err := p.build(ctx, id)
-	if errors.Is(err, plugin.ErrUnknownExecution) {
-		return nil
+
+	for errors.Is(err, plugin.ErrUnknownExecution) {
+		if err := backoff.Sleep(ctx, p.relist); err != nil {
+			return err
+		}
+
+		b, err = p.build(ctx, id)
 	}
 
 	if err != nil {

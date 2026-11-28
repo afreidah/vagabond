@@ -20,9 +20,8 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
-	"time"
+	"unicode/utf8"
 )
 
 // -------------------------------------------------------------------------
@@ -73,17 +72,6 @@ type Refusal struct {
 // its caller reads the body.
 func (r *Refusal) Error() string {
 	return fmt.Sprintf("%s %s: %d %s", r.Method, r.URL.Path, r.Status, http.StatusText(r.Status))
-}
-
-// RetryAfter is how long the answer asked the caller to wait, in whole
-// seconds; zero when it did not say.
-func (r *Refusal) RetryAfter() time.Duration {
-	seconds, err := strconv.Atoi(r.Header.Get("Retry-After"))
-	if err != nil || seconds < 0 {
-		return 0
-	}
-
-	return time.Duration(seconds) * time.Second
 }
 
 // unreachable is a call that got no whole answer. It adds no text of its own,
@@ -211,14 +199,20 @@ func build(ctx context.Context, req *Request) (*http.Request, error) {
 }
 
 // Excerpt shows a refusal's body that matched none of its platform's error
-// shapes, cut short so a page of HTML cannot flood the error it goes into.
+// shapes, cut short so a page of HTML cannot flood the error it goes into. The
+// cut falls between characters, so the excerpt stays valid UTF-8.
 func Excerpt(body []byte) string {
 	const limit = 500
 
 	s := strings.TrimSpace(string(body))
-	if len(s) > limit {
-		return s[:limit] + "..."
+	if len(s) <= limit {
+		return s
 	}
 
-	return s
+	cut := limit
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+
+	return s[:cut] + "..."
 }

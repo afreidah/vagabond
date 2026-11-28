@@ -61,8 +61,9 @@ func decodeConfig(name, providerType string, body hcl.Body) (*Config, hcl.Diagno
 const MaxDuration = 24 * time.Hour
 
 // Timeout renders a timeout in whole seconds as Cloud Run and Cloud Build
-// both take it, or MaxDuration when the task sets none, since zero would end
-// the run as it started.
+// both take it, rounded up so the run is never ended before its timeout, or
+// MaxDuration when the task sets none, since zero would end the run as it
+// started.
 func Timeout(d time.Duration) string {
-	return fmt.Sprintf("%ds", int(cmp.Or(d, MaxDuration).Seconds()))
+	return fmt.Sprintf("%ds", (cmp.Or(d, MaxDuration)+time.Second-1)/time.Second)
 }

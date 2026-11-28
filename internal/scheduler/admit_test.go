@@ -287,8 +287,8 @@ func assertRejection(t *testing.T, got *Rejection, want Reason) {
 	}
 }
 
-// Every reason the vocabulary declares is claimed by a case above, so a reason
-// nothing emits fails here.
+// Every check's reason is claimed by a case above, so a check nothing triggers
+// fails here.
 func TestEveryReasonIsCovered(t *testing.T) {
 	t.Parallel()
 
@@ -297,9 +297,9 @@ func TestEveryReasonIsCovered(t *testing.T) {
 		claimed[tc.want] = true
 	}
 
-	for _, reason := range Reasons() {
-		if !claimed[reason] {
-			t.Errorf("no case produces %s", reason)
+	for _, c := range checks {
+		if !claimed[c.reason] {
+			t.Errorf("no case produces %s", c.reason)
 		}
 	}
 }
@@ -521,38 +521,6 @@ func TestAdmitDoesNotMutateInputs(t *testing.T) {
 
 	if inputs[0].Capabilities.Drivers[0] != job.DriverContainer {
 		t.Error("a candidate shares its driver slice with the input")
-	}
-}
-
-// -------------------------------------------------------------------------
-// ORDER
-// -------------------------------------------------------------------------
-
-// The order is the design, so it is asserted rather than left to whoever edits
-// the slice next.
-func TestCheckerOrder(t *testing.T) {
-	t.Parallel()
-
-	want := []string{
-		"allowlist", "cost",
-		"enabled", "healthy",
-		"driver", "arch", "image", "network", "resources", "duration",
-		"attribute", "constraint",
-		"quota",
-	}
-
-	got := make([]string, 0, len(want))
-	for _, checker := range Checkers() {
-		got = append(got, checker.Name())
-	}
-
-	if diff := cmp.Diff(want, got); diff != "" {
-		t.Errorf("checker order mismatch (-want +got):\n%s", diff)
-	}
-
-	// One checker per reason, so every reason has a named rule
-	if len(got) != len(Reasons()) {
-		t.Errorf("%d checkers for %d reasons", len(got), len(Reasons()))
 	}
 }
 

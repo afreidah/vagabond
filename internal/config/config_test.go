@@ -460,6 +460,26 @@ provider "tagged" {
 	}
 }
 
+// A tag whose value cannot be evaluated, as a bare word is not, is reported
+// once, for why it failed, and not again as a tag that is not a string.
+func TestTagsReportsAnUnevaluableValueOnce(t *testing.T) {
+	t.Parallel()
+
+	file := load(t, `
+provider "tagged" {
+  type = "fake-container"
+
+  meta {
+    x = foo
+  }
+}
+`)
+
+	if _, diags := file.Providers[0].Tags(); len(diags) != 1 || strings.Contains(diags.Error(), "Invalid provider tag") {
+		t.Errorf("diagnostics = %s, want one, about the expression", diags.Error())
+	}
+}
+
 // -------------------------------------------------------------------------
 // FILES
 // -------------------------------------------------------------------------

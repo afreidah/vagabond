@@ -78,26 +78,6 @@ func boots(t *testing.T, f *Firecracker, script string) string {
 	return id
 }
 
-// ended waits for a workload to reach a terminal state, and returns it.
-func ended(t *testing.T, f *Firecracker, id string) execution.State {
-	t.Helper()
-
-	var state execution.State
-
-	testkit.Eventually(t, boot, id+" to end", func() bool {
-		st, err := f.Status(t.Context(), id)
-		if err != nil {
-			t.Fatalf("Status() = %v", err)
-		}
-
-		state = execution.State(st.GetState())
-
-		return state.Terminal()
-	})
-
-	return state
-}
-
 // -------------------------------------------------------------------------
 // TESTS
 // -------------------------------------------------------------------------
@@ -120,7 +100,7 @@ func TestFirecracker_RunsAWorkload(t *testing.T) {
 	f := newTestFirecracker(t)
 	id := boots(t, f, "echo hello from a microVM; exit 3")
 
-	if state := ended(t, f, id); state != execution.StateFailed {
+	if state := ended(t, f.Status, id); state != execution.StateFailed {
 		t.Errorf("state = %s, want failed on exit 3", state)
 	}
 
@@ -172,7 +152,7 @@ func TestFirecracker_Cancel(t *testing.T) {
 		t.Fatalf("Cancel() = %v", err)
 	}
 
-	if state := ended(t, f, id); state != execution.StateCancelled {
+	if state := ended(t, f.Status, id); state != execution.StateCancelled {
 		t.Errorf("state = %s, want cancelled", state)
 	}
 }
@@ -187,7 +167,7 @@ func TestFirecracker_SubmitTwiceStartsOnce(t *testing.T) {
 		t.Fatalf("second Submit() = %v", err)
 	}
 
-	ended(t, f, id)
+	ended(t, f.Status, id)
 
 	var logs strings.Builder
 
@@ -238,7 +218,7 @@ func TestFirecracker_SurvivesAnAgentRestart(t *testing.T) {
 	}
 
 	second := newTestFirecracker(t)
-	ended(t, second, id)
+	ended(t, second.Status, id)
 
 	if res, err := second.Result(t.Context(), id); err != nil || res.GetExitCode() != 5 {
 		t.Errorf("Result() = %+v, %v; want exit 5", res, err)
@@ -269,7 +249,7 @@ func TestFirecracker_Network(t *testing.T) {
 	t.Cleanup(func() { _ = f.Release(context.Background(), private) })
 
 	for id, wantNode := range map[string]bool{isolated: false, private: true} {
-		ended(t, f, id)
+		ended(t, f.Status, id)
 
 		if internet, node := reached(t, f.Logs, id); !internet || node != wantNode {
 			t.Errorf("%s reached the internet %t and the node %t, want the internet and the node %t", id, internet, node, wantNode)

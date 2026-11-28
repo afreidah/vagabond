@@ -116,12 +116,7 @@ func (c *Containerd) takeRange(ctx context.Context) (int, func(), error) {
 	}
 
 	for _, container := range containers {
-		labels, err := labelsOf(ctx, container)
-		if err != nil {
-			return 0, nil, err
-		}
-
-		used[labels.idRange] = true
+		used[labelsOf(ctx, container).idRange] = true
 	}
 
 	for n := range idRanges {

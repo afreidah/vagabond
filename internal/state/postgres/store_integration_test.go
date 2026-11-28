@@ -41,18 +41,6 @@ func TestMain(m *testing.M) {
 	pgtest.Main(m)
 }
 
-// engines is every database the suite runs each case against.
-func engines() []*pgtest.Engine {
-	return pgtest.Engines()
-}
-
-// open hands back a store on e's shared database with every table emptied.
-func open(_ context.Context, t *testing.T, e *pgtest.Engine) *postgres.Store {
-	t.Helper()
-
-	return pgtest.Open(t, e)
-}
-
 // -------------------------------------------------------------------------
 // HELPERS
 // -------------------------------------------------------------------------
@@ -127,31 +115,21 @@ func readSeptember(ctx context.Context, t *testing.T, s *postgres.Store) ledger.
 // A deployment restarts more often than it migrates, so applying an
 // already-applied migration has to be a no-op rather than an error.
 func TestMigrate_IsIdempotent(t *testing.T) {
-	for _, e := range engines() {
-		t.Run(e.Name, func(t *testing.T) {
-			ctx := context.Background()
-			store := open(ctx, t, e)
-
-			if err := store.Migrate(ctx); err != nil {
-				t.Errorf("second Migrate() = %v", err)
-			}
-		})
-	}
+	pgtest.Each(t, func(t *testing.T, _ *pgtest.Engine, store *postgres.Store) {
+		if err := store.Migrate(t.Context()); err != nil {
+			t.Errorf("second Migrate() = %v", err)
+		}
+	})
 }
 
 // SchemaVersion is raised by hand with each migration, so this is what catches
 // a migration added without it.
 func TestVerifySchema_MatchesAfterMigrating(t *testing.T) {
-	for _, e := range engines() {
-		t.Run(e.Name, func(t *testing.T) {
-			ctx := context.Background()
-			store := open(ctx, t, e)
-
-			if err := store.VerifySchema(ctx); err != nil {
-				t.Errorf("VerifySchema() = %v", err)
-			}
-		})
-	}
+	pgtest.Each(t, func(t *testing.T, _ *pgtest.Engine, store *postgres.Store) {
+		if err := store.VerifySchema(t.Context()); err != nil {
+			t.Errorf("VerifySchema() = %v", err)
+		}
+	})
 }
 
 // -------------------------------------------------------------------------
@@ -160,146 +138,129 @@ func TestVerifySchema_MatchesAfterMigrating(t *testing.T) {
 
 // A reservation counts as usage before it settles.
 func TestReserve_CountsAsUsage(t *testing.T) {
-	for _, e := range engines() {
-		t.Run(e.Name, func(t *testing.T) {
-			ctx := context.Background()
-			store := open(ctx, t, e)
+	pgtest.Each(t, func(t *testing.T, _ *pgtest.Engine, store *postgres.Store) {
+		ctx := t.Context()
 
-			mustReserve(ctx, t, store, fnReservation(t, time.Now(), 10*gbSeconds))
+		mustReserve(ctx, t, store, fnReservation(t, time.Now(), 10*gbSeconds))
 
-			usage := readSeptember(ctx, t, store)
+		usage := readSeptember(ctx, t, store)
 
-			if usage[fnRequests] != 1 || usage[fnCompute] != 10*gbSeconds {
-				t.Errorf("usage = %v, want 1 request and 10 GB-seconds", usage)
-			}
-		})
-	}
+		if usage[fnRequests] != 1 || usage[fnCompute] != 10*gbSeconds {
+			t.Errorf("usage = %v, want 1 request and 10 GB-seconds", usage)
+		}
+	})
 }
 
 // A refusal inserts nothing, and hands back the usage it was decided against.
 func TestReserve_RefusesPastTheLimit(t *testing.T) {
-	for _, e := range engines() {
-		t.Run(e.Name, func(t *testing.T) {
-			ctx := context.Background()
-			store := open(ctx, t, e)
+	pgtest.Each(t, func(t *testing.T, _ *pgtest.Engine, store *postgres.Store) {
+		ctx := t.Context()
 
-			mustReserve(ctx, t, store, fnReservation(t, time.Now(), 995*gbSeconds))
+		mustReserve(ctx, t, store, fnReservation(t, time.Now(), 995*gbSeconds))
 
-			fits, standing, err := store.Reserve(ctx, fnReservation(t, time.Now(), 10*gbSeconds))
-			if err != nil {
-				t.Fatalf("Reserve() = %v", err)
-			}
+		fits, standing, err := store.Reserve(ctx, fnReservation(t, time.Now(), 10*gbSeconds))
+		if err != nil {
+			t.Fatalf("Reserve() = %v", err)
+		}
 
-			if fits {
-				t.Fatal("Reserve() fit past the compute limit")
-			}
+		if fits {
+			t.Fatal("Reserve() fit past the compute limit")
+		}
 
-			if standing[fnCompute] != 995*gbSeconds {
-				t.Errorf("standing compute = %d, want %d", standing[fnCompute], 995*gbSeconds)
-			}
+		if standing[fnCompute] != 995*gbSeconds {
+			t.Errorf("standing compute = %d, want %d", standing[fnCompute], 995*gbSeconds)
+		}
 
-			if got := readSeptember(ctx, t, store)[fnRequests]; got != 1 {
-				t.Errorf("requests = %d after a refusal, want the first reservation's 1", got)
-			}
-		})
-	}
+		if got := readSeptember(ctx, t, store)[fnRequests]; got != 1 {
+			t.Errorf("requests = %d after a refusal, want the first reservation's 1", got)
+		}
+	})
 }
 
 // A pool the execution charges nothing cannot refuse it, however full.
 func TestReserve_ZeroChargeIgnoresAFullPool(t *testing.T) {
-	for _, e := range engines() {
-		t.Run(e.Name, func(t *testing.T) {
-			ctx := context.Background()
-			store := open(ctx, t, e)
-
-			mustReserve(ctx, t, store, fnReservation(t, time.Now(), 1000*gbSeconds))
-			mustReserve(ctx, t, store, fnReservation(t, time.Now(), 0))
-		})
-	}
+	pgtest.Each(t, func(t *testing.T, _ *pgtest.Engine, store *postgres.Store) {
+		mustReserve(t.Context(), t, store, fnReservation(t, time.Now(), 1000*gbSeconds))
+		mustReserve(t.Context(), t, store, fnReservation(t, time.Now(), 0))
+	})
 }
 
 // The case serializable isolation exists for. Twenty processes race for a pool
 // with room for ten, and exactly ten win.
 func TestReserve_ConcurrentReservationsStopAtTheLimit(t *testing.T) {
-	for _, e := range engines() {
-		t.Run(e.Name, func(t *testing.T) {
-			ctx := context.Background()
-			store := open(ctx, t, e)
+	pgtest.Each(t, func(t *testing.T, _ *pgtest.Engine, store *postgres.Store) {
+		ctx := t.Context()
 
-			const attempts = 20
+		const attempts = 20
 
-			var (
-				wg       sync.WaitGroup
-				mu       sync.Mutex
-				admitted int
-				failures []error
-			)
+		var (
+			wg       sync.WaitGroup
+			mu       sync.Mutex
+			admitted int
+			failures []error
+		)
 
-			for range attempts {
-				r := fnReservation(t, time.Now(), 0)
+		for range attempts {
+			r := fnReservation(t, time.Now(), 0)
 
-				wg.Go(func() {
-					fits, _, err := store.Reserve(ctx, r)
+			wg.Go(func() {
+				fits, _, err := store.Reserve(ctx, r)
 
-					mu.Lock()
-					defer mu.Unlock()
+				mu.Lock()
+				defer mu.Unlock()
 
-					if err != nil {
-						failures = append(failures, err)
-					}
+				if err != nil {
+					failures = append(failures, err)
+				}
 
-					if fits {
-						admitted++
-					}
-				})
-			}
+				if fits {
+					admitted++
+				}
+			})
+		}
 
-			wg.Wait()
+		wg.Wait()
 
-			for _, err := range failures {
-				t.Errorf("Reserve() = %v", err)
-			}
+		for _, err := range failures {
+			t.Errorf("Reserve() = %v", err)
+		}
 
-			if admitted != 10 {
-				t.Errorf("admitted %d of %d, want 10", admitted, attempts)
-			}
+		if admitted != 10 {
+			t.Errorf("admitted %d of %d, want 10", admitted, attempts)
+		}
 
-			if got := readSeptember(ctx, t, store)[fnRequests]; got != 10 {
-				t.Errorf("requests = %d, want 10", got)
-			}
-		})
-	}
+		if got := readSeptember(ctx, t, store)[fnRequests]; got != 10 {
+			t.Errorf("requests = %d, want 10", got)
+		}
+	})
 }
 
 // A namespace's share is its own counter: spending it refuses that namespace
 // and no other, while the provider's total still counts everything.
 func TestReserve_ShareIsCountedApart(t *testing.T) {
-	for _, e := range engines() {
-		t.Run(e.Name, func(t *testing.T) {
-			ctx := context.Background()
-			store := open(ctx, t, e)
+	pgtest.Each(t, func(t *testing.T, _ *pgtest.Engine, store *postgres.Store) {
+		ctx := t.Context()
 
-			mustReserve(ctx, t, store, withShare(fnReservation(t, time.Now(), 95*gbSeconds), "ci", 100*gbSeconds))
+		mustReserve(ctx, t, store, withShare(fnReservation(t, time.Now(), 95*gbSeconds), "ci", 100*gbSeconds))
 
-			fits, standing, err := store.Reserve(ctx,
-				withShare(fnReservation(t, time.Now(), 10*gbSeconds), "ci", 100*gbSeconds))
-			if err != nil {
-				t.Fatalf("Reserve() = %v", err)
-			}
+		fits, standing, err := store.Reserve(ctx,
+			withShare(fnReservation(t, time.Now(), 10*gbSeconds), "ci", 100*gbSeconds))
+		if err != nil {
+			t.Fatalf("Reserve() = %v", err)
+		}
 
-			ciCompute := ledger.Key{Namespace: "ci", Provider: "fn", Pool: "compute", Period: "2026-09"}
+		ciCompute := ledger.Key{Namespace: "ci", Provider: "fn", Pool: "compute", Period: "2026-09"}
 
-			if fits || standing[ciCompute] != 95*gbSeconds {
-				t.Errorf("fits = %v, ci standing = %d; want refused against 95 GB-seconds", fits, standing[ciCompute])
-			}
+		if fits || standing[ciCompute] != 95*gbSeconds {
+			t.Errorf("fits = %v, ci standing = %d; want refused against 95 GB-seconds", fits, standing[ciCompute])
+		}
 
-			mustReserve(ctx, t, store, withShare(fnReservation(t, time.Now(), 10*gbSeconds), "batch", 100*gbSeconds))
+		mustReserve(ctx, t, store, withShare(fnReservation(t, time.Now(), 10*gbSeconds), "batch", 100*gbSeconds))
 
-			if got := readSeptember(ctx, t, store)[fnCompute]; got != 105*gbSeconds {
-				t.Errorf("total compute = %d, want both namespaces' 105 GB-seconds", got)
-			}
-		})
-	}
+		if got := readSeptember(ctx, t, store)[fnCompute]; got != 105*gbSeconds {
+			t.Errorf("total compute = %d, want both namespaces' 105 GB-seconds", got)
+		}
+	})
 }
 
 // -------------------------------------------------------------------------
@@ -309,76 +270,67 @@ func TestReserve_ShareIsCountedApart(t *testing.T) {
 // Settling swaps the reservation for what the run cost, once however many
 // times it is called.
 func TestSettle_ReplacesTheReservationOnce(t *testing.T) {
-	for _, e := range engines() {
-		t.Run(e.Name, func(t *testing.T) {
-			ctx := context.Background()
-			store := open(ctx, t, e)
+	pgtest.Each(t, func(t *testing.T, _ *pgtest.Engine, store *postgres.Store) {
+		ctx := t.Context()
 
-			r := fnReservation(t, time.Now(), 900*gbSeconds)
-			mustReserve(ctx, t, store, r)
+		r := fnReservation(t, time.Now(), 900*gbSeconds)
+		mustReserve(ctx, t, store, r)
 
-			actual := map[ledger.PoolRef]int64{totalPool("requests"): 1, totalPool("compute"): 10 * gbSeconds}
+		actual := map[ledger.PoolRef]int64{totalPool("requests"): 1, totalPool("compute"): 10 * gbSeconds}
 
-			for range 2 {
-				if err := store.Settle(ctx, r.ID, actual); err != nil {
-					t.Fatalf("Settle() = %v", err)
-				}
+		for range 2 {
+			if err := store.Settle(ctx, r.ID, actual); err != nil {
+				t.Fatalf("Settle() = %v", err)
 			}
+		}
 
-			usage := readSeptember(ctx, t, store)
+		usage := readSeptember(ctx, t, store)
 
-			if usage[fnRequests] != 1 || usage[fnCompute] != 10*gbSeconds {
-				t.Errorf("usage = %v, want 1 request and 10 GB-seconds", usage)
-			}
-		})
-	}
+		if usage[fnRequests] != 1 || usage[fnCompute] != 10*gbSeconds {
+			t.Errorf("usage = %v, want 1 request and 10 GB-seconds", usage)
+		}
+	})
 }
 
 // Settled in the period it was reserved in, whatever the date is now.
 func TestSettle_ChargesTheReservedPeriod(t *testing.T) {
-	for _, e := range engines() {
-		t.Run(e.Name, func(t *testing.T) {
-			ctx := context.Background()
-			store := open(ctx, t, e)
+	pgtest.Each(t, func(t *testing.T, _ *pgtest.Engine, store *postgres.Store) {
+		ctx := t.Context()
 
-			r := fnReservation(t, time.Now(), 900*gbSeconds)
-			mustReserve(ctx, t, store, r)
+		r := fnReservation(t, time.Now(), 900*gbSeconds)
+		mustReserve(ctx, t, store, r)
 
-			if err := store.Settle(ctx, r.ID, map[ledger.PoolRef]int64{totalPool("compute"): 10 * gbSeconds}); err != nil {
-				t.Fatalf("Settle() = %v", err)
-			}
+		if err := store.Settle(ctx, r.ID, map[ledger.PoolRef]int64{totalPool("compute"): 10 * gbSeconds}); err != nil {
+			t.Fatalf("Settle() = %v", err)
+		}
 
-			usage, err := store.ReadUsage(ctx, []string{"2026-09", "2026-10"})
-			if err != nil {
-				t.Fatalf("ReadUsage() = %v", err)
-			}
+		usage, err := store.ReadUsage(ctx, []string{"2026-09", "2026-10"})
+		if err != nil {
+			t.Fatalf("ReadUsage() = %v", err)
+		}
 
-			if len(usage) != 1 || usage[fnCompute] != 10*gbSeconds {
-				t.Errorf("usage = %v, want only september compute", usage)
-			}
-		})
-	}
+		if len(usage) != 1 || usage[fnCompute] != 10*gbSeconds {
+			t.Errorf("usage = %v, want only september compute", usage)
+		}
+	})
 }
 
 // No amounts is a drop: the reservation goes and nothing is charged.
 func TestSettle_NothingDrops(t *testing.T) {
-	for _, e := range engines() {
-		t.Run(e.Name, func(t *testing.T) {
-			ctx := context.Background()
-			store := open(ctx, t, e)
+	pgtest.Each(t, func(t *testing.T, _ *pgtest.Engine, store *postgres.Store) {
+		ctx := t.Context()
 
-			r := fnReservation(t, time.Now(), 900*gbSeconds)
-			mustReserve(ctx, t, store, r)
+		r := fnReservation(t, time.Now(), 900*gbSeconds)
+		mustReserve(ctx, t, store, r)
 
-			if err := store.Settle(ctx, r.ID, nil); err != nil {
-				t.Fatalf("Settle() = %v", err)
-			}
+		if err := store.Settle(ctx, r.ID, nil); err != nil {
+			t.Fatalf("Settle() = %v", err)
+		}
 
-			if usage := readSeptember(ctx, t, store); len(usage) != 0 {
-				t.Errorf("usage = %v after dropping, want none", usage)
-			}
-		})
-	}
+		if usage := readSeptember(ctx, t, store); len(usage) != 0 {
+			t.Errorf("usage = %v after dropping, want none", usage)
+		}
+	})
 }
 
 // -------------------------------------------------------------------------
@@ -388,51 +340,43 @@ func TestSettle_NothingDrops(t *testing.T) {
 // Periods are how rollover works, so a read must not pick up a period it did
 // not ask for.
 func TestReadUsage_IsScopedToTheRequestedPeriods(t *testing.T) {
-	for _, e := range engines() {
-		t.Run(e.Name, func(t *testing.T) {
-			ctx := context.Background()
-			store := open(ctx, t, e)
+	pgtest.Each(t, func(t *testing.T, _ *pgtest.Engine, store *postgres.Store) {
+		ctx := t.Context()
 
-			september := fnReservation(t, time.Now(), 0)
-			october := fnReservation(t, time.Now(), 0)
+		september := fnReservation(t, time.Now(), 0)
+		october := fnReservation(t, time.Now(), 0)
 
-			for i := range october.Charges {
-				october.Charges[i].Period = "2026-10"
-			}
+		for i := range october.Charges {
+			october.Charges[i].Period = "2026-10"
+		}
 
-			mustReserve(ctx, t, store, september)
-			mustReserve(ctx, t, store, october)
+		mustReserve(ctx, t, store, september)
+		mustReserve(ctx, t, store, october)
 
-			usage := readSeptember(ctx, t, store)
+		usage := readSeptember(ctx, t, store)
 
-			if usage[fnRequests] != 1 {
-				t.Errorf("september requests = %d, want 1", usage[fnRequests])
-			}
+		if usage[fnRequests] != 1 {
+			t.Errorf("september requests = %d, want 1", usage[fnRequests])
+		}
 
-			if _, ok := usage[ledger.Key{Provider: "fn", Pool: "requests", Period: "2026-10"}]; ok {
-				t.Error("ReadUsage() returned a period it was not asked for")
-			}
-		})
-	}
+		if _, ok := usage[ledger.Key{Provider: "fn", Pool: "requests", Period: "2026-10"}]; ok {
+			t.Error("ReadUsage() returned a period it was not asked for")
+		}
+	})
 }
 
 // Asking for no periods returns empty usage without an error.
 func TestReadUsage_NoPeriodsIsNotAQuery(t *testing.T) {
-	for _, e := range engines() {
-		t.Run(e.Name, func(t *testing.T) {
-			ctx := context.Background()
-			store := open(ctx, t, e)
+	pgtest.Each(t, func(t *testing.T, _ *pgtest.Engine, store *postgres.Store) {
+		usage, err := store.ReadUsage(t.Context(), nil)
+		if err != nil {
+			t.Fatalf("ReadUsage() = %v", err)
+		}
 
-			usage, err := store.ReadUsage(ctx, nil)
-			if err != nil {
-				t.Fatalf("ReadUsage() = %v", err)
-			}
-
-			if len(usage) != 0 {
-				t.Errorf("ReadUsage() = %v, want empty", usage)
-			}
-		})
-	}
+		if len(usage) != 0 {
+			t.Errorf("ReadUsage() = %v, want empty", usage)
+		}
+	})
 }
 
 // -------------------------------------------------------------------------
@@ -442,48 +386,45 @@ func TestReadUsage_NoPeriodsIsNotAQuery(t *testing.T) {
 // Only reservations older than the cutoff are offered, each once however many
 // pools it charged, and only those the callback accepts are dropped.
 func TestReap_DropsWhatTheCallbackAccepts(t *testing.T) {
-	for _, e := range engines() {
-		t.Run(e.Name, func(t *testing.T) {
-			ctx := context.Background()
-			store := open(ctx, t, e)
+	pgtest.Each(t, func(t *testing.T, _ *pgtest.Engine, store *postgres.Store) {
+		ctx := t.Context()
 
-			now := time.Now()
-			old := now.Add(-2 * time.Hour)
+		now := time.Now()
+		old := now.Add(-2 * time.Hour)
 
-			dropped := fnReservation(t, old, 400*gbSeconds)
-			kept := fnReservation(t, old, 400*gbSeconds)
-			fresh := fnReservation(t, now, 0)
+		dropped := fnReservation(t, old, 400*gbSeconds)
+		kept := fnReservation(t, old, 400*gbSeconds)
+		fresh := fnReservation(t, now, 0)
 
-			for _, r := range []*ledger.Reservation{dropped, kept, fresh} {
-				mustReserve(ctx, t, store, r)
-			}
+		for _, r := range []*ledger.Reservation{dropped, kept, fresh} {
+			mustReserve(ctx, t, store, r)
+		}
 
-			offered := map[execution.ID]int{}
+		offered := map[execution.ID]int{}
 
-			reaped, err := store.Reap(ctx, now.Add(-time.Hour), func(_ context.Context, id execution.ID) bool {
-				offered[id]++
+		reaped, err := store.Reap(ctx, now.Add(-time.Hour), func(_ context.Context, id execution.ID) bool {
+			offered[id]++
 
-				return id == dropped.ID
-			})
-			if err != nil {
-				t.Fatalf("Reap() = %v", err)
-			}
-
-			if reaped != 1 {
-				t.Errorf("Reap() dropped %d, want 1", reaped)
-			}
-
-			if offered[fresh.ID] != 0 || offered[dropped.ID] != 1 || offered[kept.ID] != 1 {
-				t.Errorf("offered %v, want each old reservation once and the fresh one never", offered)
-			}
-
-			usage := readSeptember(ctx, t, store)
-
-			if usage[fnRequests] != 2 || usage[fnCompute] != 400*gbSeconds {
-				t.Errorf("usage = %v, want the kept and fresh reservations only", usage)
-			}
+			return id == dropped.ID
 		})
-	}
+		if err != nil {
+			t.Fatalf("Reap() = %v", err)
+		}
+
+		if reaped != 1 {
+			t.Errorf("Reap() dropped %d, want 1", reaped)
+		}
+
+		if offered[fresh.ID] != 0 || offered[dropped.ID] != 1 || offered[kept.ID] != 1 {
+			t.Errorf("offered %v, want each old reservation once and the fresh one never", offered)
+		}
+
+		usage := readSeptember(ctx, t, store)
+
+		if usage[fnRequests] != 2 || usage[fnCompute] != 400*gbSeconds {
+			t.Errorf("usage = %v, want the kept and fresh reservations only", usage)
+		}
+	})
 }
 
 // -------------------------------------------------------------------------
@@ -493,52 +434,49 @@ func TestReap_DropsWhatTheCallbackAccepts(t *testing.T) {
 // What the ledger charged has to survive the trip through the database and come
 // back as the same standing, or a restart forgets what was spent.
 func TestLedgerSurvivesARestart(t *testing.T) {
-	for _, e := range engines() {
-		t.Run(e.Name, func(t *testing.T) {
-			ctx := context.Background()
-			store := open(ctx, t, e)
+	pgtest.Each(t, func(t *testing.T, _ *pgtest.Engine, store *postgres.Store) {
+		ctx := t.Context()
 
-			share, err := quota.NewLimits([]quota.PoolSpec{
-				{Name: "compute", Meter: quota.MeterGBSeconds, Limit: 1000, Period: quota.PeriodMonthly},
-			})
-			if err != nil {
-				t.Fatalf("NewLimits() = %v", err)
-			}
-
-			budgets := quota.Budgets{
-				Totals:     map[string]quota.Limits{"fn": quota.FixtureFunction()},
-				Namespaces: map[string]map[string]quota.Limits{"ci": {"fn": share}},
-			}
-
-			before, err := ledger.New(ctx, budgets, store)
-			if err != nil {
-				t.Fatalf("New() = %v", err)
-			}
-
-			if err := before.Reserve(ctx, testkit.NewID(t), "ci", "fn", quota.Execution{Memory: 1024, Duration: 10 * time.Second}, false); err != nil {
-				t.Fatalf("Reserve() = %v", err)
-			}
-
-			if err := before.Refresh(ctx); err != nil {
-				t.Fatalf("Refresh() = %v", err)
-			}
-
-			wantTotal, wantShare := before.PoolUsage("ci", "fn")
-
-			after, err := ledger.New(ctx, budgets, store)
-			if err != nil {
-				t.Fatalf("New() = %v", err)
-			}
-
-			gotTotal, gotShare := after.PoolUsage("ci", "fn")
-
-			if diff := cmp.Diff(wantTotal, gotTotal); diff != "" {
-				t.Errorf("total after restart (-want +got):\n%s", diff)
-			}
-
-			if diff := cmp.Diff(wantShare, gotShare); diff != "" || gotShare["compute"] == 0 {
-				t.Errorf("share after restart (-want +got):\n%s", diff)
-			}
+		share, err := quota.NewLimits([]quota.PoolSpec{
+			{Name: "compute", Meter: quota.MeterGBSeconds, Limit: 1000, Period: quota.PeriodMonthly},
 		})
-	}
+		if err != nil {
+			t.Fatalf("NewLimits() = %v", err)
+		}
+
+		budgets := quota.Budgets{
+			Totals:     map[string]quota.Limits{"fn": quota.FixtureFunction()},
+			Namespaces: map[string]map[string]quota.Limits{"ci": {"fn": share}},
+		}
+
+		before, err := ledger.New(ctx, budgets, store)
+		if err != nil {
+			t.Fatalf("New() = %v", err)
+		}
+
+		if err := before.Reserve(ctx, testkit.NewID(t), "ci", "fn", quota.Execution{Memory: 1024, Duration: 10 * time.Second}, false); err != nil {
+			t.Fatalf("Reserve() = %v", err)
+		}
+
+		if err := before.Refresh(ctx); err != nil {
+			t.Fatalf("Refresh() = %v", err)
+		}
+
+		wantTotal, wantShare := before.PoolUsage("ci", "fn")
+
+		after, err := ledger.New(ctx, budgets, store)
+		if err != nil {
+			t.Fatalf("New() = %v", err)
+		}
+
+		gotTotal, gotShare := after.PoolUsage("ci", "fn")
+
+		if diff := cmp.Diff(wantTotal, gotTotal); diff != "" {
+			t.Errorf("total after restart (-want +got):\n%s", diff)
+		}
+
+		if diff := cmp.Diff(wantShare, gotShare); diff != "" || gotShare["compute"] == 0 {
+			t.Errorf("share after restart (-want +got):\n%s", diff)
+		}
+	})
 }

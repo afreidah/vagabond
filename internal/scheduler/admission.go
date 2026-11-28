@@ -144,15 +144,3 @@ func (r *Result) Sort() {
 		return strings.Compare(a.Provider, b.Provider)
 	})
 }
-
-// -------------------------------------------------------------------------
-// CHECKERS
-// -------------------------------------------------------------------------
-
-// Checker decides whether one provider can run one request: nil admits, and a
-// rejection removes the provider and says why. Each owns one concern and is a
-// pure function of its arguments; Admit fills in the rejection's Provider.
-type Checker interface {
-	Name() string
-	Check(req *Request, in *Input) *Rejection
-}

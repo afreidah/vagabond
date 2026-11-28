@@ -16,11 +16,9 @@ GOBIN          ?= $(shell $(GO) env GOPATH)/bin
 # installs it from a release binary and then runs these same targets, so the
 # linter a pull request is judged by is the one a developer ran locally.
 GOLANGCI_LINT  := $(shell command -v golangci-lint 2>/dev/null || echo $(GOBIN)/golangci-lint)
-MOCKGEN        := $(shell command -v mockgen 2>/dev/null || echo $(GOBIN)/mockgen)
 
 # Pinned so that a lint failure is a code change rather than a tool upgrade.
 GOLANGCI_VERSION ?= v2.14.0
-MOCKGEN_VERSION  ?= v0.6.0
 CARGO_AUDIT_VERSION    ?= 0.23.0
 CARGO_LLVM_COV_VERSION ?= 0.9.1
 
@@ -365,11 +363,10 @@ check: fmt-check vet lint test govulncheck rust-fmt-check rust-lint rust-test ru
 # CODE GENERATION
 # -------------------------------------------------------------------------
 
-generate: $(MOCKGEN) ## Generate interface mocks and the agent protocol bindings
-	@if $(HAVE_GO_PKGS); then $(GO) generate ./...; else echo "$(NO_PKGS_MSG) generate"; fi
+generate: ## Generate the agent and executor protocol bindings
 	$(GO) tool buf generate
 
-# CI runs this to catch a mock that was not regenerated after its interface
+# CI runs this to catch bindings that were not regenerated after their protocol
 # changed, which otherwise surfaces as a confusing compile failure later.
 generate-check: generate ## Fail if generated code is out of date
 	@if ! git diff --quiet; then \
@@ -404,15 +401,11 @@ web-push: builder ## Build and push the multi-arch site image
 
 tools: ## Install build and lint dependencies into GOPATH/bin and ~/.cargo/bin
 	$(GO) install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_VERSION)
-	$(GO) install go.uber.org/mock/mockgen@$(MOCKGEN_VERSION)
 	cargo install --locked cargo-audit@$(CARGO_AUDIT_VERSION)
 	cargo install --locked cargo-llvm-cov@$(CARGO_LLVM_COV_VERSION)
 
 $(GOLANGCI_LINT):
 	$(GO) install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_VERSION)
-
-$(MOCKGEN):
-	$(GO) install go.uber.org/mock/mockgen@$(MOCKGEN_VERSION)
 
 ##@ Cleanup
 

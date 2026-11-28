@@ -55,25 +55,3 @@ func (d Duration) Valid() bool {
 func (d Duration) String() string {
 	return string(d)
 }
-
-// MarshalText implements encoding.TextMarshaler.
-func (d Duration) MarshalText() ([]byte, error) {
-	if !d.Valid() {
-		return nil, fmt.Errorf("%w %q", ErrInvalidDuration, string(d))
-	}
-
-	return []byte(d), nil
-}
-
-// UnmarshalText implements encoding.TextUnmarshaler and validates. gohcl
-// assigns the string without calling this, so validation checks it itself.
-func (d *Duration) UnmarshalText(text []byte) error {
-	parsed := Duration(text)
-	if !parsed.Valid() {
-		return fmt.Errorf("%w %q", ErrInvalidDuration, string(text))
-	}
-
-	*d = parsed
-
-	return nil
-}

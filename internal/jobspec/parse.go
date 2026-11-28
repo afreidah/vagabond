@@ -14,12 +14,13 @@ package jobspec
 import (
 	"fmt"
 	"maps"
-	"os"
+	"slices"
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/gohcl"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 
+	"github.com/afreidah/vagabond/internal/hclx"
 	"github.com/afreidah/vagabond/internal/job"
 )
 
@@ -57,21 +58,6 @@ func (p *Parsed) Files() map[string]*hcl.File {
 // PARSING
 // -------------------------------------------------------------------------
 
-// ParseFile reads and parses the named file, reporting a read failure as a
-// diagnostic so callers have one kind of failure to render.
-func ParseFile(path string, meta map[string]string) (*Parsed, hcl.Diagnostics) {
-	src, err := os.ReadFile(path)
-	if err != nil {
-		return nil, hcl.Diagnostics{{
-			Severity: hcl.DiagError,
-			Summary:  "Cannot read job file",
-			Detail:   fmt.Sprintf("Reading %s: %s.", path, err),
-		}}
-	}
-
-	return Parse(Config{Filename: path, Source: src, Meta: meta})
-}
-
 // Parse decodes source into a job file, returning what it decoded alongside its
 // diagnostics. Required metadata is checked first, so a missing key is named.
 func Parse(cfg Config) (*Parsed, hcl.Diagnostics) {
@@ -83,11 +69,11 @@ func Parse(cfg Config) (*Parsed, hcl.Diagnostics) {
 	// Returned even when decoding fails, so diagnostics render against the text
 	parsed := &Parsed{Filename: sourceName(cfg), Source: source}
 
-	required, requiredDiags := RequiredMeta(source.Body)
-	diags = append(diags, requiredDiags...)
+	decls, declDiags := declarations(source.Body)
+	diags = append(diags, declDiags...)
 
 	// Decoding would fail at every reference to a missing key, burying this one
-	if missing := CheckRequiredMeta(required, cfg.Meta); missing.HasErrors() {
+	if missing := checkRequired(decls, cfg.Meta); missing.HasErrors() {
 		return parsed, append(diags, missing...)
 	}
 
@@ -140,12 +126,37 @@ func bindTasks(file *job.File, ctx *hcl.EvalContext, supplied map[string]string)
 
 		maps.Copy(meta, supplied)
 
+		diags = append(diags, metaCollisions(j.Name, meta)...)
+
 		for k := range j.Tasks {
 			j.Tasks[k].Vars = ctx
 			j.Tasks[k].Meta = meta
 
 			diags = append(diags, checkReferences(&j.Tasks[k])...)
 		}
+	}
+
+	return diags
+}
+
+// metaCollisions refuses metadata keys that reach a task as the same variable,
+// as build-id and build_id both do, which would leave its value to chance.
+func metaCollisions(jobName string, meta map[string]string) hcl.Diagnostics {
+	var diags hcl.Diagnostics
+
+	seen := make(map[string]string, len(meta))
+
+	for _, key := range slices.Sorted(maps.Keys(meta)) {
+		name := job.MetaEnv(key)
+
+		if other, ok := seen[name]; ok {
+			diags = append(diags, hclx.Error(fmt.Sprintf("Colliding metadata in job %q", jobName),
+				fmt.Sprintf("Metadata keys %q and %q both reach its tasks as %s. Rename one.", other, key, name)))
+
+			continue
+		}
+
+		seen[name] = key
 	}
 
 	return diags

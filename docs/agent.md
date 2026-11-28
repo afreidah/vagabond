@@ -560,7 +560,7 @@ nothing new.
 |---|---|
 | `ResourceExhausted` (`the node has <cpu> millicores and <mem> MiB free; the workload needs <cpu> and <mem>`) | Drops the reservation; infrastructure failure `node <name>: rpc error: code = ResourceExhausted desc = ...`. |
 | `FailedPrecondition` (`the node has no such executor: "<name>"`) | Drops the reservation; infrastructure failure, as for a node gone. |
-| `InvalidArgument` (`invalid workload: image "<ref>": ...`) | Drops the reservation; internal failure `node <name>: ...`. No node could run it, so it is not sent anywhere else. |
+| `InvalidArgument` (`invalid workload: image "<ref>": ...`, or `invalid workload: pulling <ref>: ...: not found` for an image its registry does not have) | Drops the reservation; internal failure `node <name>: ...`. No node could run it, so it is not sent anywhere else. |
 | Any other error | Drops the reservation; infrastructure failure `node <name>: ...`. |
 | Node disconnected between reserving and sending | Drops the reservation; infrastructure failure `node <name> is not connected`. |
 | Task names no `image`, or its `env` or `timeout` does not evaluate | Drops the reservation; internal failure `task "<name>" names no image`, `task "<name>" env: ...` or `task "<name>" timeout: ...`, before anything is sent. Not sent anywhere else. |
@@ -706,9 +706,9 @@ executors, and an older agent refuses a workload naming one.
 |---|---|---|
 | `ResourceExhausted` | `Submit` does not fit the node's room | Infrastructure failure ([Refusal and retry](#refusal-and-retry)) |
 | `FailedPrecondition` | `Submit` names an executor the node does not run | Infrastructure failure |
-| `InvalidArgument` | `Submit` of a workload no node could run, such as an image reference that does not parse | Internal failure, not rerouted |
+| `InvalidArgument` | `Submit` of a workload no node could run: an image reference that does not parse, or an image its registry does not have | Internal failure, not rerouted |
 | `NotFound` | No executor on the node holds the execution (`Status`, `Result`, `Cancel`, `StreamLogs`) | Unknown execution |
-| `Internal` | Any other executor error: image pull, container create, a daemon not answering, `Result` before the workload finished | Infrastructure failure |
+| `Internal` | Any other executor error: an image pull that fails otherwise, container create, a daemon not answering, `Result` before the workload finished | Infrastructure failure |
 | Transport errors | Connection dropped mid-call | Infrastructure failure |
 | `Canceled`, `DeadlineExceeded` | The server's call ended first, including a `Submit` waiting on another in flight for the same execution | Infrastructure failure |
 

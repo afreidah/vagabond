@@ -258,8 +258,9 @@ jobs:
   # ---------------------------------------------------------------------------
   # GENERATED CODE
   #
-  # Catches a mock that was not regenerated after its interface changed, which
-  # otherwise surfaces as a confusing compile failure in a later PR.
+  # Catches protocol bindings that were not regenerated after their protocol
+  # changed, which otherwise surfaces as a confusing compile failure in a later
+  # PR.
   # ---------------------------------------------------------------------------
   generated:
     runs-on: ubuntu-latest

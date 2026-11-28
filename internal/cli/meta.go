@@ -10,12 +10,15 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"text/tabwriter"
 
 	"github.com/hashicorp/cli"
@@ -180,6 +183,12 @@ func (m *Meta) FlagSet(name string) *flag.FlagSet {
 	return fs
 }
 
+// interruptible is a context that ends on Ctrl-C or SIGTERM, for a command
+// that waits on a run, a stream or a daemon until told to stop.
+func interruptible() (context.Context, context.CancelFunc) {
+	return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+}
+
 // -------------------------------------------------------------------------
 // OUTPUT
 // -------------------------------------------------------------------------
@@ -187,8 +196,8 @@ func (m *Meta) FlagSet(name string) *flag.FlagSet {
 // apiFailure reports an error from the server and returns the failure exit
 // code. A job the server found invalid is reported one diagnostic at a time.
 func (m *Meta) apiFailure(err error) int {
-	var failure *api.ResponseError
-	if !errors.As(err, &failure) || len(failure.Body.Diagnostics) == 0 {
+	failure, ok := errors.AsType[*api.ResponseError](err)
+	if !ok || len(failure.Body.Diagnostics) == 0 {
 		return m.Errorf("Error: %s", err)
 	}
 

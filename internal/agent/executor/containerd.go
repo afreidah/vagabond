@@ -41,6 +41,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/afreidah/vagabond/internal/agentrpc"
+	"github.com/afreidah/vagabond/internal/backoff"
 	"github.com/afreidah/vagabond/internal/execution"
 	"github.com/afreidah/vagabond/internal/logging"
 )
@@ -75,7 +76,7 @@ var (
 	ErrUnknown = errors.New("no such workload")
 
 	// ErrInvalid reports a workload no node could run, such as one whose image
-	// reference does not parse.
+	// reference does not parse or names an image its registry does not have.
 	ErrInvalid = errors.New("invalid workload")
 )
 
@@ -214,8 +215,8 @@ func (c *Containerd) Info(ctx context.Context) (*agentrpc.NodeExecutor, error) {
 // the idempotency key; one that fails to start leaves nothing behind, so a
 // retry starts it afresh.
 func (c *Containerd) Submit(ctx context.Context, id string, w *agentrpc.Workload) error {
-	if _, err := c.client.LoadContainer(ctx, id); err == nil {
-		return nil
+	if held, err := c.submitted(ctx, id); held || err != nil {
+		return err
 	}
 
 	n, release, err := c.takeRange(ctx)
@@ -249,9 +250,31 @@ func (c *Containerd) Submit(ctx context.Context, id string, w *agentrpc.Workload
 	return nil
 }
 
+// submitted reports whether a workload is already under id. A container that
+// never got a task and was not cancelled is left by an agent that stopped
+// while setting it up, and is removed so the workload starts afresh.
+func (c *Containerd) submitted(ctx context.Context, id string) (bool, error) {
+	container, task, err := c.load(ctx, id)
+
+	switch {
+	case errors.Is(err, ErrUnknown):
+		return false, nil
+	case err != nil:
+		return false, err
+	case task != nil:
+		return true, nil
+	}
+
+	if labels := labelsOf(ctx, container); labels.cancelled || !labels.started.IsZero() {
+		return true, nil
+	}
+
+	return false, c.remove(ctx, container)
+}
+
 // start creates the container's task writing to its log, attaches its network
 // before anything runs in it, labels the container with when it started and
-// its address, and starts it.
+// its address, and starts it, unless a cancel landed while it was set up.
 func (c *Containerd) start(ctx context.Context, container client.Container) error {
 	task, err := container.NewTask(ctx, cio.LogFile(c.logPath(container.ID())))
 	if err != nil {
@@ -276,6 +299,20 @@ func (c *Containerd) start(ctx context.Context, container client.Container) erro
 	// Rewritten after the address label is set, so a private container is exempt before it runs
 	if err := c.rules(ctx); err != nil {
 		return err
+	}
+
+	// Read afresh: a cancel that came during set up only labelled the container
+	if _, err := container.Info(ctx); err != nil {
+		return fmt.Errorf("reading the labels of %s: %w", container.ID(), err)
+	}
+
+	// A cancelled container's task is killed before it runs, since a created task cannot be deleted
+	if labelsOf(ctx, container).cancelled {
+		if _, err := task.Delete(ctx, client.WithProcessKill); err != nil {
+			return fmt.Errorf("deleting the cancelled task: %w", err)
+		}
+
+		return nil
 	}
 
 	if err := task.Start(ctx); err != nil {
@@ -412,7 +449,7 @@ func (c *Containerd) remove(ctx context.Context, container client.Container) err
 
 // Status reports where a workload stands.
 func (c *Containerd) Status(ctx context.Context, id string) (*agentrpc.ExecutionStatus, error) {
-	st, err := c.status(ctx, id)
+	st, _, err := c.status(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -420,34 +457,34 @@ func (c *Containerd) Status(ctx context.Context, id string) (*agentrpc.Execution
 	return agentrpc.StatusOf(&st), nil
 }
 
-// status reports where a workload stands. A container whose task was never
-// created is still being set up, and one whose task went after it started, as
-// when the host restarts, failed. A stopped task succeeded on exit zero, and
-// was cancelled if Cancel stopped it.
-func (c *Containerd) status(ctx context.Context, id string) (execution.Status, error) {
+// status reports where a workload stands, and its exit code once its task
+// stopped. A container with no task was cancelled if Cancel labelled it,
+// failed if its task went after it started, as when the host restarts, and is
+// otherwise still being set up. A stopped task succeeded on exit zero, and was
+// cancelled if Cancel stopped it.
+func (c *Containerd) status(ctx context.Context, id string) (execution.Status, *int, error) {
 	container, task, err := c.load(ctx, id)
 	if err != nil {
-		return execution.Status{}, err
+		return execution.Status{}, nil, err
 	}
 
-	labels, err := labelsOf(ctx, container)
-	if err != nil {
-		return execution.Status{}, err
-	}
-
+	labels := labelsOf(ctx, container)
 	out := execution.Status{State: execution.StateAccepted, ProviderID: id, UpdatedAt: time.Now(), StartedAt: labels.started}
 
 	if task == nil {
-		if !labels.started.IsZero() {
+		switch {
+		case labels.cancelled:
+			out.State = execution.StateCancelled
+		case !labels.started.IsZero():
 			out.State = execution.StateFailed
 		}
 
-		return out, nil
+		return out, nil, nil
 	}
 
 	status, err := task.Status(ctx)
 	if err != nil {
-		return execution.Status{}, fmt.Errorf("reading the task: %w", err)
+		return execution.Status{}, nil, fmt.Errorf("reading the task: %w", err)
 	}
 
 	switch status.Status {
@@ -456,11 +493,13 @@ func (c *Containerd) status(ctx context.Context, id string) (execution.Status, e
 	case client.Stopped:
 		out.EndedAt = status.ExitTime
 		out.State = terminal(status.ExitStatus, labels.cancelled)
+
+		return out, new(int(status.ExitStatus)), nil
 	default:
 		out.State = execution.StateRunning
 	}
 
-	return out, nil
+	return out, nil, nil
 }
 
 // terminal maps how a stopped task ended to a terminal state.
@@ -479,7 +518,7 @@ func terminal(exit uint32, cancelled bool) execution.State {
 // its task went without one, and how long it ran. Its output is read through
 // Logs.
 func (c *Containerd) Result(ctx context.Context, id string) (*agentrpc.ExecutionResult, error) {
-	st, err := c.status(ctx, id)
+	st, exit, err := c.status(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -488,23 +527,7 @@ func (c *Containerd) Result(ctx context.Context, id string) (*agentrpc.Execution
 		return nil, fmt.Errorf("workload %s has not finished", id)
 	}
 
-	_, task, err := c.load(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-
-	res := &execution.Result{Duration: execution.Elapsed(st.StartedAt, st.EndedAt)}
-
-	if task != nil {
-		exit, err := task.Status(ctx)
-		if err != nil {
-			return nil, fmt.Errorf("reading the task: %w", err)
-		}
-
-		res.ExitCode = new(int(exit.ExitStatus))
-	}
-
-	return agentrpc.ResultOf(res), nil
+	return agentrpc.ResultOf(&execution.Result{Duration: execution.Elapsed(st.StartedAt, st.EndedAt), ExitCode: exit}), nil
 }
 
 // Logs copies a workload's output from byte offset on to w as it is written,
@@ -535,7 +558,7 @@ func (c *Containerd) Logs(ctx context.Context, id string, offset int64, w execut
 			return out, err
 		}
 
-		st, err := c.status(ctx, id)
+		st, _, err := c.status(ctx, id)
 		if err != nil && !errors.Is(err, ErrUnknown) {
 			return output{}, err
 		}
@@ -591,13 +614,7 @@ func (c *Containerd) keptStart(file *os.File) (int64, error) {
 // as the executor closes, so a workload printing without end cannot fill the
 // disk.
 func (c *Containerd) trim(ctx context.Context) {
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(logTrim):
-		}
-
+	for backoff.Sleep(ctx, logTrim) == nil {
 		// The pattern is fixed, so it cannot be malformed
 		logs, _ := filepath.Glob(filepath.Join(c.cfg.DataDir, "logs", "*.log"))
 
@@ -649,11 +666,7 @@ func (c *Containerd) Held(ctx context.Context) ([]*agentrpc.Held, error) {
 	held := make([]*agentrpc.Held, 0, len(containers))
 
 	for _, container := range containers {
-		labels, err := labelsOf(ctx, container)
-		if err != nil {
-			return nil, err
-		}
-
+		labels := labelsOf(ctx, container)
 		h := &agentrpc.Held{ExecutionId: container.ID(), Resources: labels.declared, Running: true}
 
 		// No task is still being set up, or gone since it started; stopped is done.
@@ -682,11 +695,7 @@ func (c *Containerd) Recover(ctx context.Context) error {
 	}
 
 	for _, container := range containers {
-		labels, err := labelsOf(ctx, container)
-		if err != nil {
-			continue
-		}
-
+		labels := labelsOf(ctx, container)
 		c.watch(container.ID(), labels.timeout, labels.started)
 	}
 
@@ -708,12 +717,7 @@ func (c *Containerd) rules(ctx context.Context) error {
 	var private []netip.Addr
 
 	for _, container := range containers {
-		labels, err := labelsOf(ctx, container)
-		if err != nil {
-			return err
-		}
-
-		if labels.private && labels.address.IsValid() {
+		if labels := labelsOf(ctx, container); labels.private && labels.address.IsValid() {
 			private = append(private, labels.address)
 		}
 	}
@@ -735,9 +739,9 @@ type rootfs struct {
 // create pulls w's image, unpacked into root's snapshotter, and makes a
 // container for it under id: a snapshot of the image as its root filesystem,
 // made as root says, and a spec of the image's process with w's overrides,
-// then spec. A bad image reference is ErrInvalid. Nothing is left behind when
-// it fails, the snapshot made before the container included, which would
-// otherwise stop a retry.
+// then spec. A bad image reference, or an image its registry does not have, is
+// ErrInvalid. Nothing is left behind when it fails, the snapshot made before
+// the container included, which would otherwise stop a retry.
 func create(
 	ctx context.Context, cl *client.Client, id string, w *agentrpc.Workload, root rootfs,
 	spec []oci.SpecOpts, opts ...client.NewContainerOpts,
@@ -748,7 +752,12 @@ func create(
 	}
 
 	image, err := cl.Pull(ctx, ref.String(), client.WithPullUnpack, client.WithPullSnapshotter(root.snapshotter))
-	if err != nil {
+
+	// A registry without the image says so to every node alike
+	switch {
+	case errdefs.IsNotFound(err):
+		return nil, fmt.Errorf("%w: pulling %s: %w", ErrInvalid, ref, err)
+	case err != nil:
 		return nil, fmt.Errorf("pulling %s: %w", ref, err)
 	}
 
@@ -822,13 +831,12 @@ func (c *Containerd) load(ctx context.Context, id string) (client.Container, cli
 	return container, task, nil
 }
 
-// labelsOf reads a container's labels back. A value that does not parse reads
-// as unset.
-func labelsOf(ctx context.Context, container client.Container) (workloadLabels, error) {
-	labels, err := container.Labels(ctx)
-	if err != nil {
-		return workloadLabels{}, fmt.Errorf("reading the labels of %s: %w", container.ID(), err)
-	}
+// labelsOf reads a container's labels from its record as the listing or load
+// that returned it fetched them, which costs no call. A value that does not
+// parse reads as unset.
+func labelsOf(ctx context.Context, container client.Container) workloadLabels {
+	info, _ := container.Info(ctx, client.WithoutRefreshedMetadata)
+	labels := info.Labels
 
 	out := workloadLabels{
 		cancelled: labels[labelCancelled] == "true", private: labels[labelPrivate] == "true", declared: &agentrpc.Resources{},
@@ -836,6 +844,7 @@ func labelsOf(ctx context.Context, container client.Container) (workloadLabels, 
 	out.address, _ = netip.ParseAddr(labels[labelAddress])
 
 	// A container made before user namespaces, or without one, holds no range
+	var err error
 	if out.idRange, err = strconv.Atoi(labels[labelIDRange]); err != nil {
 		out.idRange = -1
 	}
@@ -844,7 +853,7 @@ func labelsOf(ctx context.Context, container client.Container) (workloadLabels, 
 	out.declared.Cpu, _ = strconv.ParseInt(labels[labelCPU], 10, 64)
 	out.declared.Memory, _ = strconv.ParseInt(labels[labelMemory], 10, 64)
 
-	return out, nil
+	return out
 }
 
 // watch stops a workload that runs past its timeout, measured from when it

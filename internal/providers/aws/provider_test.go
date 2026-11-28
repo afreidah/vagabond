@@ -275,19 +275,18 @@ func TestSubmit_ClassifiesRefusals(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name          string
-		status        int
-		errorType     string
-		wantClass     plugin.Class
-		wantRetryable bool
+		name      string
+		status    int
+		errorType string
+		wantClass plugin.Class
 	}{
 		{
 			name: "throttled", status: http.StatusTooManyRequests, errorType: "TooManyRequestsException",
-			wantClass: plugin.ClassInfrastructure, wantRetryable: true,
+			wantClass: plugin.ClassInfrastructure,
 		},
 		{
 			name: "service failure", status: http.StatusInternalServerError, errorType: "ServiceException",
-			wantClass: plugin.ClassInfrastructure, wantRetryable: true,
+			wantClass: plugin.ClassInfrastructure,
 		},
 		{
 			name: "no such function", status: http.StatusNotFound, errorType: "ResourceNotFoundException",
@@ -304,14 +303,13 @@ func TestSubmit_ClassifiesRefusals(t *testing.T) {
 
 			_, err := p.Submit(t.Context(), testkit.NewID(t), plugintest.FunctionTask(t, `function = "f"`, ""))
 
-			var classified *plugin.Error
-			if !errors.As(err, &classified) {
+			classified, ok := errors.AsType[*plugin.Error](err)
+			if !ok {
 				t.Fatalf("Submit() = %v, want a classified error", err)
 			}
 
-			if classified.Class != tt.wantClass || classified.Retryable != tt.wantRetryable {
-				t.Errorf("class = %s retryable = %v, want %s %v",
-					classified.Class, classified.Retryable, tt.wantClass, tt.wantRetryable)
+			if classified.Class != tt.wantClass {
+				t.Errorf("class = %s, want %s", classified.Class, tt.wantClass)
 			}
 
 			// The SDK must not retry behind the ledger's back.

@@ -393,8 +393,10 @@ on providers that implement `plugin.Releaser`:
 
 ## Cancellation
 
-`DELETE /v1/execution/{id}` stops an execution. Interrupting `vagabond job
-run` sends it for every execution of the run that has not ended.
+`DELETE /v1/dispatch/{id}` stops a run wherever it stands, and `DELETE
+/v1/execution/{id}` stops the run of an execution that has not ended.
+Interrupting `vagabond job run` or `job dispatch` sends the first, so a run
+waiting out a retry's backoff stops too. Both act on the dispatch alike:
 
 | Execution | Effect | Response |
 |---|---|---|
@@ -572,7 +574,7 @@ Recovery once the store answers:
 
 | Error | Message | Meaning |
 |---|---|---|
-| `ErrNoCandidates` | `no provider can run this task` | Nothing admitted, or every reservation refused. The outcome carries the rejections |
+| `ErrNoCandidates` | `no provider can run this task` | Nothing admitted, or every reservation refused. Nothing admitted adds each provider's rejection as `<provider> (<reason>): <detail>`; every reservation refused adds the last refusal |
 | `ErrExhausted` | `every attempt failed` | Submissions were made, every one failed with `infrastructure`, and nothing was left to try |
 | `ErrNoProvider` | `provider is not registered` | A ranked provider has no plugin in the registry |
 | `ErrLeaseLost` | `dispatch was taken over by another process` | Another server claimed the dispatch |

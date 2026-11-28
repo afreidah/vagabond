@@ -20,11 +20,11 @@ import (
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/hashicorp/hcl/v2"
-	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/zclconf/go-cty/cty"
 
 	"github.com/afreidah/vagabond/internal/job"
 	"github.com/afreidah/vagabond/internal/ptr"
+	"github.com/afreidah/vagabond/internal/testkit"
 )
 
 // -------------------------------------------------------------------------
@@ -68,6 +68,19 @@ func parseErr(t *testing.T, src string) hcl.Diagnostics {
 	}
 
 	return diags
+}
+
+// parseFile parses the file at path with meta, failing the test if it cannot
+// be read.
+func parseFile(t *testing.T, path string, meta map[string]string) (*Parsed, hcl.Diagnostics) {
+	t.Helper()
+
+	src, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("reading %s: %v", path, err)
+	}
+
+	return Parse(Config{Filename: path, Source: src, Meta: meta})
 }
 
 const minimalJob = `
@@ -175,8 +188,8 @@ func TestParse_PeriodicBlock(t *testing.T) {
 // CLOSED VOCABULARIES
 // -------------------------------------------------------------------------
 
-// Decoding does not enforce the closed vocabularies, since gohcl never calls
-// UnmarshalText. This pins the gap so validation stays the place that does.
+// Decoding does not enforce the closed vocabularies, since gohcl assigns any
+// string as written. This pins the gap so validation stays the place that does.
 func TestParse_DoesNotEnforceVocabularies(t *testing.T) {
 	tests := []struct {
 		name string
@@ -359,6 +372,35 @@ job "example" {
 	}
 }
 
+// Metadata keys that reach a task as one variable are refused, naming both,
+// supplied or declared, rather than one value winning by chance.
+func TestParse_RefusesCollidingMeta(t *testing.T) {
+	src := `
+job "example" {
+  type = "batch"
+
+  meta {
+    build-id = "1"
+  }
+
+  task "verify" {
+    driver = "container"
+
+    config {
+      image = "alpine:latest"
+    }
+  }
+}
+`
+
+	_, diags := Parse(Config{Filename: "test.vagabond.hcl", Source: []byte(src), Meta: map[string]string{"build_id": "2"}})
+
+	want := `Metadata keys "build-id" and "build_id" both reach its tasks as VAGABOND_META_BUILD_ID.`
+	if !diags.HasErrors() || !strings.Contains(diags.Error(), want) {
+		t.Errorf("diagnostics = %v, want %q", diags, want)
+	}
+}
+
 // The meta and env blocks decode into string maps.
 func TestParse_EnvAndMetaDecodeToStrings(t *testing.T) {
 	src := `
@@ -436,31 +478,13 @@ job "example" {
 }
 
 // -------------------------------------------------------------------------
-// FILES
-// -------------------------------------------------------------------------
-
-// A missing file is reported as a diagnostic, so a caller has one kind of
-// failure to render rather than two.
-func TestParseFile_MissingFile(t *testing.T) {
-	_, diags := ParseFile(filepath.Join(t.TempDir(), "absent.vagabond.hcl"), nil)
-
-	if !diags.HasErrors() {
-		t.Fatal("reading a missing file produced no diagnostics")
-	}
-
-	if !strings.Contains(diags.Error(), "Cannot read job file") {
-		t.Errorf("diagnostics do not explain the read failure:\n%s", diags.Error())
-	}
-}
-
-// -------------------------------------------------------------------------
 // ACCEPTANCE
 // -------------------------------------------------------------------------
 
 // The fixture decodes into the hand-built job, with bodies compared by value
 // since parsed and constructed bodies differ in type and source range.
-func TestParseFile_MatchesTheHandBuiltJob(t *testing.T) {
-	file, diags := ParseFile(fixturePath, map[string]string{"version": "abc123"})
+func TestParse_MatchesTheHandBuiltJob(t *testing.T) {
+	file, diags := parseFile(t, fixturePath, map[string]string{"version": "abc123"})
 	if diags.HasErrors() {
 		t.Fatalf("parsing the fixture failed: %s", diags.Error())
 	}
@@ -470,7 +494,7 @@ func TestParseFile_MatchesTheHandBuiltJob(t *testing.T) {
 	}
 
 	got := file.Spec.Jobs[0]
-	want := expectedFixtureJob()
+	want := expectedFixtureJob(t)
 
 	// Binding has its own tests; the hand-built job describes the file
 	ignoreBinding := cmpopts.IgnoreFields(job.Task{}, "Vars", "Meta")
@@ -500,7 +524,7 @@ func TestExamples_AllParse(t *testing.T) {
 			path := filepath.Join(examplesDir, entry.Name())
 
 			// Examples are parameterized, so supply whatever they declare
-			body, diags := ParseFile(path, exampleMeta(t, path))
+			body, diags := parseFile(t, path, exampleMeta(t, path))
 			if diags.HasErrors() {
 				t.Errorf("example does not parse: %s", diags.Error())
 			}
@@ -516,8 +540,8 @@ func TestExamples_AllParse(t *testing.T) {
 	}
 }
 
-// exampleMeta supplies a placeholder for every key an example declares, so that
-// the parse check does not have to be updated whenever an example gains one.
+// exampleMeta binds every key an example declares to its own reference, as
+// register does, so the parse check need not change when an example gains one.
 func exampleMeta(t *testing.T, path string) map[string]string {
 	t.Helper()
 
@@ -526,25 +550,12 @@ func exampleMeta(t *testing.T, path string) map[string]string {
 		t.Fatalf("reading %s: %v", path, err)
 	}
 
-	f, diags := hclsyntax.ParseConfig(src, path, hcl.InitialPos)
+	d, diags := Declared(path, src)
 	if diags.HasErrors() {
-		t.Fatalf("parsing %s: %s", path, diags.Error())
+		t.Fatalf("reading what %s declares: %s", path, diags.Error())
 	}
 
-	required, diags := RequiredMeta(f.Body)
-	if diags.HasErrors() {
-		t.Fatalf("reading required metadata from %s: %s", path, diags.Error())
-	}
-
-	meta := make(map[string]string)
-
-	for _, req := range required {
-		for _, key := range req.Keys {
-			meta[key] = "placeholder"
-		}
-	}
-
-	return meta
+	return d.References()
 }
 
 // sameAttributes compares two undecoded blocks by their cty values, since a
@@ -601,14 +612,16 @@ func blockValues(b *job.RawBlock) (map[string]cty.Value, bool) {
 
 // expectedFixtureJob mirrors testdata/complete.vagabond.hcl, with
 // version already substituted.
-func expectedFixtureJob() job.Job {
+func expectedFixtureJob(t *testing.T) job.Job {
+	t.Helper()
+
 	return job.Job{
 		Name: "go-test",
 		Type: new(job.TypeBatch),
-		Meta: rawBlock(`
+		Meta: &job.RawBlock{Body: testkit.Body(t, `
 			project = "example"
 			purpose = "ci"
-		`),
+		`)},
 		Parameterized: &job.Parameterized{MetaRequired: []string{"version"}},
 		Routing: &job.Routing{
 			Strategy:  new(job.StrategyFreeFirst),
@@ -629,15 +642,15 @@ func expectedFixtureJob() job.Job {
 		Tasks: []job.Task{{
 			Name:   "test",
 			Driver: job.DriverContainer,
-			Config: rawBlock(`
+			Config: &job.RawBlock{Body: testkit.Body(t, `
 				image   = "golang:1.27"
 				command = "go"
 				args    = ["test", "./..."]
-			`),
-			Env: rawBlock(`
+			`)},
+			Env: &job.RawBlock{Body: testkit.Body(t, `
 				CI          = "true"
 				CGO_ENABLED = "0"
-			`),
+			`)},
 			Source: &job.Source{
 				Type:        "git",
 				Repository:  "https://git.example.com/example/service.git",
@@ -662,15 +675,4 @@ func expectedFixtureJob() job.Job {
 			},
 		}},
 	}
-}
-
-// rawBlock builds an undecoded block from a snippet, for the expected value to
-// be compared against.
-func rawBlock(src string) *job.RawBlock {
-	f, diags := hclsyntax.ParseConfig([]byte(src), "expected.hcl", hcl.InitialPos)
-	if diags.HasErrors() {
-		panic("parsing an expected block: " + diags.Error())
-	}
-
-	return &job.RawBlock{Body: f.Body}
 }

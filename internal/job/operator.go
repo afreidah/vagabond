@@ -12,12 +12,7 @@
 
 package job
 
-import (
-	"errors"
-	"fmt"
-	"slices"
-	"strings"
-)
+import "slices"
 
 // -------------------------------------------------------------------------
 // OPERATORS
@@ -69,9 +64,6 @@ var orderingOperators = []Operator{
 // writes no value.
 var presenceOperators = []Operator{OperatorIsSet, OperatorIsNotSet}
 
-// ErrUnknownOperator is the sentinel behind every unrecognized operator.
-var ErrUnknownOperator = errors.New("unknown operator")
-
 // -------------------------------------------------------------------------
 // VOCABULARY
 // -------------------------------------------------------------------------
@@ -100,47 +92,4 @@ func (o Operator) Ordering() bool {
 // and therefore needs no value.
 func (o Operator) Presence() bool {
 	return slices.Contains(presenceOperators, o)
-}
-
-// ParseOperator converts s into an Operator, or reports that it is not one.
-func ParseOperator(s string) (Operator, error) {
-	o := Operator(s)
-	if !o.Valid() {
-		return "", unknownOperator(s)
-	}
-
-	return o, nil
-}
-
-// MarshalText implements encoding.TextMarshaler.
-func (o Operator) MarshalText() ([]byte, error) {
-	if !o.Valid() {
-		return nil, unknownOperator(string(o))
-	}
-
-	return []byte(o), nil
-}
-
-// UnmarshalText implements encoding.TextUnmarshaler.
-func (o *Operator) UnmarshalText(text []byte) error {
-	parsed, err := ParseOperator(string(text))
-	if err != nil {
-		return err
-	}
-
-	*o = parsed
-
-	return nil
-}
-
-// unknownOperator builds the ErrUnknownOperator failure for name, listing the
-// valid set.
-func unknownOperator(name string) error {
-	valid := make([]string, 0, len(operatorNames))
-	for _, o := range operatorNames {
-		valid = append(valid, string(o))
-	}
-
-	return fmt.Errorf("%w %q: valid operators are %s",
-		ErrUnknownOperator, name, strings.Join(valid, ", "))
 }

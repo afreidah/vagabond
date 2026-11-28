@@ -214,11 +214,11 @@ the run waits after acceptance:
 ==> dispatch 01a0c3f1-9e02-7a44-8c1d-6b2e3f4a5b6c of "go-test"
 ==> test accepted on gcp-cloud-run (execution 01a0c3f1-9e0b-7c31-b2f4-0d5e8a1c6f27)
 fake execution output
-^CJob "go-test" was interrupted. The execution was stopped.
+^CJob "go-test" was interrupted. Its run was stopped.
 ```
 
-Ctrl-C (or SIGTERM) cancels the unfinished execution on the server, which stops
-the whole dispatch, and exits 2.
+Ctrl-C (or SIGTERM) cancels the whole dispatch on the server, between attempts
+included, and exits 2.
 
 A job on the `function` driver finishes on `aws-lambda`. Save this as
 `hello.vagabond.hcl`:

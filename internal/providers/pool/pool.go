@@ -24,6 +24,7 @@ import (
 
 	"github.com/afreidah/vagabond/internal/agentrpc"
 	"github.com/afreidah/vagabond/internal/execution"
+	"github.com/afreidah/vagabond/internal/hclx"
 	"github.com/afreidah/vagabond/internal/job"
 	"github.com/afreidah/vagabond/internal/nodes"
 	"github.com/afreidah/vagabond/internal/plugin"
@@ -102,12 +103,8 @@ func New(name, providerType string, body hcl.Body, conns *nodes.Conns) (*Provide
 	cfg.Placement = cmp.Or(cfg.Placement, PlacementSpread)
 
 	if cfg.Placement != PlacementSpread && cfg.Placement != PlacementPack {
-		return nil, append(diags, &hcl.Diagnostic{
-			Severity: hcl.DiagError,
-			Summary:  "Unknown placement",
-			Detail: fmt.Sprintf("Provider %q sets placement to %q; it is %q or %q.",
-				name, cfg.Placement, PlacementSpread, PlacementPack),
-		})
+		return nil, append(diags, hclx.Error("Unknown placement", fmt.Sprintf(
+			"Provider %q sets placement to %q; it is %q or %q.", name, cfg.Placement, PlacementSpread, PlacementPack)))
 	}
 
 	return &Provider{name: name, executor: providerType, cfg: *cfg, conns: conns, now: time.Now}, diags

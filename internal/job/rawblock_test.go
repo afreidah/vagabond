@@ -16,24 +16,21 @@ import (
 	"testing"
 
 	"github.com/hashicorp/hcl/v2"
-	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/zclconf/go-cty/cty"
+
+	"github.com/afreidah/vagabond/internal/testkit"
 )
 
 // -------------------------------------------------------------------------
 // HELPERS
 // -------------------------------------------------------------------------
 
-// rawBlock builds a block from a snippet.
+// rawBlock builds a block from a snippet, keeping its source ranges so a
+// diagnostic about it can point at a line.
 func rawBlock(t *testing.T, src string) *RawBlock {
 	t.Helper()
 
-	f, diags := hclsyntax.ParseConfig([]byte(src), "test.hcl", hcl.InitialPos)
-	if diags.HasErrors() {
-		t.Fatalf("parsing: %s", diags.Error())
-	}
-
-	return &RawBlock{Body: f.Body}
+	return &RawBlock{Body: testkit.Body(t, src)}
 }
 
 // -------------------------------------------------------------------------

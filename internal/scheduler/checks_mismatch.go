@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/afreidah/vagabond/internal/hclx"
 	"github.com/afreidah/vagabond/internal/plugin"
 )
 
@@ -23,100 +24,63 @@ import (
 // EXECUTION CONTRACT
 // -------------------------------------------------------------------------
 
-// driverChecker removes providers that do not offer the task's driver.
-type driverChecker struct{}
-
-// Name identifies the checker in traces and test failures.
-func (driverChecker) Name() string { return "driver" }
-
-// Check rejects a provider that does not run this execution family.
-func (driverChecker) Check(req *Request, in *Input) *Rejection {
+// checkDriver rejects a provider that does not run the task's execution
+// family.
+func checkDriver(req *Request, in *Input) string {
 	driver := req.Task.Driver
 	if slices.Contains(in.Capabilities.Drivers, driver) {
-		return nil
+		return ""
 	}
 
-	offered := make([]string, 0, len(in.Capabilities.Drivers))
-	for _, d := range in.Capabilities.Drivers {
-		offered = append(offered, d.String())
-	}
-
-	return reject(ReasonDriverUnsupported, fmt.Sprintf(
-		"The task uses the %s driver and this provider offers %s.",
-		driver, orNone(offered)))
+	return fmt.Sprintf("The task uses the %s driver and this provider offers %s.",
+		driver, orNone(in.Capabilities.Drivers))
 }
 
-// archChecker removes providers that do not offer the required architecture.
-type archChecker struct{}
-
-// Name identifies the checker in traces and test failures.
-func (archChecker) Name() string { return "arch" }
-
-// Check rejects a provider that cannot run the architecture the task named. A
-// task that named none is admitted everywhere.
-func (archChecker) Check(req *Request, in *Input) *Rejection {
+// checkArch rejects a provider that cannot run the architecture the task
+// named. A task that named none is admitted everywhere.
+func checkArch(req *Request, in *Input) string {
 	arch, required := req.Architecture()
 	if !required || slices.Contains(in.Capabilities.Architectures, arch) {
-		return nil
+		return ""
 	}
 
-	offered := make([]string, 0, len(in.Capabilities.Architectures))
-	for _, a := range in.Capabilities.Architectures {
-		offered = append(offered, a.String())
-	}
-
-	return reject(ReasonArchUnsupported, fmt.Sprintf(
-		"The task requires %s and this provider offers %s.", arch, orNone(offered)))
+	return fmt.Sprintf("The task requires %s and this provider offers %s.",
+		arch, orNone(in.Capabilities.Architectures))
 }
 
-// imageChecker removes providers that will not run the image a task names.
-type imageChecker struct{}
-
-// Name identifies the checker in traces and test failures.
-func (imageChecker) Name() string { return "image" }
-
-// Check rejects a provider that runs containers but not anyone's container, as
-// Lambda runs only images implementing its runtime contract.
-func (imageChecker) Check(req *Request, in *Input) *Rejection {
+// checkImage rejects a provider that runs containers but not anyone's
+// container, as Lambda runs only images implementing its runtime contract.
+func checkImage(req *Request, in *Input) string {
 	if req.Image == "" || in.Capabilities.ArbitraryImages {
-		return nil
+		return ""
 	}
 
-	return reject(ReasonImageUnsupported, fmt.Sprintf(
-		"The task runs %s and this provider runs only its own images.", req.Image))
+	return fmt.Sprintf("The task runs %s and this provider runs only its own images.", req.Image)
 }
 
 // -------------------------------------------------------------------------
 // LIMITS
 // -------------------------------------------------------------------------
 
-// resourcesChecker removes providers smaller than the task requires.
-type resourcesChecker struct{}
-
-// Name identifies the checker in traces and test failures.
-func (resourcesChecker) Name() string { return "resources" }
-
-// Check rejects a provider whose ceiling is below the size the task would run
-// at there: what it declared, or the provider's default for what it did not.
-// A nil limit admits any size; zero admits nothing.
-func (resourcesChecker) Check(req *Request, in *Input) *Rejection {
+// checkResources rejects a provider whose ceiling is below the size the task
+// would run at there: what it declared, or the provider's default for what it
+// did not. A nil limit admits any size; zero admits nothing.
+func checkResources(req *Request, in *Input) string {
 	declared := plugin.Declared(req.Task)
 	sized := in.Capabilities.Sized(declared)
 	limits := in.Capabilities.MaxResources
 
 	if limit := limits.CPU; limit != nil && sized.CPU > *limit {
-		return reject(ReasonResourcesExceeded, fmt.Sprintf(
-			"The task %s %d millicores and this provider allows %d.",
-			asks(declared.CPU), sized.CPU, *limit))
+		return fmt.Sprintf("The task %s %d millicores and this provider allows %d.",
+			asks(declared.CPU), sized.CPU, *limit)
 	}
 
 	if limit := limits.Memory; limit != nil && sized.Memory > *limit {
-		return reject(ReasonResourcesExceeded, fmt.Sprintf(
-			"The task %s %d MiB and this provider allows %d.",
-			asks(declared.Memory), sized.Memory, *limit))
+		return fmt.Sprintf("The task %s %d MiB and this provider allows %d.",
+			asks(declared.Memory), sized.Memory, *limit)
 	}
 
-	return nil
+	return ""
 }
 
 // asks words where a size came from: what the task declared, or the
@@ -129,105 +93,71 @@ func asks(declared int) string {
 	return "asks for"
 }
 
-// durationChecker removes providers that would kill the task before its
-// timeout.
-type durationChecker struct{}
-
-// Name identifies the checker in traces and test failures.
-func (durationChecker) Name() string { return "duration" }
-
-// Check rejects a provider whose limit is below the task's declared timeout,
-// so a provider never kills a task early. An unparseable timeout is passed
-// over, since jobspec validation reports it against the line the author wrote.
-func (durationChecker) Check(req *Request, in *Input) *Rejection {
-	max := in.Capabilities.MaxDuration
-	if max == 0 || req.Task.Timeout == nil {
-		return nil
+// checkDuration rejects a provider whose limit is below the task's declared
+// timeout, so a provider never kills a task early. An unparseable timeout is
+// passed over, since jobspec validation reports it, naming the task.
+func checkDuration(req *Request, in *Input) string {
+	limit := in.Capabilities.MaxDuration
+	if limit == 0 || req.Task.Timeout == nil {
+		return ""
 	}
 
 	timeout, err := req.Task.Timeout.Std()
-	if err != nil || timeout <= max {
-		return nil
+	if err != nil || timeout <= limit {
+		return ""
 	}
 
-	return reject(ReasonDurationExceeded, fmt.Sprintf(
-		"The task's %s timeout exceeds the %s this provider allows.",
-		timeout, max))
+	return fmt.Sprintf("The task's %s timeout exceeds the %s this provider allows.", timeout, limit)
 }
 
-// networkChecker removes providers that cannot offer the connectivity a task
-// requires.
-type networkChecker struct{}
-
-// Name identifies the checker in traces and test failures.
-func (networkChecker) Name() string { return "network" }
-
-// Check rejects a provider missing connectivity the task asked for. Only an
-// explicit true is a requirement; absent or false any provider satisfies.
-func (networkChecker) Check(req *Request, in *Input) *Rejection {
-	if req.Task.Network.NeedsInternet() && !in.Capabilities.InternetEgress {
-		return reject(ReasonNetworkUnsupported,
-			"The task requires internet egress and this provider offers none.")
+// checkNetwork rejects a provider missing connectivity the task asked for.
+// Only an explicit true is a requirement; absent or false any provider
+// satisfies.
+func checkNetwork(req *Request, in *Input) string {
+	switch {
+	case req.Task.Network.NeedsInternet() && !in.Capabilities.InternetEgress:
+		return "The task requires internet egress and this provider offers none."
+	case req.Task.Network.NeedsPrivate() && !in.Capabilities.PrivateNetwork:
+		return "The task requires private networking and this provider offers none."
 	}
 
-	if req.Task.Network.NeedsPrivate() && !in.Capabilities.PrivateNetwork {
-		return reject(ReasonNetworkUnsupported,
-			"The task requires private networking and this provider offers none.")
-	}
-
-	return nil
+	return ""
 }
 
 // -------------------------------------------------------------------------
 // ATTRIBUTES
 // -------------------------------------------------------------------------
 
-// attributeChecker removes providers when the job names an attribute Vagabond
-// does not publish.
-type attributeChecker struct{}
-
-// Name identifies the checker in traces and test failures.
-func (attributeChecker) Name() string { return "attribute" }
-
-// Check rejects when a constraint or affinity names an unpublished attribute.
-// Every provider gets the same verdict, so a typo reads as a job file to fix
-// rather than as an unmet constraint.
-func (attributeChecker) Check(req *Request, _ *Input) *Rejection {
+// checkAttributes rejects when a constraint or affinity names an unpublished
+// attribute. Every provider gets the same verdict, so a typo reads as a job
+// file to fix rather than as an unmet constraint.
+func checkAttributes(req *Request, _ *Input) string {
 	unknown := UnknownAttribute(req.Constraints(), req.Affinities())
 	if unknown == "" {
-		return nil
+		return ""
 	}
 
-	return reject(ReasonAttributeUnknown, fmt.Sprintf(
-		"Nothing publishes %q. Provider attributes are %s, and an operator's own "+
-			"tags live under %s.",
-		unknown, strings.Join(plugin.KnownAttributes(), ", "), plugin.MetaPrefix))
+	return fmt.Sprintf("Nothing publishes %q. Provider attributes are %s, and an operator's own "+
+		"tags live under %s.", unknown, strings.Join(plugin.KnownAttributes(), ", "), plugin.MetaPrefix)
 }
 
-// constraintChecker removes providers that fail the job's hard requirements.
-type constraintChecker struct{}
-
-// Name identifies the checker in traces and test failures.
-func (constraintChecker) Name() string { return "constraint" }
-
-// Check rejects a provider that does not satisfy every constraint.
-func (constraintChecker) Check(req *Request, in *Input) *Rejection {
+// checkConstraints rejects a provider that does not satisfy every
+// constraint, naming the first it fails.
+func checkConstraints(req *Request, in *Input) string {
 	constraints := req.Constraints()
 	if len(constraints) == 0 {
-		return nil
+		return ""
 	}
 
 	attrs := in.Attributes(req.Execution)
 
 	unmet := UnmatchedConstraint(attrs, constraints)
 	if unmet == nil {
-		return nil
+		return ""
 	}
 
-	return reject(ReasonConstraintUnmet, fmt.Sprintf(
-		"The job requires %s %s %q and this provider publishes %s.",
-		unmet.Attribute, unmet.Operator, unmet.Value,
-		publishedValue(attrs, unmet.Attribute)))
+	return fmt.Sprintf("The job requires %s %s %q and this provider publishes %s.",
+		unmet.Attribute, unmet.Operator, unmet.Value, publishedValue(attrs, unmet.Attribute))
 }
 
 // -------------------------------------------------------------------------
@@ -236,12 +166,12 @@ func (constraintChecker) Check(req *Request, in *Input) *Rejection {
 
 // orNone renders a list of offerings, naming the empty case rather than
 // printing a blank where a reader expects a value.
-func orNone(values []string) string {
+func orNone[T ~string](values []T) string {
 	if len(values) == 0 {
 		return "none"
 	}
 
-	return strings.Join(values, ", ")
+	return hclx.Join(values)
 }
 
 // publishedValue renders what a provider says about an attribute, naming the

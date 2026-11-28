@@ -25,6 +25,7 @@ import (
 	"github.com/hashicorp/hcl/v2"
 
 	"github.com/afreidah/vagabond/internal/config"
+	"github.com/afreidah/vagabond/internal/hclx"
 	"github.com/afreidah/vagabond/internal/job"
 	"github.com/afreidah/vagabond/internal/nodes"
 	"github.com/afreidah/vagabond/internal/plugin"
@@ -147,11 +148,8 @@ func compileNamespaces(namespaces []config.Namespace) (map[string]map[string]quo
 
 			limits, err := quota.NewLimits(q.PoolSpecs())
 			if err != nil {
-				diags = append(diags, &hcl.Diagnostic{
-					Severity: hcl.DiagError,
-					Summary:  "Invalid quota pools",
-					Detail:   fmt.Sprintf("Namespace %q quota for provider %q: %s.", ns.Name, q.Provider, err),
-				})
+				diags = append(diags, hclx.Error("Invalid quota pools",
+					fmt.Sprintf("Namespace %q quota for provider %q: %s.", ns.Name, q.Provider, err)))
 
 				continue
 			}
@@ -175,21 +173,13 @@ func newEntry(ctx context.Context, cfg *config.Provider, conns *nodes.Conns) (*e
 	// Resolved to bytes, so a plugin never learns where its credential came from.
 	credentials, err := cfg.Credentials.Resolve(ctx)
 	if err != nil {
-		return nil, append(diags, &hcl.Diagnostic{
-			Severity: hcl.DiagError,
-			Summary:  "Cannot resolve credentials",
-			Detail:   fmt.Sprintf("Provider %q: %s.", cfg.Name, err),
-		})
+		return nil, append(diags, hclx.Error("Cannot resolve credentials", fmt.Sprintf("Provider %q: %s.", cfg.Name, err)))
 	}
 
-	// Backstop: config validation already reported a bad pool against its line.
+	// Backstop: config validation already reported a bad pool, naming it.
 	limits, err := quota.NewLimits(cfg.PoolSpecs())
 	if err != nil {
-		return nil, append(diags, &hcl.Diagnostic{
-			Severity: hcl.DiagError,
-			Summary:  "Invalid quota pools",
-			Detail:   fmt.Sprintf("Provider %q: %s.", cfg.Name, err),
-		})
+		return nil, append(diags, hclx.Error("Invalid quota pools", fmt.Sprintf("Provider %q: %s.", cfg.Name, err)))
 	}
 
 	provider, buildDiags := Build(ctx, cfg.Type, Settings{
@@ -237,8 +227,8 @@ func isLive(e *entry) bool {
 
 // Refresh asks every enabled provider, except live ones, what it can do now.
 // Providers are asked in parallel and every failure is returned. One that
-// fails is marked unhealthy but keeps its last snapshot, whose ObservedAt lets
-// admission judge how stale it is.
+// fails is marked unhealthy but keeps its last snapshot, whose ObservedAt
+// still says when it was taken.
 func (r *Registry) Refresh(ctx context.Context) error {
 	type answer struct {
 		caps plugin.Capabilities
@@ -433,16 +423,6 @@ func (r *Registry) Recredential(ctx context.Context, name string) (bool, error) 
 	e.recredentialed = time.Now()
 
 	return true, nil
-}
-
-// Names returns every configured provider, enabled or not, in order.
-func (r *Registry) Names() []string {
-	names := make([]string, 0, len(r.entries))
-	for _, e := range r.entries {
-		names = append(names, e.name)
-	}
-
-	return names
 }
 
 // Len reports how many providers are configured.

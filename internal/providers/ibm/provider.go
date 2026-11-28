@@ -100,7 +100,7 @@ func (p *Provider) Name() string {
 // -------------------------------------------------------------------------
 
 // Capabilities reports what Code Engine can do: constants, since nothing here
-// varies by account. ObservedAt is set anyway, as admission requires.
+// varies by account. ObservedAt is still set, and a plan shows it.
 func (p *Provider) Capabilities(context.Context) (plugin.Capabilities, error) {
 	return plugin.CloudContainer(codeEngine), nil
 }

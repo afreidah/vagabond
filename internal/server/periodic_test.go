@@ -23,7 +23,6 @@ import (
 	"time"
 
 	"github.com/google/go-cmp/cmp"
-	"go.uber.org/mock/gomock"
 
 	"github.com/afreidah/vagabond/internal/api"
 	"github.com/afreidah/vagabond/internal/execution"
@@ -101,6 +100,19 @@ func (l *logged) count(msg string) int {
 	defer l.mu.Unlock()
 
 	return l.messages[msg]
+}
+
+// unreadableJobs is a job store, a memory one in the tests, that cannot list
+// its periodic jobs, as a store that cannot be reached does. It embeds the
+// interface because a field named Jobs would hide the store's Jobs method.
+type unreadableJobs struct {
+	serverJobs
+}
+
+// PeriodicJobs fails, as listing the jobs that launch on a schedule from an
+// unreachable store does.
+func (unreadableJobs) PeriodicJobs(context.Context) ([]*jobs.Job, error) {
+	return nil, errors.New("connection refused")
 }
 
 // periodicServer builds a server named owner over store and executions, whose
@@ -362,10 +374,7 @@ func TestLaunchPass_WaitsAMinuteAtMost(t *testing.T) {
 	})
 
 	t.Run("store unreadable", func(t *testing.T) {
-		store := NewMockserverJobs(gomock.NewController(t))
-		store.EXPECT().PeriodicJobs(gomock.Any()).Return(nil, errors.New("connection refused"))
-
-		s, log := periodicServer(t, store, memory.NewExecutions(), "server:a", now)
+		s, log := periodicServer(t, unreadableJobs{memory.NewJobs()}, memory.NewExecutions(), "server:a", now)
 
 		if got := s.launchPass(t.Context()); !got.Equal(now.Add(launchInterval)) {
 			t.Errorf("launchPass() = %s, want a minute on", got)

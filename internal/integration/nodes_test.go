@@ -15,7 +15,6 @@
 package integration
 
 import (
-	"net"
 	"testing"
 	"time"
 
@@ -56,19 +55,12 @@ provider "homelab" {
 func newNodeHarness(t *testing.T) (*harness, server.Option) {
 	t.Helper()
 
-	var lc net.ListenConfig
-
-	agents, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-
 	conns := nodes.New(nil)
 	h := &harness{
 		t:        t,
 		registry: providers(t, nodeProvider, registry.WithNodes(conns)),
 		store:    pgtest.Open(t, pgtest.Postgres()),
-		agents:   agents,
+		agents:   testkit.Loopback(t),
 	}
 
 	return h, server.WithNodes(conns)

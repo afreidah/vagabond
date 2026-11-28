@@ -243,7 +243,7 @@ import (
   two; a consumer interface or an ordering decision may take up to five to
   state its contract
 - Constants grouped by concern in `const` blocks, named in `CamelCase`
-- Sentinel errors use the `Err` prefix: `ErrQuotaExhausted`, `ErrUnknownDriver`
+- Sentinel errors use the `Err` prefix: `ErrQuotaExhausted`, `ErrInvalidDuration`
 - Reason codes and other strings that cross the API boundary are declared once
   as constants and marked as stable surface
 
@@ -278,8 +278,8 @@ who cannot see the consumers.
 Rationale for consumer-declared interfaces elsewhere:
 
 - A consumer's dependency footprint is documented in its own source file
-- Adding a method to a producer never bloats existing consumer mocks
-- Tests mock what is used, not the full producer surface
+- Adding a method to a producer never touches a consumer or its test doubles
+- A test double implements what the consumer uses, not the full producer surface
 
 Naming convention is `<Consumer><Provider>`: the prefix names the consumer, the
 suffix names the producer concept.
@@ -361,8 +361,9 @@ failures are logged at warn level and skipped; the batch proceeds.
 
 - Test files live alongside the code they test
 - Table-driven tests for anything with multiple input and output combinations
-- `go.uber.org/mock/mockgen` for mocks, driven by `//go:generate` directives,
-  with generated mocks committed alongside the interface they mock
+- Tests run on real components: the memory stores and a registry built from
+  configuration. A test that needs one to fail embeds it in a small type that
+  overrides the failing method
 - Test names follow `TestFunctionName_Scenario`
 - A test's doc comment states the behaviour it proves in a sentence; it need
   not start with the test's name

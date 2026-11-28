@@ -204,6 +204,12 @@ func (c *Client) DispatchStatus(ctx context.Context, id string) (*Dispatch, erro
 	return call[Dispatch](ctx, c, http.MethodGet, "/v1/dispatch/"+url.PathEscape(id), nil, nil)
 }
 
+// CancelDispatch stops a run wherever it stands, between attempts included,
+// and returns it as it stood once asked.
+func (c *Client) CancelDispatch(ctx context.Context, id string) (*Dispatch, error) {
+	return call[Dispatch](ctx, c, http.MethodDelete, "/v1/dispatch/"+url.PathEscape(id), nil, nil)
+}
+
 // -------------------------------------------------------------------------
 // EXECUTIONS
 // -------------------------------------------------------------------------

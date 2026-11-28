@@ -13,12 +13,7 @@
 
 package job
 
-import (
-	"errors"
-	"fmt"
-	"slices"
-	"strings"
-)
+import "slices"
 
 // -------------------------------------------------------------------------
 // DRIVER NAMES
@@ -50,6 +45,11 @@ func Drivers() []DriverName {
 	return slices.Clone(driverNames)
 }
 
+// String returns the driver name as it is written in a job file.
+func (d DriverName) String() string {
+	return string(d)
+}
+
 // -------------------------------------------------------------------------
 // VALIDATION
 // -------------------------------------------------------------------------
@@ -58,79 +58,4 @@ func Drivers() []DriverName {
 // so one spelling of each driver reaches job files and persisted rows.
 func (d DriverName) Valid() bool {
 	return slices.Contains(driverNames, d)
-}
-
-// ParseDriverName converts s into a DriverName, or reports that it is not one.
-func ParseDriverName(s string) (DriverName, error) {
-	d := DriverName(s)
-	if !d.Valid() {
-		return "", &UnknownDriverError{Name: s}
-	}
-
-	return d, nil
-}
-
-// -------------------------------------------------------------------------
-// ERRORS
-// -------------------------------------------------------------------------
-
-// ErrUnknownDriver is the sentinel behind every unknown-driver failure.
-//
-// Callers that only need the category match it with errors.Is; callers that
-// need the rejected spelling extract an *UnknownDriverError with errors.As.
-var ErrUnknownDriver = errors.New("unknown driver")
-
-// UnknownDriverError reports a driver name Vagabond does not implement. Name is
-// kept exactly as written, so the error shows it next to the valid spellings.
-type UnknownDriverError struct {
-	Name string
-}
-
-// Error renders the rejected name alongside the full valid vocabulary.
-func (e *UnknownDriverError) Error() string {
-	valid := make([]string, 0, len(driverNames))
-	for _, d := range driverNames {
-		valid = append(valid, string(d))
-	}
-
-	return fmt.Sprintf("%s %q: valid drivers are %s",
-		ErrUnknownDriver, e.Name, strings.Join(valid, ", "))
-}
-
-// Unwrap reports ErrUnknownDriver so that errors.Is matches the category
-// without callers needing to know this type exists.
-func (e *UnknownDriverError) Unwrap() error {
-	return ErrUnknownDriver
-}
-
-// -------------------------------------------------------------------------
-// TEXT ENCODING
-// -------------------------------------------------------------------------
-
-// String returns the driver name as it is written in a job file.
-func (d DriverName) String() string {
-	return string(d)
-}
-
-// MarshalText implements encoding.TextMarshaler and validates, so an unset
-// driver fails here rather than in whatever reads the stored text back.
-func (d DriverName) MarshalText() ([]byte, error) {
-	if !d.Valid() {
-		return nil, &UnknownDriverError{Name: string(d)}
-	}
-
-	return []byte(d), nil
-}
-
-// UnmarshalText implements encoding.TextUnmarshaler, so an invalid driver
-// cannot enter the model through JSON or an HCL string value.
-func (d *DriverName) UnmarshalText(text []byte) error {
-	parsed, err := ParseDriverName(string(text))
-	if err != nil {
-		return err
-	}
-
-	*d = parsed
-
-	return nil
 }

@@ -4,8 +4,8 @@
 // Author: Alex Freidah
 //
 // The API end to end over httptest, against fake providers, the memory ledger
-// and execution stores, and a mocked job store. The Postgres stores are covered
-// by the integration suite.
+// and the memory stores. The Postgres stores are covered by the integration
+// suite.
 // -------------------------------------------------------------------------------
 
 package server
@@ -19,24 +19,19 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
-	"go.uber.org/mock/gomock"
-
 	"github.com/afreidah/vagabond/internal/api"
 	"github.com/afreidah/vagabond/internal/config"
 	"github.com/afreidah/vagabond/internal/execution"
 	"github.com/afreidah/vagabond/internal/job"
-	"github.com/afreidah/vagabond/internal/jobs"
 	"github.com/afreidah/vagabond/internal/ledger"
 	"github.com/afreidah/vagabond/internal/logging"
 	"github.com/afreidah/vagabond/internal/plugin"
-	"github.com/afreidah/vagabond/internal/quota"
 	"github.com/afreidah/vagabond/internal/registry"
 	"github.com/afreidah/vagabond/internal/state"
 	"github.com/afreidah/vagabond/internal/state/memory"
@@ -101,7 +96,7 @@ job "sleepy" {
 // request.
 type harness struct {
 	url        string
-	jobs       *MockserverJobs
+	jobs       *memory.Jobs
 	executions *memory.Executions
 	providers  *memory.Providers
 	box        *plugin.FakeContainerProvider
@@ -125,19 +120,27 @@ func (h *harness) send(req *http.Request) (*http.Response, error) {
 	return http.DefaultClient.Do(req)
 }
 
-// fixtures builds the registry from testConfig, refreshed, and an empty
-// memory ledger over it.
+// fixtures is the registry and ledger configured from testConfig, the two fake
+// providers most tests run on.
 func fixtures(t *testing.T) (*registry.Registry, *ledger.Ledger) {
+	t.Helper()
+
+	return configured(t, testConfig)
+}
+
+// configured builds the registry from source with opts, refreshed, and an
+// empty memory ledger over it.
+func configured(t *testing.T, source string, opts ...registry.Option) (*registry.Registry, *ledger.Ledger) {
 	t.Helper()
 
 	ctx := context.Background()
 
-	cfg, diags := config.Load("test.hcl", []byte(testConfig))
+	cfg, diags := config.Load("test.hcl", []byte(source))
 	if diags.HasErrors() {
 		t.Fatalf("config: %s", diags.Error())
 	}
 
-	reg, diags := registry.New(ctx, cfg)
+	reg, diags := registry.New(ctx, cfg, opts...)
 	if diags.HasErrors() {
 		t.Fatalf("registry: %s", diags.Error())
 	}
@@ -167,7 +170,7 @@ func loggedHarness(t *testing.T, logger *slog.Logger, opts ...Option) *harness {
 	t.Helper()
 
 	reg, led := fixtures(t)
-	jobStore := NewMockserverJobs(gomock.NewController(t))
+	jobStore := memory.NewJobs()
 	executions := memory.NewExecutions()
 	providers := memory.NewProviders()
 
@@ -281,10 +284,6 @@ func (h *harness) awaitExecution(t *testing.T, dispatch, state string) api.Execu
 func TestRegister(t *testing.T) {
 	h := newHarness(t)
 
-	h.jobs.EXPECT().
-		Register(gomock.Any(), "default", "hello", []byte(helloJob), gomock.Nil(), gomock.Any()).
-		Return(int64(1), true, nil)
-
 	var resp api.RegisterResponse
 
 	if status := h.call(t, http.MethodPost, "/v1/jobs", api.RegisterRequest{Source: helloJob}, &resp); status != http.StatusOK {
@@ -293,6 +292,16 @@ func TestRegister(t *testing.T) {
 
 	if resp.Name != "hello" || resp.Version != 1 || !resp.Changed {
 		t.Errorf("response = %+v", resp)
+	}
+
+	// The store holds the source as sent, with no schedule
+	stored, err := h.jobs.Job(t.Context(), "default", "hello")
+	if err != nil || stored.Version != 1 || stored.Periodic != nil {
+		t.Fatalf("Job() = %+v, %v; want version 1 with no schedule", stored, err)
+	}
+
+	if v, err := h.jobs.Version(t.Context(), "default", "hello", 1); err != nil || string(v.Source) != helloJob {
+		t.Errorf("Version(1) = %+v, %v; want the source as sent", v, err)
 	}
 }
 
@@ -313,9 +322,11 @@ func TestRegister_InvalidJob(t *testing.T) {
 // A stopped job cannot be dispatched until it is registered again.
 func TestDispatch_StoppedJob(t *testing.T) {
 	h := newHarness(t)
+	registerAt(t, h.jobs, helloJob, time.Now())
 
-	h.jobs.EXPECT().Job(gomock.Any(), "default", "hello").
-		Return(&jobs.Job{Namespace: "default", Name: "hello", Version: 1, Stopped: true}, nil)
+	if err := h.jobs.Stop(t.Context(), "default", "hello", time.Now()); err != nil {
+		t.Fatalf("Stop() = %v", err)
+	}
 
 	status := h.call(t, http.MethodPost, "/v1/job/hello/dispatch", api.DispatchRequest{}, nil)
 
@@ -327,8 +338,6 @@ func TestDispatch_StoppedJob(t *testing.T) {
 // An unregistered job is a 404.
 func TestDispatch_UnknownJob(t *testing.T) {
 	h := newHarness(t)
-
-	h.jobs.EXPECT().Job(gomock.Any(), "default", "absent").Return(nil, jobs.ErrNotFound)
 
 	if status := h.call(t, http.MethodPost, "/v1/job/absent/dispatch", api.DispatchRequest{}, nil); status != http.StatusNotFound {
 		t.Errorf("status = %d, want 404", status)
@@ -343,11 +352,7 @@ func TestDispatch_UnknownJob(t *testing.T) {
 // dispatch and by ID once it finishes.
 func TestDispatch_RunsAndIsReadable(t *testing.T) {
 	h := newHarness(t)
-
-	h.jobs.EXPECT().Job(gomock.Any(), "default", "hello").
-		Return(&jobs.Job{Namespace: "default", Name: "hello", Version: 2}, nil)
-	h.jobs.EXPECT().Version(gomock.Any(), "default", "hello", int64(2)).
-		Return(&jobs.Version{Namespace: "default", Name: "hello", Version: 2, Source: []byte(helloJob)}, nil)
+	registerAt(t, h.jobs, helloJob, time.Now())
 
 	var started api.DispatchResponse
 
@@ -358,7 +363,7 @@ func TestDispatch_RunsAndIsReadable(t *testing.T) {
 
 	exec := h.awaitExecution(t, started.DispatchID, "succeeded")
 
-	if exec.JobVersion != 2 || exec.DispatchID != started.DispatchID || !exec.HasResult {
+	if exec.JobVersion != 1 || exec.DispatchID != started.DispatchID || !exec.HasResult {
 		t.Errorf("execution = %+v", exec)
 	}
 
@@ -372,11 +377,7 @@ func TestDispatch_RunsAndIsReadable(t *testing.T) {
 // Metadata the job does not declare is refused before anything runs.
 func TestDispatch_UndeclaredMetadata(t *testing.T) {
 	h := newHarness(t)
-
-	h.jobs.EXPECT().Job(gomock.Any(), "default", "hello").
-		Return(&jobs.Job{Namespace: "default", Name: "hello", Version: 1}, nil)
-	h.jobs.EXPECT().Version(gomock.Any(), "default", "hello", int64(1)).
-		Return(&jobs.Version{Version: 1, Source: []byte(helloJob)}, nil)
+	registerAt(t, h.jobs, helloJob, time.Now())
 
 	req := api.DispatchRequest{Meta: map[string]string{"version": "1", "branch": "main"}}
 
@@ -499,14 +500,65 @@ func TestCancel_UnrecordableRequestFails(t *testing.T) {
 		t.Fatalf("Create() = %v", err)
 	}
 
-	srv := httptest.NewServer(New(reg, led, executions, NewMockserverJobs(gomock.NewController(t)),
-		memory.NewProviders(), nil).Handler())
+	srv := httptest.NewServer(New(reg, led, executions, memory.NewJobs(), memory.NewProviders(), nil).Handler())
 	t.Cleanup(srv.Close)
 
 	h := &harness{url: srv.URL}
 
 	if status := h.call(t, http.MethodDelete, "/v1/execution/"+id.String(), nil, nil); status != http.StatusInternalServerError {
 		t.Errorf("DELETE status = %d, want 500", status)
+	}
+}
+
+// Cancelling a dispatch running here stops it, and its execution reads as
+// cancelled.
+func TestCancelDispatch_StopsItHere(t *testing.T) {
+	h := newHarness(t)
+
+	var started api.DispatchResponse
+
+	if status := h.call(t, http.MethodPost, "/v1/jobs/run", api.RunRequest{Source: sleepyJob}, &started); status != http.StatusOK {
+		t.Fatalf("status = %d", status)
+	}
+
+	h.awaitExecution(t, started.DispatchID, "accepted")
+
+	var d api.Dispatch
+
+	if status := h.call(t, http.MethodDelete, "/v1/dispatch/"+started.DispatchID, nil, &d); status != http.StatusOK || d.DispatchID != started.DispatchID {
+		t.Fatalf("DELETE status = %d, dispatch %+v", status, d)
+	}
+
+	h.awaitExecution(t, started.DispatchID, "cancelled")
+}
+
+// A dispatch another server holds, with no execution running, as between
+// attempts, is asked to stop through its lease.
+func TestCancelDispatch_AsksItsHolder(t *testing.T) {
+	ctx := t.Context()
+	reg, led := fixtures(t)
+	executions := memory.NewExecutions()
+
+	d := &execution.Dispatch{
+		ID: testkit.NewID(t), Namespace: "default", Job: "sleepy", Tasks: 1, State: execution.DispatchRunning,
+		Owner: "server:b:2", Epoch: 1, LeaseUntil: time.Now().Add(time.Minute), Created: time.Now(),
+	}
+	if err := executions.CreateDispatch(ctx, d); err != nil {
+		t.Fatalf("CreateDispatch() = %v", err)
+	}
+
+	srv := httptest.NewServer(New(reg, led, executions, memory.NewJobs(), memory.NewProviders(), nil).Handler())
+	t.Cleanup(srv.Close)
+
+	h := &harness{url: srv.URL}
+
+	if status := h.call(t, http.MethodDelete, "/v1/dispatch/"+d.ID.String(), nil, nil); status != http.StatusOK {
+		t.Fatalf("DELETE status = %d", status)
+	}
+
+	got, err := executions.GetDispatch(ctx, d.ID)
+	if err != nil || got.CancelRequested.IsZero() {
+		t.Errorf("GetDispatch() = %+v, %v; want a cancel requested", got, err)
 	}
 }
 
@@ -623,13 +675,9 @@ func TestExecutions_List(t *testing.T) {
 // A job's status carries its recent executions, read from the execution store.
 func TestJobStatus_CarriesExecutions(t *testing.T) {
 	h := newHarness(t)
+	registerAt(t, h.jobs, helloJob, time.Now())
 
 	run := h.ran(t)
-
-	h.jobs.EXPECT().Job(gomock.Any(), "default", "hello").
-		Return(&jobs.Job{Namespace: "default", Name: "hello", Version: 1}, nil)
-	h.jobs.EXPECT().Versions(gomock.Any(), "default", "hello").
-		Return([]*jobs.Version{{Version: 1, Created: time.Now()}}, nil)
 
 	var status api.JobStatus
 
@@ -692,8 +740,8 @@ func (downStore) Ping(context.Context) error {
 // so, and a plan still answers from the snapshot.
 func TestStoreOutage_RefusesNewWork(t *testing.T) {
 	reg, led := fixtures(t)
-	srv := httptest.NewServer(New(reg, led, downStore{memory.NewExecutions()},
-		NewMockserverJobs(gomock.NewController(t)), memory.NewProviders(), nil).Handler())
+	srv := httptest.NewServer(New(reg, led, downStore{memory.NewExecutions()}, memory.NewJobs(),
+		memory.NewProviders(), nil).Handler())
 	t.Cleanup(srv.Close)
 
 	h := &harness{url: srv.URL}
@@ -763,13 +811,7 @@ func TestServeListener_ResumesAnAbandonedDispatch(t *testing.T) {
 		t.Fatalf("Create() = %v", err)
 	}
 
-	var lc net.ListenConfig
-
-	listener, err := lc.Listen(ctx, "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-
+	listener := testkit.Loopback(t)
 	srv := New(reg, led, executions, memory.NewJobs(), memory.NewProviders(), nil)
 
 	serveCtx, stop := context.WithCancel(ctx)
@@ -798,24 +840,17 @@ func TestServeListener_ResumesAnAbandonedDispatch(t *testing.T) {
 // The server reads which providers are disabled before serving, and stops
 // cleanly when its context is cancelled.
 func TestServeListener_StopsOnCancel(t *testing.T) {
-	var lc net.ListenConfig
+	listener := testkit.Loopback(t)
 
-	listener, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
+	reg, led := fixtures(t)
+	providers := memory.NewProviders()
+
+	// Disabled in the store before the server starts, so only that first read tells the registry
+	if err := providers.DisableProvider(t.Context(), "box", state.Disabled{At: time.Now()}); err != nil {
+		t.Fatalf("DisableProvider() = %v", err)
 	}
 
-	led, err := ledger.New(t.Context(), quota.Budgets{}, ledger.NewMemory(nil))
-	if err != nil {
-		t.Fatalf("ledger: %v", err)
-	}
-
-	ctrl := gomock.NewController(t)
-	reg := NewMockserverRegistry(ctrl)
-	reg.EXPECT().SetDisabled(map[string]state.Disabled{})
-
-	srv := New(reg, led, memory.NewExecutions(), memory.NewJobs(), memory.NewProviders(),
-		nil)
+	srv := New(reg, led, memory.NewExecutions(), memory.NewJobs(), providers, nil)
 
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
@@ -831,5 +866,9 @@ func TestServeListener_StopsOnCancel(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the server did not stop")
+	}
+
+	if in, _ := srv.provider("box"); in.Disabled == nil {
+		t.Error("box is not disabled, so the server did not read the store before serving")
 	}
 }

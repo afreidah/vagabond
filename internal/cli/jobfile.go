@@ -3,10 +3,9 @@
 //
 // Author: Alex Freidah
 //
-// Every command that takes a job file reads it the same way, including from a
-// pipe. A job file sent to a server is validated here first, so its mistakes
-// are reported against the source as job validate reports them; the server
-// validates it again.
+// Every command that takes a job file reads and validates it the same way,
+// including from a pipe, so its mistakes are reported against the source. A
+// job file sent to a server is validated there again.
 // -------------------------------------------------------------------------------
 
 package cli
@@ -32,24 +31,6 @@ const stdinPath = "-"
 // -------------------------------------------------------------------------
 // READING
 // -------------------------------------------------------------------------
-
-// parseJob reads a specification from a file or from standard input.
-func (m *Meta) parseJob(path string, meta metaFlags) (*jobspec.Parsed, hcl.Diagnostics) {
-	if path != stdinPath {
-		return jobspec.ParseFile(path, meta)
-	}
-
-	src, err := io.ReadAll(m.Stdin)
-	if err != nil {
-		return nil, hcl.Diagnostics{{
-			Severity: hcl.DiagError,
-			Summary:  "Cannot read standard input",
-			Detail:   fmt.Sprintf("Reading the specification: %s.", err),
-		}}
-	}
-
-	return jobspec.Parse(jobspec.Config{Source: src, Meta: meta})
-}
 
 // readSource reads a job file's bytes as written, or standard input for "-",
 // for commands that send the source rather than only parse it.

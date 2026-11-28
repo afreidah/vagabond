@@ -86,7 +86,7 @@ func periodic(body string) string {
 // The fixture uses every block the specification defines but periodic, so it is
 // the strongest statement that the rules do not fire on a correct job.
 func TestValidate_FixtureIsClean(t *testing.T) {
-	file, diags := ParseFile(fixturePath, map[string]string{"version": "abc123"})
+	file, diags := parseFile(t, fixturePath, map[string]string{"version": "abc123"})
 	if diags.HasErrors() {
 		t.Fatalf("parsing the fixture failed: %s", diags.Error())
 	}
@@ -320,6 +320,20 @@ func TestValidate_UnparseableTimeout(t *testing.T) {
 
 	if !mentions(messages, "Invalid timeout", "soon") {
 		t.Errorf("diagnostics do not report the unparseable timeout: %v", messages)
+	}
+}
+
+// A negative timeout is a duration, so it is reported as negative, not as one
+// that does not parse.
+func TestValidate_NegativeTimeout(t *testing.T) {
+	src := strings.Replace(minimalJob, `driver = "container"`,
+		`driver  = "container"
+    timeout = "-5m"`, 1)
+
+	messages := validate(t, src, nil)
+
+	if !mentions(messages, "Invalid timeout", `"-5m" is negative`) || mentions(messages, "is not a duration") {
+		t.Errorf("diagnostics do not report the timeout as negative: %v", messages)
 	}
 }
 

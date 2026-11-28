@@ -65,12 +65,6 @@ func (s *Status) Terminal() bool {
 	return s.State.Terminal()
 }
 
-// ConsumedCapacity reports whether the execution is charged: once it reached
-// running, whatever the outcome, or while lost, since the ledger over-counts.
-func (s *Status) ConsumedCapacity() bool {
-	return !s.StartedAt.IsZero() || s.State == StateLost
-}
-
 // LostExpired reports whether a lost execution has waited out the grace period
 // and should be recorded as failed. It is false for every other state.
 func (s *Status) LostExpired(now time.Time) bool {

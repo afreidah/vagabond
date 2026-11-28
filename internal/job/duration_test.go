@@ -90,38 +90,3 @@ func TestFromDuration_RoundTrips(t *testing.T) {
 		})
 	}
 }
-
-// A valid duration survives a text round trip exactly as written.
-func TestDuration_TextRoundTrip(t *testing.T) {
-	for _, input := range []Duration{"15m", "5s", "30s", "1h0m0s"} {
-		t.Run(input.String(), func(t *testing.T) {
-			encoded, err := input.MarshalText()
-			if err != nil {
-				t.Fatalf("MarshalText() returned unexpected error: %v", err)
-			}
-
-			var got Duration
-			if err := got.UnmarshalText(encoded); err != nil {
-				t.Fatalf("UnmarshalText(%q) returned unexpected error: %v", encoded, err)
-			}
-
-			if got != input {
-				t.Errorf("round trip produced %q, want %q", got, input)
-			}
-		})
-	}
-}
-
-// JSON and database columns go through these, so an unparseable value must not
-// enter the model that way. Validation covers HCL, which bypasses them.
-func TestDuration_TextEncodingRejectsInvalid(t *testing.T) {
-	var d Duration
-
-	if err := d.UnmarshalText([]byte("-5s")); !errors.Is(err, ErrInvalidDuration) {
-		t.Errorf("UnmarshalText error = %v, want ErrInvalidDuration", err)
-	}
-
-	if _, err := Duration("soon").MarshalText(); !errors.Is(err, ErrInvalidDuration) {
-		t.Errorf("MarshalText error = %v, want ErrInvalidDuration", err)
-	}
-}

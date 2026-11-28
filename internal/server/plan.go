@@ -15,7 +15,6 @@ import (
 
 	"github.com/afreidah/vagabond/internal/api"
 	"github.com/afreidah/vagabond/internal/job"
-	"github.com/afreidah/vagabond/internal/jobs"
 	"github.com/afreidah/vagabond/internal/jobspec"
 	"github.com/afreidah/vagabond/internal/scheduler"
 )
@@ -65,36 +64,13 @@ func (s *Server) planned(r *http.Request, req *api.PlanRequest) (*job.Job, strin
 		return nil, "", badRequest(errors.New("a plan names a Source or a Name, not both"))
 
 	case req.Name != "":
-		ns, err := s.namespace(r, nil)
-		if err != nil {
-			return nil, "", err
-		}
+		j, origin, err := s.registered(r, req.Name, req.Meta)
 
-		version, err := jobs.Current(r.Context(), s.jobs, ns, req.Name)
-		if err != nil {
-			return nil, "", err
-		}
-
-		j, err := loadVersion(version, req.Meta)
-		if err != nil {
-			return nil, "", err
-		}
-
-		return j, ns, nil
+		return j, origin.Namespace, err
 
 	default:
-		parsed, diags := jobs.Load("job", []byte(req.Source), req.Meta)
-		if diags.HasErrors() {
-			return nil, "", invalidJob(diags)
-		}
+		j, origin, err := s.fromSource(r, req.Source, req.Meta)
 
-		j := &parsed.Spec.Jobs[0]
-
-		ns, err := s.namespace(r, j)
-		if err != nil {
-			return nil, "", err
-		}
-
-		return j, ns, nil
+		return j, origin.Namespace, err
 	}
 }
