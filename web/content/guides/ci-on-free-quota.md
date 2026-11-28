@@ -276,18 +276,25 @@ jobs:
       - name: Run the static-analysis job
         env:
           VAGABOND_TOKEN: ${{ secrets.VAGABOND_TOKEN }}
+          VAGABOND_CA_PEM: ${{ secrets.VAGABOND_CA_PEM }}
         run: |
           set -euo pipefail
 
-          docker run --rm --pull always \
-            -e VAGABOND_ADDR=http://vagabond.service.consul:4747 \
+          cid=$(docker create --pull always \
+            -e VAGABOND_ADDR=https://vagabond.service.consul:4747 \
+            -e VAGABOND_TLS_CA=/tmp/vagabond-ca.pem \
             -e VAGABOND_TOKEN \
             registry.munchbox.cc/vagabond:latest \
             job dispatch \
               -meta repo=afreidah/vagabond \
               -meta commit=${{ github.sha }} \
               -meta targets="vet lint fmt-check govulncheck" \
-              static-analysis
+              static-analysis)
+          trap 'docker rm -f "$cid" >/dev/null' EXIT
+
+          printf '%s\n' "$VAGABOND_CA_PEM" > vagabond-ca.pem
+          docker cp vagabond-ca.pem "$cid:/tmp/vagabond-ca.pem"
+          docker start -a "$cid"
 ```
 
 `job dispatch` follows the run and exits with its result, so the workflow step
@@ -299,6 +306,13 @@ the secret on the command line. For a server with
 [token blocks](../docs/configuration.md#token-block), the `VAGABOND_TOKEN`
 repository secret holds a token that writes the job's namespace; without the
 secret, no token is sent.
+
+The server here serves its API over [TLS](../docs/configuration.md#tls-block),
+so the CLI verifies it against the CA in the `VAGABOND_CA_PEM` secret. The CLI
+reads a CA from a file, and the runner's Docker daemon cannot see the job
+container's files, so the CA is copied into the CLI's container with
+`docker cp` before `docker start -a` runs it. `docker start -a` exits with the
+dispatch's own exit code.
 
 ## Step 7: Verify
 
