@@ -23,6 +23,7 @@ import (
 
 	"github.com/afreidah/vagabond/internal/dispatch"
 	"github.com/afreidah/vagabond/internal/execution"
+	"github.com/afreidah/vagabond/internal/identity"
 	"github.com/afreidah/vagabond/internal/job"
 	"github.com/afreidah/vagabond/internal/jobs"
 	"github.com/afreidah/vagabond/internal/logging"
@@ -140,6 +141,9 @@ type Server struct {
 	nodeConns *nodes.Conns
 
 	tokens []token // the API tokens a request must carry one of; none leaves the API open
+
+	keys     *identity.Keyring // the identity signing keys, nil on a server without Vault
+	renderer dispatch.Renderer // renders tasks' templates at submit
 }
 
 // -------------------------------------------------------------------------
@@ -182,14 +186,26 @@ func WithLogs(maxBytes int64, retain time.Duration) Option {
 	return func(s *Server) { s.maxLogBytes, s.retainLogs = maxBytes, retain }
 }
 
-// WithTokens makes every route but health require one of tokens. Without it,
-// the API answers any client that can reach it.
+// WithTokens makes every route but health and the signing keys require one of
+// tokens. Without it, the API answers any client that can reach it.
 func WithTokens(tokens ...Token) Option {
 	return func(s *Server) {
 		for _, t := range tokens {
 			s.tokens = append(s.tokens, token{Token: t, digest: sha256.Sum256([]byte(t.Secret))})
 		}
 	}
+}
+
+// WithKeyring has the server read and rotate keys on a timer, after a first
+// read before it serves, and publish them at /.well-known/jwks.json.
+func WithKeyring(keys *identity.Keyring) Option {
+	return func(s *Server) { s.keys = keys }
+}
+
+// WithRenderer has the dispatcher render tasks' templates with r at submit.
+// Without it, a task with templates fails.
+func WithRenderer(r dispatch.Renderer) Option {
+	return func(s *Server) { s.renderer = r }
 }
 
 // New builds a server over its stores, with a dispatcher that records to
@@ -227,7 +243,7 @@ func New(
 
 	s.dispatcher = dispatch.New(reg, ledger, executions,
 		dispatch.WithOwner(s.owner), dispatch.WithLease(s.leaseTTL, s.leaseRenew), dispatch.WithTierMode(s.tiers),
-		dispatch.WithMaxLogBytes(s.maxLogBytes), dispatch.WithLogger(logger))
+		dispatch.WithMaxLogBytes(s.maxLogBytes), dispatch.WithLogger(logger), dispatch.WithRenderer(s.renderer))
 
 	return s
 }
@@ -256,6 +272,7 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("GET /v1/execution/{id}/logs", s.authenticate(Read, s.executionLogs))
 	mux.HandleFunc("DELETE /v1/execution/{id}", s.route(Write, s.cancelExecution))
 	mux.HandleFunc("GET "+healthPath, s.health)
+	mux.HandleFunc("GET "+jwksPath, s.wrap(s.jwks))
 	mux.HandleFunc("GET /v1/nodes", s.route(Authenticated, s.listNodes))
 	mux.HandleFunc("GET /v1/providers", s.route(Authenticated, s.listProviders))
 	mux.HandleFunc("POST /v1/provider/{name}/disable", s.route(Management, s.disableProvider))
@@ -282,13 +299,18 @@ func (s *Server) Serve(ctx context.Context, addr string, tlsConfig *tls.Config) 
 }
 
 // ServeListener serves on an existing listener until ctx is done. Before
-// serving it reads which providers are disabled, claims dispatches a dead
-// owner left, and reaps stale reservations, then upkeep runs on its timers
-// until the server stops. A tlsConfig with client CAs requires a verified
-// client certificate on every route but health.
+// serving it reads which providers are disabled and the signing keys, claims
+// dispatches a dead owner left, and reaps stale reservations, then upkeep runs
+// on its timers until the server stops. A tlsConfig with client CAs requires a
+// verified client certificate on every route but health and the signing keys.
 func (s *Server) ServeListener(ctx context.Context, listener net.Listener, tlsConfig *tls.Config) error {
-	// Disabled providers first, so the dispatches claimed next already avoid them.
+	// Disabled providers and keys first, so the dispatches claimed next already avoid and sign with them.
 	s.tick(ctx, disabledTask, s.refreshDisabled)
+
+	if s.keys != nil {
+		s.tick(ctx, keysTask, s.keys.Refresh)
+	}
+
 	s.tick(ctx, claimTask, s.claim)
 	s.tick(ctx, reapTask, s.reap)
 

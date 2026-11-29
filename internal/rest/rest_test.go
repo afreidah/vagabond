@@ -204,7 +204,7 @@ func TestExcerpt(t *testing.T) {
 	}
 
 	// A two-byte character across the cut is left out whole
-	got = Excerpt([]byte(strings.Repeat("x", 499) + strings.Repeat("é", 10)))
+	got = Excerpt([]byte(strings.Repeat("x", 499) + strings.Repeat("\xc3\xa9", 10)))
 	if !utf8.ValidString(got) || got != strings.Repeat("x", 499)+"..." {
 		t.Errorf("Excerpt(cut mid-character) = %q, want valid UTF-8 ending before it", got)
 	}

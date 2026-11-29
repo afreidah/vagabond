@@ -65,6 +65,20 @@ type Cloud struct {
 	Isolation   string
 }
 
+// Features is a set of things a provider offers that a task may need, a bit
+// each. The set is never stored or sent, so bits may be renumbered.
+type Features uint64
+
+// The features. InternetEgress reaches the internet; PrivateNetwork reaches the
+// provider's private networks; ArbitraryImages runs any container image, not
+// only its own; Vault takes tasks reading secrets from Vault.
+const (
+	FeatureInternetEgress Features = 1 << iota
+	FeaturePrivateNetwork
+	FeatureArbitraryImages
+	FeatureVault
+)
+
 // Limits is the largest task a provider accepts. A nil field advertises no
 // limit; zero is a real limit that admits nothing, as a full pool node says.
 type Limits struct {
@@ -92,9 +106,7 @@ type Capabilities struct {
 
 	DefaultResources Resources // the size of a task declaring none; zero if unset
 
-	InternetEgress  bool
-	PrivateNetwork  bool
-	ArbitraryImages bool
+	Features Features // FeatureVault is set by the registry, never by a plugin
 
 	Isolation string // how a workload is kept from others: an Isolation value, empty if unknown
 
@@ -160,9 +172,8 @@ func CloudContainer(cloud Cloud) Capabilities {
 		MaxDuration:      cloud.MaxDuration,
 		DefaultResources: cloud.Default,
 
-		InternetEgress:  true,
-		ArbitraryImages: true,
-		Isolation:       cloud.Isolation,
+		Features:  FeatureInternetEgress | FeatureArbitraryImages,
+		Isolation: cloud.Isolation,
 
 		ObservedAt: time.Now(),
 	}
@@ -171,6 +182,12 @@ func CloudContainer(cloud Cloud) Capabilities {
 // -------------------------------------------------------------------------
 // QUERIES
 // -------------------------------------------------------------------------
+
+// Has reports whether the set carries every feature in want, so one call asks
+// about several at once.
+func (f Features) Has(want Features) bool {
+	return f&want == want
+}
 
 // Sized returns r with the provider's defaults in place of anything r leaves
 // zero: the size a task actually runs at here.

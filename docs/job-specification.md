@@ -2,7 +2,7 @@
 title: "Job Specification"
 linkTitle: "Job specification"
 seoTitle: "Job Specification: Job File Reference"
-description: "Every block and attribute a job file accepts: routing, constraints, tasks, drivers, resources, retry, parameters and schedules, with defaults and validation."
+description: "Every block and attribute a job file accepts: routing, constraints, tasks, drivers, environment, Vault templates, resources, retry, parameters and schedules, with defaults and validation."
 weight: 210
 ---
 
@@ -42,6 +42,8 @@ job "<name>" {
 
     config { ... }        # driver-specific
     env { ... }
+    vault { ... }         # log in to Vault at submit
+    template { ... }      # repeatable, rendered into the environment
     source { ... }
     resources { ... }
     network { ... }
@@ -226,7 +228,8 @@ Every task's environment receives one variable per metadata key: the job's
 - Two keys that become the same variable, such as `build-id` and `build_id`,
   are refused: `Metadata keys "build-id" and "build_id" both reach its tasks
   as VAGABOND_META_BUILD_ID. Rename one.`
-- An `env` entry with the same name wins over the generated variable.
+- An `env` entry with the same name wins over the generated variable, and a
+  rendered [`template`](#template-block) key over both.
 
 ## `periodic` block
 
@@ -534,6 +537,7 @@ Published attributes:
 | `provider.internet` | bool | Always | `true` when the provider offers outbound internet |
 | `provider.private_network` | bool | Always | `true` when the provider offers private network access |
 | `provider.arbitrary_images` | bool | Always | `true` when any container image may be run |
+| `provider.vault` | bool | Always | `true` when the operator set `vault = true` on the provider, so it takes tasks with a `vault` block |
 | `provider.isolation` | string | When the provider states it | How a workload is kept from others on the same machine: `vm` for its own virtual machine (`firecracker`, Cloud Run jobs, Lambda), `container` for a container on a shared kernel (`containerd`, Code Engine) |
 | `provider.estimated_cost` | integer | Always, including `0` | Estimated cost per execution |
 | `provider.free_quota_percent` | integer | Always | Tightest remaining allowance, 0-100, see below |
@@ -627,6 +631,8 @@ task "test" {
 | `timeout` | duration | no | none | Maximum runtime. See [`timeout`](#timeout) |
 | `config` | block | depends on driver | - | Driver configuration |
 | `env` | block | no | - | Environment variables |
+| `vault` | block | no | - | Vault login at submit; see [`vault` block](#vault-block) |
+| `template` | block, repeatable | no | - | Text rendered into the environment at submit; see [`template` block](#template-block) |
 | `source` | block | no | - | Source repository reference |
 | `resources` | block | no | - | CPU and memory required |
 | `network` | block | no | - | Connectivity required |
@@ -755,6 +761,10 @@ task's:
 | Any other `exit_code` | `failed` with that exit code, with `output` as the task's logs |
 | Anything else: no `exit_code`, not JSON, or the platform's own error for a function that crashed or timed out | `failed` with exit code 1, with the whole reply as the task's logs |
 
+`env` carries the whole task environment, rendered
+[`template`](#template-block) values included, so a function reads its secrets
+from the event, not from its process environment.
+
 What the function prints goes to the platform's own logs, not the task's.
 `function` is not checked at validation. A task without it passes
 validation and fails at dispatch as an internal failure
@@ -777,15 +787,149 @@ env {
 ```
 
 - Values may reference `${meta.*}`.
-- `VAGABOND_META_<KEY>` is added for every metadata key unless `env` sets the
-  same name.
 - Values must be strings or convert to one: numbers and bools do. A list or
   object fails validation with `Invalid value: The value for "<NAME>" must be
   a string`, at its line, so the job is refused by `job validate`,
   `register` and `run`.
 
+**The task's environment**, lowest precedence first; a later source wins on
+the same name:
+
+| Source | Set |
+|---|---|
+| `VAGABOND_META_<KEY>` | One per metadata key ([`VAGABOND_META_<KEY>` variables](#vagabond_meta_key-variables)) |
+| `env` block | As written, `${meta.*}` substituted |
+| [`template`](#template-block) blocks | What they render at each submission, in declaration order, a later template over an earlier one |
+
 Cloud Run passes the variables sorted by name. Lambda and OCI Functions pass
 them in the event's `env` object, not as the function's process environment.
+Where each platform keeps them afterwards:
+[Dispatch: Where the values end up](dispatch.md#where-the-values-end-up).
+
+### `vault` block
+
+Asks for a Vault login for the task. At each submission the server signs the
+task an identity token, logs in at Vault's JWT auth method with it, renders the
+task's [templates](#template-block) as that login, and revokes the Vault token
+([Dispatch: Templates and Vault](dispatch.md#templates-and-vault)).
+
+```hcl
+vault {
+  role = "vagabond-ci" # optional
+}
+```
+
+| Name | Type | Required | Default | Description |
+|---|---|---|---|---|
+| `role` | string | no | the server's `vault` `role`, else Vault's `default_role` | Role in the JWT auth method to log in as |
+
+- `vault {}` logs in as the server's role
+  ([`vault` block](configuration.md#vault-block)).
+- The block puts nothing in the environment by itself; its templates do.
+- **Admission:** a provider without `vault = true` in its configuration is
+  rejected with `vault-unsupported`
+  ([Configuration: Vault secrets](configuration.md#vault-secrets)).
+- What Vault sees: an RS256 token whose `sub` is `<namespace>:<job>:<task>`,
+  with `vagabond_namespace`, `vagabond_job`, `vagabond_task` and
+  `vagabond_execution` claims, for the audience `vault.io`
+  ([Architecture: Workload identity](architecture.md#workload-identity)).
+- `role = ""` fails validation: `Empty Vault role in "<job>" task "<task>"`.
+  Omit it to log in as the default.
+- Any other attribute, such as Nomad's `policies`, `change_mode` or `env`, is
+  `Unsupported argument`, at its line.
+
+### `template` block
+
+Text rendered at each submission and read into the task's environment as
+`KEY=value` lines. Repeatable; templates are numbered from 1 in declaration
+order, the number errors name them by.
+
+```hcl
+vault {}
+
+template {
+  data = <<-EOT
+    {{ with secret "secret/data/vagabond-jobs/ci/build/registry" }}
+    REGISTRY_USER={{ .Data.data.username }}
+    REGISTRY_TOKEN={{ .Data.data.token }}
+    {{ end }}
+  EOT
+  env  = true
+}
+```
+
+| Name | Type | Required | Default | Description |
+|---|---|---|---|---|
+| `data` | string | yes | - | A Go `text/template`, rendered into `KEY=value` lines |
+| `env` | bool | yes | - | Must be `true`: a template renders into the environment and writes no file |
+
+**Functions:** `secret` is the one function beyond Go's built-in template
+functions (`printf`, `index`, `eq`, ...). Any other name, such as
+consul-template's `env`, `key` or `toJSON`, fails validation as
+`Invalid template`.
+
+| Call | Returns |
+|---|---|
+| `secret "<path>"` | The Vault response at `<path>`, read as the task's login: `.Data` is what Vault returned, with `.LeaseDuration`, `.Warnings` and the rest of the response beside it |
+
+- The path is read as written. A KV v2 secret is read at `<mount>/data/<path>`
+  and its keys are under `.Data.data`: `{{ with secret "secret/data/x" }}KEY={{ .Data.data.key }}{{ end }}`.
+  A KV v1 secret's keys are under `.Data`.
+- `secret` takes one argument, the path, and only reads.
+- A path that holds nothing fails the render rather than rendering empty.
+- A key the secret lacks fails the render. Go's default would write
+  `<no value>` into the environment; templates render with
+  `missingkey=error`.
+- A template that calls `secret` needs a `vault` block. One that calls
+  nothing from Vault needs none, and renders on any provider.
+
+**Output** is read as an env file, by
+[go-envparse](https://github.com/hashicorp/go-envparse):
+
+- One `KEY=value` per line. Blank lines and lines starting with `#` are
+  skipped; an `export ` prefix and the whitespace around the key and the value
+  are dropped.
+- In an unquoted value, `#` starts a comment and a quote starts a quoted run,
+  and each line of a value spanning lines is read as a line of its own. A
+  value that may hold `#`, a quote, a backslash or a line break is written
+  quoted: `TOKEN={{ printf "%q" .Data.data.token }}`. A double-quoted value
+  takes JSON's escapes (`\"`, `\\`, `\n`, `\t`, `\uXXXX`).
+- A line that is not `KEY=value`, or holds a control character such as a
+  tab, even inside quotes, fails the render, naming the template and the line
+  of its output.
+- Keys must be environment variable names, `[A-Za-z_][A-Za-z0-9_]*`. Any other
+  key fails the render, naming the template.
+- A key set twice in one template keeps its last value; a later template
+  overrides an earlier one, and every template overrides the `env` block and
+  `VAGABOND_META_<KEY>`.
+
+**HCL interpolation:** `data` is an HCL string, evaluated when the job file is
+parsed, before the template renders. `${meta.<key>}` is substituted as in any
+attribute. A literal `${` or `%{` is written `$${` or `%%{`:
+
+```hcl
+template {
+  data = "GREETING=hello $${USER}\nVERSION=${meta.version}\n"
+  env  = true
+}
+```
+
+renders `GREETING=hello ${USER}` and the supplied `version`. Go's `{{` and
+`}}` need no escape.
+
+**Validation:**
+
+| Diagnostic | Cause |
+|---|---|
+| `Template without env in "<job>" task "<task>"` | `env` unset or `false` |
+| `Invalid template in "<job>" task "<task>"` | `data` does not parse, or calls a function other than `secret` and Go's own: `Template 1 does not parse: template: 1:1: function "env" not defined.`, the second number the line within `data` |
+| `Template needs a vault block in "<job>" task "<task>"` | A template calls `secret` in a task with no `vault` block |
+| `Missing required argument` | No `data` |
+| `Unsupported argument` | Any other attribute, such as Nomad's `destination`, `change_mode`, `splay` or `perms`, at its line |
+
+Validation reads the job file alone. Paths, policies and what a secret holds
+are known only at submit, where a failure fails the run without rerouting it
+([Dispatch: Render failures](dispatch.md#render-failures)).
 
 ### `source` block
 
@@ -1015,7 +1159,8 @@ in a single run:
   metadata references) carry a file, line and source excerpt, as HCL renders
   them.
 - **Validation rules** run only when the file decoded cleanly. They have no
-  source position and name the job and task instead:
+  source position and name the job and task instead, and a template its
+  number:
 
   ```text
   Unknown driver in "build" task "test"

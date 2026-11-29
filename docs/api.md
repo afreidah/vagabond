@@ -1,12 +1,14 @@
 ---
 title: "HTTP API"
 seoTitle: "HTTP API Reference for vagabond server"
-description: "Every route vagabond server serves under /v1: parameters, request and response bodies, status codes, and the Go client."
+description: "Every route vagabond server serves under /v1, and its signing keys at /.well-known/jwks.json: parameters, request and response bodies, status codes, and the Go client."
 weight: 230
 ---
 
-`vagabond server` serves a JSON API under `/v1`. The [CLI](cli.md) is a client
-of this API; everything it does to a server goes through the routes below.
+`vagabond server` serves a JSON API under `/v1`, and the public signing keys
+Vault verifies task identities against at `/.well-known/jwks.json`. The
+[CLI](cli.md) is a client of this API; everything it does to a server goes
+through the routes below.
 
 ## Conventions
 
@@ -55,8 +57,9 @@ logs carries `token`, the token's name.
 ## Namespaces
 
 Routes that read or write jobs take `?namespace=<name>`. Routes addressed by a
-dispatch or execution ID, `/v1/nodes`, the provider routes and `/v1/health`
-ignore it: IDs are unique across namespaces, and providers belong to none.
+dispatch or execution ID, `/v1/nodes`, the provider routes, `/v1/health` and
+`/.well-known/jwks.json` ignore it: IDs are unique across namespaces, and
+providers and signing keys belong to none.
 
 | Route | Namespace used |
 |---|---|
@@ -107,12 +110,12 @@ Every non-2xx response from a route in the table below has this body:
 |---|---|
 | 200 | Success. Every route answers 200; none use 201 or 204 |
 | 400 | Unreadable or oversized body; invalid job file (with `Diagnostics`); metadata the job does not permit; conflicting or undeclared namespace; malformed dispatch or execution ID; plan with both `Source` and `Name`; an `offset` or `limit` that is not a whole number of at least zero; an unknown `state` |
-| 401 | On a server with tokens, no token (`this server requires an API token`) or one it does not know (`this server does not accept the API token sent`), with `WWW-Authenticate: Bearer`. On a server whose `tls` block names a `ca`, no verified client certificate (`this server requires a client certificate`). Never on `/v1/health` |
+| 401 | On a server with tokens, no token (`this server requires an API token`) or one it does not know (`this server does not accept the API token sent`), with `WWW-Authenticate: Bearer`. On a server whose `tls` block names a `ca`, no verified client certificate (`this server requires a client certificate`). Never on `/v1/health` or `/.well-known/jwks.json` |
 | 403 | The token lacks the access the route needs: `token "ci" has no write access to namespace "default"`, `token "ci" is not a management token`. See [Authentication](#authentication) |
-| 404 | Job not registered in the namespace; no such dispatch or execution |
+| 404 | Job not registered in the namespace; no such dispatch or execution; the signing keys of a server with no `vault` block |
 | 409 | Dispatching or planning (by `Name`) a stopped job |
 | 500 | Anything else: a store error other than an unreachable store, an internal error. Logged by the server. A panic in a handler is `{"Error":"internal error"}`, never the panic value, and is logged with its stack; one in an output response already begun cuts the connection instead ([Panics](dispatch.md#panics)) |
-| 503 | The store is unreachable: connection refused, broken or timed out. Nothing was written; the same request can be retried once the store is back. Other store errors are 500 |
+| 503 | The store is unreachable: connection refused, broken or timed out. Nothing was written; the same request can be retried once the store is back. Other store errors are 500. Also the signing keys before the server has read any |
 
 Error messages carry the identifier, for example
 `job not registered: "build" in namespace "default"`,
@@ -138,6 +141,7 @@ unreachable. Routes that do not touch it keep working:
 | `GET /v1/providers` | 200, usage from the last snapshot |
 | `POST /v1/provider/{name}/disable`, `/enable` | 503, the change cannot be written |
 | `GET /v1/health` | 503 with `Store: "unreachable"` |
+| `GET /.well-known/jwks.json` | 200, the keys last read |
 
 A server started with `-dev` keeps everything in memory and never answers 503.
 What happens to dispatches already running: [dispatch](dispatch.md).
@@ -164,9 +168,11 @@ What happens to dispatches already running: [dispatch](dispatch.md).
 | `POST` | `/v1/provider/{name}/disable` | management | [Disable a provider](#disable-and-enable-a-provider) |
 | `POST` | `/v1/provider/{name}/enable` | management | [Enable a provider](#disable-and-enable-a-provider) |
 | `GET` | `/v1/health` | none | [Read health](#read-health) |
+| `GET` | `/.well-known/jwks.json` | none | [Read the signing keys](#read-the-signing-keys) |
 
 Access applies on a server that declares tokens; read and write are in the
-namespace the request acts in. See [Authentication](#authentication).
+namespace the request acts in. See [Authentication](#authentication). The two
+routes with no access need no token and no client certificate.
 
 ## Jobs
 
@@ -1077,11 +1083,66 @@ from its snapshot and finishes running dispatches, but refuses new ones.
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:4747/v1/health
 ```
 
+## Signing keys
+
+### Read the signing keys
+
+`GET /.well-known/jwks.json`
+
+The public half of every key the server signs task identities with, as a JSON
+Web Key Set (RFC 7517). Vault's JWT auth method reads it from its `jwks_url`
+to verify the token a task logs in with
+([Deployment: Reading secrets from Vault](deployment.md#reading-secrets-from-vault)).
+It needs no token, and no client certificate even when the `tls` block names
+a `ca`, since Vault presents neither.
+
+| Status | When |
+|---|---|
+| 200 | The server has read its keys |
+| 404 | The configuration has no `vault` block: `this server signs no identities: its configuration has no vault block` |
+| 503 | The server has not read its keys yet: `no signing key has been read yet`. The first read is made before the server serves, so this follows a store that failed that read, until the next read 10 minutes later |
+
+Response, a JWK Set (`n` shortened):
+
+```json
+{
+  "keys": [
+    {
+      "use": "sig",
+      "kty": "RSA",
+      "kid": "Q8wD1pXr7c3mJ0bV2nYtK5hL9sF4gA6eU1iO3zW8xRk",
+      "alg": "RS256",
+      "n": "xjlCRBqkOgq...hL2pQ",
+      "e": "AQAB"
+    }
+  ]
+}
+```
+
+| Field | Description |
+|---|---|
+| `keys` | Every key the server last read from the store, newest first. Two or more while a rotated key's tokens may still be live |
+| `kid` | The key's ID, its RFC 7638 thumbprint; each token names the key that signed it in its `kid` header |
+| `kty`, `alg`, `use` | Always `RSA`, `RS256` and `sig` |
+| `n`, `e` | The RSA-2048 public key |
+
+- The body is the keys as read at startup and every 10 minutes since, the
+  same on every server sharing the store once each has read them. A store
+  outage keeps the keys last read.
+- No other `/.well-known` document is served. Vault needs only the key set,
+  not OpenID Connect discovery.
+- Rotation and the token's claims:
+  [Architecture: Workload identity](architecture.md#workload-identity).
+
+```bash
+curl -s --cacert /etc/vagabond/ca.crt https://vagabond.internal:4747/.well-known/jwks.json
+```
+
 ## Authentication
 
 A server whose configuration declares [`token` blocks](configuration.md#token-block)
-requires one of them on every route but `/v1/health`. The secret goes in
-either header:
+requires one of them on every route but `/v1/health` and
+`/.well-known/jwks.json`. The secret goes in either header:
 
 | Header | Form |
 |---|---|
@@ -1153,11 +1214,12 @@ With `ca`:
 | Client | Result |
 |---|---|
 | Certificate that chains to `ca` | Every route |
-| No certificate | `GET /v1/health` only; every other route answers 401 |
+| No certificate | `GET /v1/health` and `GET /.well-known/jwks.json` only; every other route answers 401 |
 | Certificate that does not chain to `ca`, or is expired | The handshake fails; no route answers, health included |
 
 - `/v1/health` is exempt so load balancers and service checks can probe the
-  server without a certificate.
+  server without a certificate, and `/.well-known/jwks.json` so Vault can
+  read the signing keys, presenting none.
 - Any verified certificate is accepted; its subject is not checked. Issue API
   client certificates from a CA of their own, not `agent_tls`'s: the agent
   listener registers a node under any certificate its CA signed. See
@@ -1173,8 +1235,9 @@ curl -s --cacert /etc/vagabond/ca.crt --cert ci.pem --key ci-key.pem https://vag
 
 ## Go client
 
-`internal/api` has a client with one method per route, taking and returning the
-types above.
+`internal/api` has a client with one method per `/v1` route, taking and
+returning the types above. It has none for the signing keys, which only Vault
+reads.
 
 ```go
 client, err := api.NewClient("vagabond.internal:4747", nil, os.Getenv("VAGABOND_TOKEN"))

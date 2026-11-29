@@ -15,6 +15,7 @@ package jobspec
 import (
 	"fmt"
 	"strings"
+	"text/template"
 	"time"
 
 	"github.com/distribution/reference"
@@ -290,6 +291,51 @@ func validateTask(jobName string, task *job.Task) hcl.Diagnostics {
 	diags = append(diags, validateResources(jobName, task)...)
 	diags = append(diags, validateTimeout(jobName, task)...)
 	diags = append(diags, validateRetry(jobName, task)...)
+	diags = append(diags, validateTemplates(jobName, task)...)
+
+	return diags
+}
+
+// stubFuncs names every function a template may call, each rendering nothing,
+// so validation parses a template exactly as rendering will.
+var stubFuncs = template.FuncMap{job.SecretFunc: func(string) (any, error) { return nil, nil }}
+
+// validateTemplates checks that each template writes the environment and
+// parses, and that one calling secret is in a task with a vault block. A
+// vault block naming an empty role is refused too.
+func validateTemplates(jobName string, task *job.Task) hcl.Diagnostics {
+	var diags hcl.Diagnostics
+
+	if task.Vault != nil && task.Vault.Role != nil && strings.TrimSpace(*task.Vault.Role) == "" {
+		diags = append(diags, hclx.Error(fmt.Sprintf("Empty Vault role in %q task %q", jobName, task.Name),
+			"The vault block sets role to an empty string. Name a role, or leave role out to log in "+
+				"as the auth method's default role."))
+	}
+
+	for i := range task.Templates {
+		tmpl := &task.Templates[i]
+		n := i + 1
+
+		if !tmpl.Env {
+			diags = append(diags, hclx.Error(fmt.Sprintf("Template without env in %q task %q", jobName, task.Name),
+				fmt.Sprintf("Template %d does not set env = true. A template renders into the task's "+
+					"environment and writes no file, so env must be true.", n)))
+		}
+
+		// Parsed with every function first, so a syntax error reads as one
+		if _, err := tmpl.Parse(n, stubFuncs); err != nil {
+			diags = append(diags, hclx.Error(fmt.Sprintf("Invalid template in %q task %q", jobName, task.Name),
+				fmt.Sprintf("Template %d does not parse: %s.", n, err)))
+
+			continue
+		}
+
+		// Without a vault block, one that parses only with secret calls it
+		if _, err := tmpl.Parse(n, nil); task.Vault == nil && err != nil {
+			diags = append(diags, hclx.Error(fmt.Sprintf("Template needs a vault block in %q task %q", jobName, task.Name),
+				fmt.Sprintf("Template %d calls %s, which reads from Vault, so the task needs a vault block.", n, job.SecretFunc)))
+		}
+	}
 
 	return diags
 }

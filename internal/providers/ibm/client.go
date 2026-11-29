@@ -67,7 +67,7 @@ type session struct {
 // newSession builds a session from an API key. The key is opaque, so a bad one
 // fails at its first use, as unauthorized, rather than at startup.
 func newSession(ctx context.Context, iamURL string, credential []byte) (*session, error) {
-	key := strings.TrimSpace(string(credential))
+	key := string(credential)
 	if key == "" {
 		return nil, ErrNoCredential
 	}

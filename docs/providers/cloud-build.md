@@ -101,9 +101,10 @@ count.
 | `provider.max_cpu` | `2000` (2 vCPU) | `MaxResources.CPU` |
 | `provider.max_memory` | `8192` (8 GB) | `MaxResources.Memory` |
 | `provider.max_duration` | `24h0m0s` | `MaxDuration` |
-| `provider.internet` | `true` | `InternetEgress` |
-| `provider.private_network` | `false` | `PrivateNetwork` |
-| `provider.arbitrary_images` | `true` | `ArbitraryImages` |
+| `provider.internet` | `true` | `Features`, `FeatureInternetEgress` |
+| `provider.private_network` | `false` | `Features`, `FeaturePrivateNetwork` |
+| `provider.arbitrary_images` | `true` | `Features`, `FeatureArbitraryImages` |
+| `provider.vault` | `true` when the provider block sets `vault = true` | `Features`, `FeatureVault` |
 | `provider.isolation` | `container` | `Isolation` |
 | `provider.estimated_cost` | `0` | `EstimatedCost` |
 
@@ -123,7 +124,7 @@ The driver `config` keys are those of `cloud-run`: `image`, `command` and
 | `steps[0].name` | `image` |
 | `steps[0].entrypoint` | `command`, when set; otherwise the image's own |
 | `steps[0].args` | `args`, each `$` doubled |
-| `steps[0].env` | The `env` block and `VAGABOND_META_<KEY>` variables, as `KEY=VALUE`, sorted by name, each `$` doubled |
+| `steps[0].env` | The `env` block, `VAGABOND_META_<KEY>` variables and rendered [templates](../job-specification.md#template-block), as `KEY=VALUE`, sorted by name, each `$` doubled |
 | `steps[0].dir` | `working_directory`, when set |
 | `timeout` | The task's `timeout` in whole seconds, rounded up, `24h` when unset |
 | `tags` | `vagabond-<execution id>`, which every later call finds the build by |
@@ -143,6 +144,13 @@ unchanged, since Google's documentation does not show them substituted.
 build has no source: an image that needs code fetches it itself, as the
 example in [CI on free quota](https://vagabond.munchbox.cc/guides/ci-on-free-quota/)
 does.
+
+**Secrets:** a rendered Vault secret is a literal value in `steps[0].env`,
+which stays in the build's record: the Cloud Build API has no method to
+delete a build, and the provider releases nothing. Anyone who can read the
+project's builds can read it, for as long as Google keeps the build. Set
+`vault = true` on the provider only where that is acceptable
+([Configuration](../configuration.md#vault-secrets)).
 
 ## Operations
 

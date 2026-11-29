@@ -21,32 +21,30 @@ import (
 // arbitrary images, no duration limit, and its real 4 vCPU / 8 GiB tier.
 func FixtureContainer(observedAt time.Time) Capabilities {
 	return Capabilities{
-		Drivers:         []job.DriverName{job.DriverContainer},
-		Architectures:   []job.Arch{job.ArchAMD64, job.ArchARM64},
-		MaxResources:    Limits{CPU: new(4000), Memory: new(8192)},
-		InternetEgress:  true,
-		ArbitraryImages: true,
-		Isolation:       IsolationContainer,
-		ObservedAt:      observedAt,
+		Drivers:       []job.DriverName{job.DriverContainer},
+		Architectures: []job.Arch{job.ArchAMD64, job.ArchARM64},
+		MaxResources:  Limits{CPU: new(4000), Memory: new(8192)},
+		Features:      FeatureInternetEgress | FeatureArbitraryImages,
+		Isolation:     IsolationContainer,
+		ObservedAt:    observedAt,
 	}
 }
 
 // FixtureFunction is a function provider, shaped after AWS Lambda.
 //
 // The 15 minute limit puts a job with timeout = "15m" exactly on the edge.
-// ArbitraryImages is false because Lambda only runs images implementing its
-// runtime contract. The CPU ceiling is what the largest memory tier implies,
-// since nil would read as no limit.
+// FeatureArbitraryImages is absent because Lambda only runs images implementing
+// its runtime contract. The CPU ceiling is what the largest memory tier
+// implies, since nil would read as no limit.
 func FixtureFunction(observedAt time.Time) Capabilities {
 	return Capabilities{
-		Drivers:         []job.DriverName{job.DriverFunction},
-		Architectures:   []job.Arch{job.ArchAMD64, job.ArchARM64},
-		MaxResources:    Limits{CPU: new(6000), Memory: new(10240)},
-		MaxDuration:     15 * time.Minute,
-		InternetEgress:  true,
-		ArbitraryImages: false,
-		Isolation:       IsolationVM,
-		ObservedAt:      observedAt,
+		Drivers:       []job.DriverName{job.DriverFunction},
+		Architectures: []job.Arch{job.ArchAMD64, job.ArchARM64},
+		MaxResources:  Limits{CPU: new(6000), Memory: new(10240)},
+		MaxDuration:   15 * time.Minute,
+		Features:      FeatureInternetEgress,
+		Isolation:     IsolationVM,
+		ObservedAt:    observedAt,
 	}
 }
 
@@ -54,12 +52,11 @@ func FixtureFunction(observedAt time.Time) Capabilities {
 // no architecture, because a Wasm sandbox has no process to run a binary in.
 func FixtureWorker(observedAt time.Time) Capabilities {
 	return Capabilities{
-		Drivers:         []job.DriverName{job.DriverWorker},
-		Architectures:   nil,
-		MaxResources:    Limits{Memory: new(128)},
-		MaxDuration:     30 * time.Second,
-		InternetEgress:  true,
-		ArbitraryImages: false,
-		ObservedAt:      observedAt,
+		Drivers:       []job.DriverName{job.DriverWorker},
+		Architectures: nil,
+		MaxResources:  Limits{Memory: new(128)},
+		MaxDuration:   30 * time.Second,
+		Features:      FeatureInternetEgress,
+		ObservedAt:    observedAt,
 	}
 }

@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -53,6 +54,10 @@ const (
 	dispatchSucceeded = "succeeded"
 	dispatchFailed    = "failed"
 )
+
+// failureInternal is the failure class, as the API reports it, of an attempt
+// no provider would run differently, such as a template that did not render.
+const failureInternal = "internal"
 
 // Execution states, as the API reports them. A pending execution has not been
 // submitted, so it has nothing to stream yet.
@@ -435,7 +440,9 @@ func closed(ch <-chan struct{}) bool {
 // -------------------------------------------------------------------------
 
 // finished reports how the run ended and returns its exit code: success, a
-// task that failed, or a run that got no answer.
+// task that failed, or a run that got no answer. Where else it could run is
+// suggested only when no attempt failed as internal, which no provider would
+// run differently.
 func (f *follower) finished(d *api.Dispatch) int {
 	switch d.State {
 	case dispatchSucceeded:
@@ -446,7 +453,10 @@ func (f *follower) finished(d *api.Dispatch) int {
 
 	default:
 		f.Ui.Error(fmt.Sprintf("Job %q did not run: %s", d.Job, d.Error))
-		f.Ui.Error("Run vagabond job plan to see where it can run.")
+
+		if !slices.ContainsFunc(d.Executions, func(e api.Execution) bool { return e.Failure == failureInternal }) {
+			f.Ui.Error("Run vagabond job plan to see where it can run.")
+		}
 
 		return ExitNoCapacity
 	}

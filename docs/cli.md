@@ -191,7 +191,7 @@ Credentials a provider block reads from the environment are named in the
 |---|---|
 | `0` | The command did what was asked |
 | `1` | It ran and the answer was no: invalid job, failed task, nowhere to run in a plan, server error, usage error, unknown command |
-| `2` | The work never ran: nothing was eligible, every provider failed, or the run was interrupted. Returned by `job run` and `job dispatch` only |
+| `2` | The work never ran: nothing was eligible, every provider failed, an attempt failed `internal`, or the run was interrupted. Returned by `job run` and `job dispatch` only |
 
 No other code is returned. `1` versus `2` separates a failing build (the
 job's problem) from no capacity (an infrastructure problem).
@@ -406,7 +406,7 @@ to finish. The job is not registered. The server makes the same selection
 |---|---|
 | `0` | Every task ran and exited zero |
 | `1` | A task ran and failed, the job was invalid or could not be sent, or the server stayed unreachable past the retries |
-| `2` | The work never ran: nothing was eligible, every provider failed, or the run was interrupted |
+| `2` | The work never ran: nothing was eligible, every provider failed, an attempt failed `internal` (such as a template that did not render), or the run was interrupted |
 
 **Progress lines:**
 
@@ -425,7 +425,7 @@ to finish. The job is not registered. The server makes the same selection
 | `Could not read the output of <id>: <error>` | The rest of the stored output could not be fetched after the task finished, three reads in a row; the verdict line still follows |
 | `Lost contact with the server at <address>, retrying.` | A poll got no answer and is being retried |
 | `Dispatch <id> may still be running. Check it with vagabond dispatch status <id>.` | After `Error: ...`, once the server stayed unreachable past the retries |
-| `Job "<job>" did not run: <error>` | The run ended with no answer; followed by `Run vagabond job plan to see where it can run.` |
+| `Job "<job>" did not run: <error>` | The run ended with no answer; followed by `Run vagabond job plan to see where it can run.`, unless an attempt failed `internal`, such as a template that did not render or a Vault that refused, which no other provider would run differently |
 | `Job "<job>" was interrupted. Its run was stopped.` | Interrupted, and the server took the cancel |
 | `Job "<job>" was interrupted, and stopping its run failed: <error>` | Interrupted, and the cancel request failed; followed by `Dispatch <id> may still be running. ...` |
 
@@ -457,6 +457,17 @@ $ vagabond job run -meta version=v1.4.2 arm.vagabond.hcl
 ==> dispatch 01926f3b-0417-7e8d-a2c9-1b5f0e6d3a90 of "go-test"
 Job "go-test" did not run: task "test": no provider can run this task: gcp-cloud-run (arch-unsupported): The task requires arm64 and this provider offers amd64. homelab (arch-unsupported): The task requires arm64 and this provider offers amd64.
 Run vagabond job plan to see where it can run.
+$ echo $?
+2
+```
+
+A template Vault refused to render ([Render failures](dispatch.md#render-failures)):
+
+```shell
+$ vagabond job run build.vagabond.hcl
+==> dispatch 01926f3d-1a20-7b44-9c81-5e2d7f0a3c19 of "build"
+==> build failed on homelab (internal failure) (execution 01926f3d-1a2b-7e05-a3d4-8b6c1e9f2a70)
+Job "build" did not run: task "build": internal failure: template 1, line 1: reading secret/data/vagabond-jobs/ci/build/registry: Vault answered 403: permission denied
 $ echo $?
 2
 ```
@@ -997,18 +1008,30 @@ Provider "gcp-cloud-run" is now healthy.
 vagabond server [options]
 ```
 
-Runs the server until SIGINT or SIGTERM: the HTTP API under `/v1` on the
-`server` block's `bind` address (`127.0.0.1:4747` by default, with TLS when its
-`tls` block names a certificate and key, and requiring a client certificate on
-every route but `/v1/health` when it also names a `ca`, and an API token when
-the configuration declares `token` blocks), and the agent listener on
-`agent_bind` (`127.0.0.1:4748` by default). See
-[configuration](configuration.md) and [deployment](deployment.md).
+Runs the server until SIGINT or SIGTERM: the HTTP API under `/v1`, backed by
+the configured providers and store, on the `server` block's `bind` address
+(`127.0.0.1:4747` by default), and the agent listener on `agent_bind`
+(`127.0.0.1:4748` by default). Requires a `store` block unless `-dev` is
+given. See [configuration](configuration.md) and [deployment](deployment.md).
+
+- The API is served over TLS when the `tls` block names a certificate and key.
+  When it also names a `ca`, every route but `/v1/health` and
+  `/.well-known/jwks.json` requires a client certificate. `token` blocks
+  require an API token on every route but those two.
+- An `agent_bind` beyond loopback requires an `agent_tls` block, so every
+  agent presents a certificate.
+- With a [`vault` block](configuration.md#vault-block), tasks with a `vault`
+  block log in to Vault at submit with an identity the server signs, and read
+  secrets into their environment through their templates. The signing keys are
+  kept in the store, rotated every 30 days, and published at
+  `/.well-known/jwks.json`.
+- Stopping the server drains requests and leaves running dispatches to the
+  next server, which resumes them once their leases lapse.
 
 | Flag | Default | Description |
 |---|---|---|
 | `-config <path>` | `$VAGABOND_CONFIG`, then the search path | Configuration file, or a directory whose `.hcl` files are all loaded |
-| `-dev` | `false` | Keep jobs, executions, quota usage and disabled providers in memory, lost on exit. A `store` block is ignored with a warning |
+| `-dev` | `false` | Keep jobs, executions, quota usage, disabled providers and signing keys in memory, lost on exit. A `store` block is ignored with a warning |
 | `-log-level <level>` | `info` | `debug`, `info`, `warn` or `error`. Requests log at `debug`, dispatches at `info` |
 | `-log-json` | off | Write each log line as JSON in place of text ([logging](logging.md)) |
 
@@ -1030,12 +1053,16 @@ does not fall through to the search path.
    marked unhealthy and rejected with `provider-unhealthy` until a later
    refresh succeeds; the server still starts, warning
    `Some providers did not answer: <error>`.
-3. Read every `token` block's secret.
+3. Read every `token` block's secret, and build the Vault client from the
+   `vault` block. Nothing is sent to Vault.
 4. Without `-dev`: connect to the store, apply migrations and verify the
    schema (see [database](database.md)).
 5. Load the `tls` files, warning when `bind` is beyond loopback and the API
-   checks neither tokens nor client certificates. Listen for agents, then
-   serve the API.
+   checks neither tokens nor client certificates. Listen for agents and on
+   `bind`.
+6. Read which providers are disabled and, with a `vault` block, read the
+   signing keys, making the first when the store has none; claim dispatches
+   whose lease lapsed and reap stale reservations. Then serve the API.
 
 **Shutdown:** in-flight requests drain. Running dispatches are left to the
 next server, which resumes them once their leases lapse (see
@@ -1054,6 +1081,8 @@ next server, which resumes them once their leases lapse (see
 | `No providers are configured, so there is nothing to run on.` | No `provider` blocks |
 | `token "<name>": ...` | A token's secret cannot be read, or is under 16 bytes |
 | `tokens "<a>" and "<b>" have the same secret` | Two `token` blocks resolve to one secret |
+| `vault ca: loading the CA from <path>: ...` | The `vault` block's `ca` missing or not PEM |
+| `vault client for <address>: ...` | A malformed `VAULT_*` variable in the server's environment ([`vault` block](configuration.md#vault-block)) |
 | `The server needs a store block, or -dev to keep everything in memory.` | No `store` block and no `-dev` |
 | `could not open the store: ...` / `could not prepare the store: ...` | Store unreachable, migration or schema check failed |
 | `loading the certificate <cert>: ...` | `tls` or `agent_tls` certificate or key unreadable or mismatched |

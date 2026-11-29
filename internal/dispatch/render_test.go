@@ -1,0 +1,171 @@
+// -------------------------------------------------------------------------------
+// Template Rendering Tests
+//
+// Author: Alex Freidah
+//
+// What dispatch does with a task's templates at submit: render them once per
+// submission, into that submission's copy of the task only, fail as internal
+// when they cannot be rendered, and keep rendered values out of a provider's
+// error.
+// -------------------------------------------------------------------------------
+
+package dispatch
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/afreidah/vagabond/internal/execution"
+	"github.com/afreidah/vagabond/internal/job"
+	"github.com/afreidah/vagabond/internal/plugin"
+)
+
+// -------------------------------------------------------------------------
+// FIXTURES
+// -------------------------------------------------------------------------
+
+// stubRenderer renders values, or fails with err, counting its calls.
+type stubRenderer struct {
+	values map[string]string
+	err    error
+	calls  int
+}
+
+// Render returns the stub's values or its error.
+func (r *stubRenderer) Render(context.Context, *execution.Record, *job.Task) (map[string]string, error) {
+	r.calls++
+
+	return r.values, r.err
+}
+
+// templated is a container task with one template, which may reroute, so a
+// test sees whether dispatch moved on.
+func templated(t *testing.T) *job.Task {
+	t.Helper()
+
+	task := containerTask(t, reroutingRetry(3))
+	task.Templates = []job.Template{{Data: "TOKEN=x", Env: true}}
+
+	return task
+}
+
+// -------------------------------------------------------------------------
+// RENDERING
+// -------------------------------------------------------------------------
+
+// The provider gets the rendered values in the task's environment, and the
+// task every attempt shares never holds them.
+func TestSubmit_RendersIntoThatSubmissionOnly(t *testing.T) {
+	t.Parallel()
+
+	p := &scriptedProvider{name: "a", pollsToFinish: 1, finalState: execution.StateSucceeded}
+	reg := newRegistry(p)
+	task := templated(t)
+
+	d := over(reg, WithSleeper(noWait), WithRenderer(&stubRenderer{values: map[string]string{"TOKEN": "s3cret"}}))
+
+	if _, err := d.runTaskIn(t, task, nil, nil); err != nil {
+		t.Fatalf("RunTask() = %v", err)
+	}
+
+	if env, _ := p.submitted.Environment(); env["TOKEN"] != "s3cret" {
+		t.Errorf("the provider saw TOKEN = %q, want the rendered value", env["TOKEN"])
+	}
+
+	if env, _ := task.Environment(); env["TOKEN"] != "" {
+		t.Error("the shared task kept the rendered value")
+	}
+}
+
+// A render that fails is internal: nothing is submitted and nothing reroutes.
+func TestSubmit_RenderFailureIsInternal(t *testing.T) {
+	t.Parallel()
+
+	first := &scriptedProvider{name: "a"}
+	second := &scriptedProvider{name: "b", pollsToFinish: 1, finalState: execution.StateSucceeded}
+	broken := errors.New("template 1, line 2: reading secret/data/x: Vault answered 403: permission denied")
+
+	d := over(newRegistry(first, second), WithSleeper(noWait), WithRenderer(&stubRenderer{err: broken}))
+
+	_, err := d.runTaskIn(t, templated(t), nil, nil)
+	if !errors.Is(err, broken) || failureClass(err) != string(plugin.ClassInternal) {
+		t.Fatalf("RunTask() = %v, want the render's failure, classed internal", err)
+	}
+
+	if first.submits+second.submits != 0 {
+		t.Errorf("submitted %d times after a failed render, want none", first.submits+second.submits)
+	}
+}
+
+// A task with templates on a dispatcher that renders none fails as internal.
+func TestSubmit_TemplatesWithoutARenderer(t *testing.T) {
+	t.Parallel()
+
+	p := &scriptedProvider{name: "a"}
+
+	if _, err := newDispatcher(t, newRegistry(p)).runTaskIn(t, templated(t), nil, nil); !errors.Is(err, errNoRenderer) {
+		t.Errorf("RunTask() = %v, want errNoRenderer", err)
+	}
+}
+
+// A submission made again on a refreshed credential reuses the render, so a
+// task logs in to Vault once.
+func TestSubmit_RendersOnceThroughACredentialRetry(t *testing.T) {
+	t.Parallel()
+
+	p := &expiringProvider{name: "a", pollsToFinish: 1, finalState: execution.StateSucceeded}
+	reg := newRegistry(&p.scriptedProvider)
+	reg.providers["a"] = p
+
+	renderer := &stubRenderer{values: map[string]string{"TOKEN": "s3cret"}}
+
+	if _, err := over(reg, WithSleeper(noWait), WithRenderer(renderer)).runTaskIn(t, templated(t), nil, nil); err != nil {
+		t.Fatalf("RunTask() = %v", err)
+	}
+
+	if renderer.calls != 1 || p.submits != 2 {
+		t.Errorf("rendered %d times over %d submissions, want 1 over 2", renderer.calls, p.submits)
+	}
+}
+
+// -------------------------------------------------------------------------
+// SCRUBBING
+// -------------------------------------------------------------------------
+
+// A provider error quoting a rendered value has it replaced, and still
+// matches what the provider returned.
+func TestSubmit_ScrubsRenderedValuesFromAProviderError(t *testing.T) {
+	t.Parallel()
+
+	refused := plugin.Internal(errors.New(`400: env TOKEN="s3cret" is too long`))
+	p := &scriptedProvider{name: "a", submitErr: refused}
+
+	d := over(newRegistry(p), WithSleeper(noWait), WithRenderer(&stubRenderer{values: map[string]string{"TOKEN": "s3cret"}}))
+
+	_, err := d.runTaskIn(t, templated(t), nil, nil)
+	if err == nil || strings.Contains(err.Error(), "s3cret") || !strings.Contains(err.Error(), "[rendered]") {
+		t.Fatalf("RunTask() = %v, want the value replaced", err)
+	}
+
+	if !errors.Is(err, refused) {
+		t.Errorf("the scrubbed error no longer matches the provider's: %v", err)
+	}
+}
+
+// A value too short to scrub without garbling the message is left, and an
+// error quoting no value is returned as it was.
+func TestScrub(t *testing.T) {
+	t.Parallel()
+
+	original := errors.New("status 400 on run 1")
+
+	if got := scrub(original, map[string]string{"N": "1", "TOKEN": "s3cret"}); !errors.Is(got, original) || got.Error() != original.Error() {
+		t.Errorf("scrub() = %v, want the error untouched", got)
+	}
+
+	if got := scrub(nil, map[string]string{"TOKEN": "s3cret"}); got != nil {
+		t.Errorf("scrub(nil) = %v", got)
+	}
+}

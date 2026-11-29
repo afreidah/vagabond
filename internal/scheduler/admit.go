@@ -11,7 +11,11 @@
 
 package scheduler
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/afreidah/vagabond/internal/plugin"
+)
 
 // -------------------------------------------------------------------------
 // ORDER
@@ -36,8 +40,9 @@ var checks = []struct {
 
 	{ReasonDriverUnsupported, checkDriver},
 	{ReasonArchUnsupported, checkArch},
-	{ReasonImageUnsupported, checkImage},
-	{ReasonNetworkUnsupported, checkNetwork},
+	{ReasonImageUnsupported, lacks(plugin.FeatureArbitraryImages)},
+	{ReasonNetworkUnsupported, lacks(plugin.FeatureInternetEgress | plugin.FeaturePrivateNetwork)},
+	{ReasonVaultUnsupported, lacks(plugin.FeatureVault)},
 	{ReasonResourcesExceeded, checkResources},
 	{ReasonDurationExceeded, checkDuration},
 	{ReasonAttributeUnknown, checkAttributes},

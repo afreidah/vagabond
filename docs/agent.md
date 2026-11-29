@@ -460,6 +460,7 @@ Each node is one member of the provider, with its own capability snapshot:
 | `provider.internet` | `true` |
 | `provider.private_network` | `true`; a workload reaches the node's private networks only when its task sets `network.private` |
 | `provider.arbitrary_images` | `true` |
+| `provider.vault` | `true` when the provider block sets `vault = true` |
 | `provider.isolation` | `container` on a `containerd` provider, `vm` on a `firecracker` one |
 | `provider.estimated_cost` | `0` |
 | `node.label.<key>` | Each `-label` |

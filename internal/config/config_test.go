@@ -184,6 +184,29 @@ provider "ibm" {
 `,
 			want: "Invalid provider tier",
 		},
+		"vault provider without a vault block": {
+			src: `
+provider "fn" {
+  type  = "fake-function"
+  vault = true
+}
+`,
+			want: "Provider takes Vault secrets with no vault block",
+		},
+		"vault address not a URL": {
+			src:  vaultServer(`address = "vault:8200"`),
+			want: "Invalid Vault address",
+		},
+		"vault ca over http": {
+			src: vaultServer(`address = "http://vault:8200"
+    ca      = "/ca.pem"`),
+			want: "Vault CA without TLS",
+		},
+		"vault auth_path empty": {
+			src: vaultServer(`address   = "https://vault:8200"
+    auth_path = "/"`),
+			want: "Empty Vault auth_path",
+		},
 		"unknown tier mode": {
 			src:  `scheduling { tiers = "bogus" }`,
 			want: "Unknown tier mode",
@@ -319,6 +342,37 @@ func TestServerAddress(t *testing.T) {
 
 	if got := load(t, `server { agent_bind = "0.0.0.0:9001" }`).Server.AgentAddress(); got != "0.0.0.0:9001" {
 		t.Errorf("AgentAddress() = %q, want 0.0.0.0:9001", got)
+	}
+}
+
+// vaultServer is a server block holding a vault block with body.
+func vaultServer(body string) string {
+	return "server {\n  vault {\n    " + body + "\n  }\n}\n"
+}
+
+// No server or vault block means no Vault, an unset auth_path is the default
+// mount, and a set one loses its slashes; a vault provider is then accepted.
+func TestServerVault(t *testing.T) {
+	t.Parallel()
+
+	if got := load(t, `provider "p" { type = "fake-container" }`).Server.VaultConfig(); got != nil {
+		t.Errorf("no server block: VaultConfig() = %+v, want nil", got)
+	}
+
+	vault := load(t, vaultServer(`address = "https://vault:8200"`)+`
+provider "fn" {
+  type  = "fake-function"
+  vault = true
+}
+`).Server.VaultConfig()
+	if vault == nil || vault.AuthMount() != DefaultVaultAuthPath {
+		t.Fatalf("VaultConfig() = %+v, want the default auth mount", vault)
+	}
+
+	mount := load(t, vaultServer(`address   = "https://vault:8200"
+    auth_path = "/jwt-ci/"`)).Server.VaultConfig().AuthMount()
+	if mount != "jwt-ci" {
+		t.Errorf("AuthMount() = %q, want jwt-ci", mount)
 	}
 }
 

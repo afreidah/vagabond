@@ -101,12 +101,12 @@ func devFixture(t *testing.T, cfg string) (*server.Server, *registry.Registry) {
 		t.Fatalf("Refresh() = %v", err)
 	}
 
-	tokens, err := apiTokens(ctx, file.Tokens)
+	opts, vaultClient, err := serverOptions(ctx, file, conns)
 	if err != nil {
-		t.Fatalf("apiTokens() = %v", err)
+		t.Fatalf("serverOptions() = %v", err)
 	}
 
-	srv, err := devServer(ctx, reg, nil, server.WithNodes(conns), server.WithTokens(tokens...))
+	srv, err := devServer(ctx, reg, vaultClient, nil, opts...)
 	if err != nil {
 		t.Fatalf("devServer() = %v", err)
 	}

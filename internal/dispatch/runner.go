@@ -167,7 +167,7 @@ func (r *runner) submit(ctx, work context.Context) (bool, error) {
 		return false, r.save(work)
 	}
 
-	sub, err := r.d.submit(ctx, r.provider, r.rec.ID, r.task)
+	sub, err := r.d.submit(ctx, r.provider, &r.rec, r.task)
 	if err == nil {
 		if invalid := sub.Validate(); invalid != nil {
 			err = plugin.Internal(invalid)

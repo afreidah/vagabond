@@ -40,7 +40,7 @@ does not use or require Nomad.
 ## Features
 
 - Nomad-style HCL job files, validated with line-and-column diagnostics.
-- Admission: 13 checks across policy, availability, capability and quota.
+- Admission: 14 checks across policy, availability, capability and quota.
   `max_cost_usd` defaults to 0; a job must raise it to run on a backend that
   bills.
 - Ranking: admitted providers are scored and one is selected. Tiers are
@@ -55,6 +55,11 @@ does not use or require Nomad.
   platform's billed usage when it reports one.
 - Registered jobs: versioned on change, dispatched by name, parameterized with
   `meta_required` and `meta_optional`. Tasks receive `VAGABOND_META_<KEY>`.
+- Vault secrets: a task's `template` blocks read Vault with
+  `{{ with secret "..." }}` into its environment. The server signs the task an
+  identity token, logs in to Vault's JWT auth method with it at submit, and
+  publishes its rotating signing keys at `/.well-known/jwks.json`. Only
+  providers with `vault = true` take such tasks.
 - Periodic jobs: a registered job with a `periodic` block launches whenever
   one of its crons matches, in a time zone of its choosing, once across every
   server sharing the store, optionally skipping a launch while the last one
@@ -67,7 +72,7 @@ does not use or require Nomad.
   `job run`, `job dispatch` and `execution logs -f` print it as it is stored,
   from the first line however late they attach, every byte once.
 - Server: HTTP API over the same operations, optionally over TLS with client
-  certificates. Dispatches are leased; a server resumes ones a dead process
+  certificates and API tokens. Dispatches are leased; a server resumes ones a dead process
   left running.
 - Store outages: new work is refused with 503, running work finishes, and what
   the outage lost is repaired when the store returns. `GET /v1/health` reports
@@ -202,7 +207,7 @@ job "go-test" {
   |                                                |
   |  jobspec   parse, validate, substitute meta.*  |
   |     |                                          |
-  |  admission 13 checkers, 4 tiers                |
+  |  admission 14 checkers, 4 tiers                |
   |     |      --> rejections: reason, detail      |
   |  ranking   scorers in [0,1], score is the mean |
   |     |                                          |

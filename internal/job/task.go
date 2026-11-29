@@ -14,6 +14,7 @@ package job
 
 import (
 	"fmt"
+	"maps"
 	"strings"
 
 	"github.com/hashicorp/hcl/v2"
@@ -29,7 +30,8 @@ import (
 //
 // Timeout is the task's own bound. Admission compares it against each
 // candidate's limit, so a provider killing a task below it is an admission bug.
-// Vars and Meta are set by the parser, not decoded.
+// Vars and Meta are set by the parser, not decoded, and rendered only on one
+// submission's copy, by WithRendered.
 type Task struct {
 	Name             string                 `hcl:"name,label"`
 	Driver           DriverName             `hcl:"driver"`
@@ -42,32 +44,44 @@ type Task struct {
 	Network          *Network               `hcl:"network,block"`
 	Execution        *ExecutionRequirements `hcl:"execution,block"`
 	Retry            *Retry                 `hcl:"retry,block"`
+	Vault            *Vault                 `hcl:"vault,block"`
+	Templates        []Template             `hcl:"template,block"`
 
 	Vars *hcl.EvalContext  // what config and env are evaluated against
 	Meta map[string]string // the job's metadata as this task sees it
+
+	rendered map[string]string // what the templates rendered for one submission
 }
 
 // MetaEnvPrefix names the environment variables every task receives for its
 // metadata.
 const MetaEnvPrefix = "VAGABOND_META_"
 
-// Environment evaluates the env block against Vars and adds VAGABOND_META_<KEY>
-// for each metadata key the author's own entries do not already set.
+// Environment is the task's environment in rising precedence: VAGABOND_META_<KEY>
+// for each metadata key, then the env block evaluated against Vars, then what
+// its templates rendered for this submission.
 func (t *Task) Environment() (map[string]string, hcl.Diagnostics) {
-	env, diags := t.Env.Attributes(t.Vars)
-	if env == nil {
-		env = make(map[string]string, len(t.Meta))
-	}
+	env := make(map[string]string, len(t.Meta)+len(t.rendered))
 
 	for key, value := range t.Meta {
-		name := MetaEnv(key)
-
-		if _, ok := env[name]; !ok {
-			env[name] = value
-		}
+		env[MetaEnv(key)] = value
 	}
 
+	block, diags := t.Env.Attributes(t.Vars)
+	maps.Copy(env, block)
+	maps.Copy(env, t.rendered)
+
 	return env, diags
+}
+
+// WithRendered is a copy of the task whose environment adds rendered, what its
+// templates produced for one submission, over everything else. The task it
+// came from, shared by every attempt, never holds the values.
+func (t *Task) WithRendered(rendered map[string]string) *Task {
+	out := *t
+	out.rendered = rendered
+
+	return &out
 }
 
 // MetaEnv is the variable a metadata key reaches a task as: MetaEnvPrefix and

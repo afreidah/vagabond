@@ -114,8 +114,7 @@ func (p *Provider) Capabilities(context.Context) (plugin.Capabilities, error) {
 		MaxResources: plugin.Limits{Memory: new(maxMemory)},
 		MaxDuration:  maxDuration,
 
-		InternetEgress:  true,
-		ArbitraryImages: false,
+		Features: plugin.FeatureInternetEgress,
 
 		ObservedAt: time.Now(),
 	}, nil

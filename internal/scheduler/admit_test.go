@@ -47,12 +47,11 @@ func baseInput() Input {
 	in := Input{
 		Provider: "test",
 		Capabilities: plugin.Capabilities{
-			Drivers:         []job.DriverName{job.DriverContainer},
-			Architectures:   []job.Arch{job.ArchAMD64},
-			InternetEgress:  true,
-			PrivateNetwork:  true,
-			ArbitraryImages: true,
-			ObservedAt:      observed,
+			Drivers:       []job.DriverName{job.DriverContainer},
+			Architectures: []job.Arch{job.ArchAMD64},
+			Features: plugin.FeatureInternetEgress | plugin.FeaturePrivateNetwork |
+				plugin.FeatureArbitraryImages | plugin.FeatureVault,
+			ObservedAt: observed,
 		},
 		Enabled: true,
 		Healthy: true,
@@ -150,22 +149,27 @@ var reasonCases = map[string]reasonCase{
 	},
 	"image the provider will not run": {
 		request: func(r *Request) { r.Image = "golang:1.27" },
-		input:   func(in *Input) { in.Capabilities.ArbitraryImages = false },
+		input:   func(in *Input) { in.Capabilities.Features &^= plugin.FeatureArbitraryImages },
 		want:    ReasonImageUnsupported,
 	},
 	"private networking unavailable": {
 		request: func(r *Request) {
 			r.Task.Network = &job.Network{Private: new(true)}
 		},
-		input: func(in *Input) { in.Capabilities.PrivateNetwork = false },
+		input: func(in *Input) { in.Capabilities.Features &^= plugin.FeaturePrivateNetwork },
 		want:  ReasonNetworkUnsupported,
 	},
 	"egress unavailable": {
 		request: func(r *Request) {
 			r.Task.Network = &job.Network{Internet: new(true)}
 		},
-		input: func(in *Input) { in.Capabilities.InternetEgress = false },
+		input: func(in *Input) { in.Capabilities.Features &^= plugin.FeatureInternetEgress },
 		want:  ReasonNetworkUnsupported,
+	},
+	"vault the provider is not set to take": {
+		request: func(r *Request) { r.Task.Vault = &job.Vault{} },
+		input:   func(in *Input) { in.Capabilities.Features &^= plugin.FeatureVault },
+		want:    ReasonVaultUnsupported,
 	},
 	"more memory than the provider allows": {
 		request: func(r *Request) {
@@ -300,6 +304,40 @@ func TestEveryReasonIsCovered(t *testing.T) {
 	for _, c := range checks {
 		if !claimed[c.reason] {
 			t.Errorf("no case produces %s", c.reason)
+		}
+	}
+}
+
+// The feature checks name the first feature missing in the words a plan shows,
+// and the network check covers both networks, internet first.
+func TestAdmitNamesTheFirstMissingFeature(t *testing.T) {
+	t.Parallel()
+
+	req := baseRequest()
+	req.Image = "golang:1.27"
+	req.Task.Network = &job.Network{Internet: new(true), Private: new(true)}
+	req.Task.Vault = &job.Vault{}
+
+	images := plugin.FeatureArbitraryImages
+	internet := images | plugin.FeatureInternetEgress
+	networks := internet | plugin.FeaturePrivateNetwork
+
+	for _, tc := range []struct {
+		features plugin.Features
+		reason   Reason
+		detail   string
+	}{
+		{0, ReasonImageUnsupported, "The task runs golang:1.27 and this provider runs only its own images."},
+		{images, ReasonNetworkUnsupported, "The task requires internet egress and this provider offers none."},
+		{internet, ReasonNetworkUnsupported, "The task requires private networking and this provider offers none."},
+		{networks, ReasonVaultUnsupported, "The task reads secrets from Vault, and this provider is not set to take them."},
+	} {
+		in := baseInput()
+		in.Capabilities.Features = tc.features
+
+		got := admitOnly(t, req, &in).Rejections[0]
+		if got.Reason != tc.reason || got.Detail != tc.detail {
+			t.Errorf("with %b: %s %q, want %s %q", tc.features, got.Reason, got.Detail, tc.reason, tc.detail)
 		}
 	}
 }

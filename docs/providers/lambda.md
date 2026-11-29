@@ -134,9 +134,10 @@ Returned from constants; no API call is made on refresh.
 | `provider.max_cpu` | `6000` | `MaxResources.CPU` |
 | `provider.max_memory` | `10240` (10 GiB) | `MaxResources.Memory` |
 | `provider.max_duration` | `15m0s` | `MaxDuration` |
-| `provider.internet` | `true` | `InternetEgress` |
-| `provider.private_network` | `false` | `PrivateNetwork` |
-| `provider.arbitrary_images` | `false` | `ArbitraryImages` |
+| `provider.internet` | `true` | `Features`, `FeatureInternetEgress` |
+| `provider.private_network` | `false` | `Features`, `FeaturePrivateNetwork` |
+| `provider.arbitrary_images` | `false` | `Features`, `FeatureArbitraryImages` |
+| `provider.vault` | `true` when the provider block sets `vault = true` | `Features`, `FeatureVault` |
 | `provider.estimated_cost` | `0` | `EstimatedCost` |
 
 - Lambda allocates CPU in proportion to memory and offers no CPU setting.
@@ -203,6 +204,12 @@ A handler that throws or times out replies with Lambda's own error, such as
 `{"errorMessage": "Task timed out after 30.03 seconds"}`, which fails the task
 with exit code 1 and that error as its output. `env` is data in the event, not
 the function's process environment.
+
+**Secrets:** what a task's [templates](../job-specification.md#template-block)
+render is in the event's `env` with the rest of its environment, sent with the
+invocation only and never written to the function's configuration. The
+handler reads its secrets from the event, not from its process environment.
+Whatever the handler logs of the event goes to the function's own logs.
 
 **Not applied:** `resources`, `timeout`, `source`, `working_directory` and
 `network` are not sent. Memory and timeout are function configuration, set

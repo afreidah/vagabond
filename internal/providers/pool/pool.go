@@ -183,11 +183,9 @@ func (p *Provider) member(conn *nodes.Conn) plugin.Member {
 			},
 			DefaultResources: defaultResources,
 			// Workloads share the node's network, so both are reachable.
-			InternetEgress:  true,
-			PrivateNetwork:  true,
-			ArbitraryImages: true,
-			Isolation:       isolation[p.executor],
-			ObservedAt:      p.now(),
+			Features:   plugin.FeatureInternetEgress | plugin.FeaturePrivateNetwork | plugin.FeatureArbitraryImages,
+			Isolation:  isolation[p.executor],
+			ObservedAt: p.now(),
 		},
 	}
 }

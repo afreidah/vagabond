@@ -4,9 +4,10 @@
 // Author: Alex Freidah
 //
 // Who may call the API. With client CAs configured, every request but health
-// presents a verified certificate. With tokens configured, every request but
-// health carries one, and each route says what it needs: any token, read or
-// write in the namespace the request acts in, or a management token.
+// and the signing keys presents a verified certificate. With tokens
+// configured, every request but those two carries one, and each route says
+// what it needs: any token, read or write in the namespace the request acts
+// in, or a management token.
 // -------------------------------------------------------------------------------
 
 package server
@@ -29,9 +30,13 @@ import (
 // TYPES
 // -------------------------------------------------------------------------
 
-// healthPath is the one route a client may ask without a certificate or a
-// token, since a load balancer or service check probes it.
-const healthPath = "/v1/health"
+// The routes a client may ask without a certificate or a token: health, which
+// a load balancer or service check probes, and the public signing keys, which
+// Vault fetches presenting neither.
+const (
+	healthPath = "/v1/health"
+	jwksPath   = "/.well-known/jwks.json"
+)
 
 // Access is what a route needs. Authenticated takes any token; Read and Write
 // take that policy, or write for read, in the namespace the request acts in;
@@ -190,11 +195,14 @@ func caller(r *http.Request) string {
 // -------------------------------------------------------------------------
 
 // requireCertificate answers 401 to a request that presented no verified
-// client certificate, health checks aside. The listener verifies a certificate
-// only when one is given, so the health check can still connect without one.
+// client certificate, health checks and the signing keys aside. The listener
+// verifies a certificate only when one is given, so those can still connect
+// without one.
 func requireCertificate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != healthPath && (r.TLS == nil || len(r.TLS.VerifiedChains) == 0) {
+		open := r.URL.Path == healthPath || r.URL.Path == jwksPath
+
+		if !open && (r.TLS == nil || len(r.TLS.VerifiedChains) == 0) {
 			write(w, http.StatusUnauthorized, api.Error{Error: "this server requires a client certificate"})
 
 			return

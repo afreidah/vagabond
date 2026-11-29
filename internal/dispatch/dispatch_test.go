@@ -56,6 +56,8 @@ type scriptedProvider struct {
 	polls   int
 	results int
 	cancels int
+
+	submitted *job.Task // the task the last Submit was handed
 }
 
 // Name returns the provider's configured name.
@@ -77,9 +79,10 @@ func (p *scriptedProvider) Capabilities(context.Context) (plugin.Capabilities, e
 
 // Submit accepts the task, or finishes it at once when synchronous.
 func (p *scriptedProvider) Submit(
-	_ context.Context, id execution.ID, _ *job.Task,
+	_ context.Context, id execution.ID, task *job.Task,
 ) (plugin.Submission, error) {
 	p.submits++
+	p.submitted = task
 
 	if p.submitErr != nil {
 		return plugin.Submission{}, p.submitErr

@@ -190,7 +190,7 @@ func TestNew_RejectsAnEmptyKey(t *testing.T) {
 	_, diags := New(t.Context(), "ibm-code-engine", plugintest.Body(t, `
 region     = "us-east"
 project_id = "`+testProject+`"
-`), []byte("  \n"))
+`), nil)
 	if !diags.HasErrors() || !strings.Contains(diags.Error(), "Unusable credential") {
 		t.Fatalf("New() = %v, want an unusable credential", diags)
 	}
@@ -279,7 +279,7 @@ func TestCapabilities(t *testing.T) {
 		t.Errorf("drivers %v, architectures %v", caps.Drivers, caps.Architectures)
 	}
 
-	if !caps.InternetEgress || !caps.ArbitraryImages || caps.PrivateNetwork || caps.ObservedAt.IsZero() {
+	if caps.Features != plugin.FeatureInternetEgress|plugin.FeatureArbitraryImages || caps.ObservedAt.IsZero() {
 		t.Errorf("capabilities = %+v", caps)
 	}
 }

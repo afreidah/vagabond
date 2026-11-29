@@ -26,7 +26,7 @@ func TestChecks_OrderAndVocabulary(t *testing.T) {
 	want := []Reason{
 		"not-allowlisted", "cost-policy",
 		"provider-disabled", "provider-unhealthy",
-		"driver-unsupported", "arch-unsupported", "image-unsupported", "network-unsupported",
+		"driver-unsupported", "arch-unsupported", "image-unsupported", "network-unsupported", "vault-unsupported",
 		"resources-exceeded", "duration-exceeded", "attribute-unknown", "constraint-unmet",
 		"quota-exhausted",
 	}
@@ -59,6 +59,7 @@ func TestReason_Transient(t *testing.T) {
 		ReasonDurationExceeded:   false,
 		ReasonNetworkUnsupported: false,
 		ReasonImageUnsupported:   false,
+		ReasonVaultUnsupported:   false,
 		ReasonAttributeUnknown:   false,
 		ReasonConstraintUnmet:    false,
 		ReasonNotAllowlisted:     false,
@@ -87,6 +88,7 @@ func TestReason_TaskMismatchesAreNeverTransient(t *testing.T) {
 		ReasonResourcesExceeded,
 		ReasonDurationExceeded,
 		ReasonImageUnsupported,
+		ReasonVaultUnsupported,
 	}
 
 	for _, r := range mismatches {

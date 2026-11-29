@@ -75,9 +75,14 @@ One container per execution, on the node's containerd.
 | `command` | `command` alone |
 | `command` and `args` | `command` + `args` |
 
-- **Environment:** the image's environment, then the task's `env` block and
-  `VAGABOND_META_*` variables from `meta`; the task's values win on the same
-  name. See [`env` block](job-specification.md#env-block).
+- **Environment:** the image's environment, then the task's `env` block,
+  `VAGABOND_META_*` variables from `meta` and what its
+  [templates](job-specification.md#template-block) rendered; the task's
+  values win on the same name. See [`env` block](job-specification.md#env-block).
+- **Secrets:** a rendered Vault secret is in the container's spec, kept in
+  containerd's metadata on the node and readable by root there, as with
+  `ctr containers info`, until `Release` deletes the container
+  ([Release](#release)).
 - **Working directory:** the task's `working_directory`, else the image's.
   One the image lacks is made by runc, owned by root with mode `0755`.
 - **Limits:** `memory` MiB becomes the container's memory limit; `cpu`

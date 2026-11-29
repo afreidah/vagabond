@@ -70,7 +70,8 @@ const (
 // ServerBlock configures vagabond server. Absent means the defaults. TLS
 // covers the API; AgentTLS covers the agent listener at AgentBind. MaxLogMiB
 // is how much of an execution's output is kept, the end of it, and
-// LogRetention how long it is kept after the execution ends.
+// LogRetention how long it is kept after the execution ends. Vault is where
+// tasks that read secrets log in.
 type ServerBlock struct {
 	Bind         *string       `hcl:"bind,optional"`
 	AgentBind    *string       `hcl:"agent_bind,optional"`
@@ -78,6 +79,7 @@ type ServerBlock struct {
 	LogRetention *job.Duration `hcl:"log_retention,optional"`
 	TLS          *TLSBlock     `hcl:"tls,block"`
 	AgentTLS     *TLSBlock     `hcl:"agent_tls,block"`
+	Vault        *VaultBlock   `hcl:"vault,block"`
 }
 
 // TLSBlock is one listener's TLS: the certificate and key the server presents,
@@ -164,12 +166,14 @@ type StoreBlock struct {
 // implements it, so one plugin can be registered twice against two accounts.
 // Enabled is a pointer so an omitted value means enabled, not false. Config is
 // undecoded because its shape belongs to the plugin, which decodes and reports
-// on its own block.
+// on its own block. Vault lets the provider take tasks that read secrets from
+// Vault; which platforms keep a task's environment is the operator's call.
 type Provider struct {
 	Name    string `hcl:"name,label"`
 	Type    string `hcl:"type"`
 	Enabled *bool  `hcl:"enabled,optional"`
 	Tier    *int   `hcl:"tier,optional"` // lower is tried first; 0 when unset
+	Vault   bool   `hcl:"vault,optional"`
 
 	Config      *job.RawBlock     `hcl:"config,block"`
 	Credentials *CredentialsBlock `hcl:"credentials,block"`
@@ -370,6 +374,12 @@ func (f *File) validate() hcl.Diagnostics {
 		seen[p.Name] = true
 
 		diags = append(diags, p.validate()...)
+
+		if p.Vault && f.Server.VaultConfig() == nil {
+			diags = append(diags, hclx.Error("Provider takes Vault secrets with no vault block", fmt.Sprintf(
+				"Provider %q sets vault = true, but the server block has no vault block, so nothing "+
+					"can log in to Vault for its tasks.", p.Name)))
+		}
 	}
 
 	diags = append(diags, f.validateNamespaces(seen)...)
@@ -378,8 +388,9 @@ func (f *File) validate() hcl.Diagnostics {
 }
 
 // validate reports server settings that cannot be applied: an agent listener
-// that could not verify agents, a ceiling that keeps no output, and a
-// retention that does not parse or keeps nothing.
+// that could not verify agents, a ceiling that keeps no output, a retention
+// that does not parse or keeps nothing, and a vault block it cannot log in
+// with.
 func (s *ServerBlock) validate() hcl.Diagnostics {
 	var diags hcl.Diagnostics
 
@@ -407,7 +418,7 @@ func (s *ServerBlock) validate() hcl.Diagnostics {
 		}
 	}
 
-	return diags
+	return append(diags, s.Vault.validate()...)
 }
 
 // validateNamespaces reports namespaces declared twice, and shares of

@@ -22,6 +22,10 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
+	"github.com/afreidah/vagabond/internal/agent"
+	"github.com/afreidah/vagabond/internal/agent/agenttest"
+	"github.com/afreidah/vagabond/internal/agent/executor/executortest"
+	"github.com/afreidah/vagabond/internal/agent/fingerprint"
 	"github.com/afreidah/vagabond/internal/config"
 	"github.com/afreidah/vagabond/internal/execution"
 	"github.com/afreidah/vagabond/internal/job"
@@ -32,6 +36,7 @@ import (
 	"github.com/afreidah/vagabond/internal/quota"
 	"github.com/afreidah/vagabond/internal/scheduler"
 	"github.com/afreidah/vagabond/internal/state"
+	"github.com/afreidah/vagabond/internal/testkit"
 )
 
 // -------------------------------------------------------------------------
@@ -546,6 +551,57 @@ func TestInputsAreIndependent(t *testing.T) {
 
 	if got := r.Inputs(job.DefaultNamespace, nil)[0].Capabilities.Drivers[0]; got != job.DriverContainer {
 		t.Errorf("mutating one input changed the registry: driver = %q", got)
+	}
+}
+
+// vault = true admits a task with a vault block on the provider and on each
+// node of a pool, which admission judges alone; without it the task is refused.
+func TestInputsCarryTheVaultOptIn(t *testing.T) {
+	t.Parallel()
+
+	listener := testkit.Loopback(t)
+	conns := nodes.New(nil)
+
+	go func() { _ = conns.Serve(t.Context(), listener, nil) }()
+
+	r, diags := New(t.Context(), &config.File{Providers: []config.Provider{
+		{Name: "cloud", Type: TypeFakeContainer, Vault: true},
+		{Name: "homelab", Type: pool.TypeContainerd, Vault: true},
+		{Name: "plain", Type: TypeFakeContainer},
+	}}, WithNodes(conns))
+	if diags.HasErrors() {
+		t.Fatalf("building registry failed: %s", diags.Error())
+	}
+
+	// A real agent joins the pool, so its node is a member of the live snapshot.
+	agenttest.Run(t, &agent.Config{Server: listener.Addr().String(), Pool: "homelab", Name: "box1"},
+		fingerprint.Node{Architecture: "amd64", CPU: 8000, Memory: 4096}, &executortest.Fake{})
+
+	testkit.Eventually(t, 5*time.Second, "box1 to join", func() bool {
+		_, ok := conns.Get("box1")
+
+		return ok
+	})
+
+	if err := r.Refresh(t.Context()); err != nil {
+		t.Fatalf("refresh failed: %s", err)
+	}
+
+	req := &scheduler.Request{Task: &job.Task{Name: "deploy", Driver: job.DriverContainer, Vault: &job.Vault{}}}
+	result := scheduler.Admit(req, r.Inputs(job.DefaultNamespace, nil))
+
+	var admitted []string
+	for i := range result.Candidates {
+		admitted = append(admitted, result.Candidates[i].Provider+"/"+result.Candidates[i].Node)
+	}
+
+	if diff := cmp.Diff([]string{"cloud/", "homelab/box1"}, admitted); diff != "" {
+		t.Errorf("candidates mismatch (-want +got):\n%s", diff)
+	}
+
+	if len(result.Rejections) != 1 || result.Rejections[0].Provider != "plain" ||
+		result.Rejections[0].Reason != scheduler.ReasonVaultUnsupported {
+		t.Errorf("rejections = %+v, want plain refused with %s", result.Rejections, scheduler.ReasonVaultUnsupported)
 	}
 }
 

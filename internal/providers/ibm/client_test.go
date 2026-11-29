@@ -152,7 +152,7 @@ func TestSession_TokenMissing(t *testing.T) {
 func TestNewSession_RejectsAnEmptyKey(t *testing.T) {
 	t.Parallel()
 
-	if _, err := newSession(t.Context(), iamEndpoint, []byte(" \n")); !errors.Is(err, ErrNoCredential) {
+	if _, err := newSession(t.Context(), iamEndpoint, nil); !errors.Is(err, ErrNoCredential) {
 		t.Fatalf("newSession() = %v, want ErrNoCredential", err)
 	}
 }

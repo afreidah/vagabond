@@ -162,9 +162,10 @@ Returned from constants on every refresh. No API call is made, so a
 | `provider.max_cpu` | `8000` (8 vCPU) | `MaxResources.CPU` |
 | `provider.max_memory` | `32768` (32 GiB) | `MaxResources.Memory` |
 | `provider.max_duration` | `24h0m0s` | `MaxDuration` |
-| `provider.internet` | `true` | `InternetEgress` |
-| `provider.private_network` | `false` | `PrivateNetwork` |
-| `provider.arbitrary_images` | `true` | `ArbitraryImages` |
+| `provider.internet` | `true` | `Features`, `FeatureInternetEgress` |
+| `provider.private_network` | `false` | `Features`, `FeaturePrivateNetwork` |
+| `provider.arbitrary_images` | `true` | `Features`, `FeatureArbitraryImages` |
+| `provider.vault` | `true` when the provider block sets `vault = true` | `Features`, `FeatureVault` |
 | `provider.estimated_cost` | `0` | `EstimatedCost` |
 
 Admission rejects a task above these limits before anything is submitted, with
@@ -219,7 +220,7 @@ argument in `args`.
 | `resources.cpu` (millicores) | `template.template.containers[0].resources.limits.cpu` | Rounded **up** to whole vCPU, minimum 1: `250` becomes `1`, `1500` becomes `2` |
 | `resources.memory` (MiB) | `...limits.memory` | `<n>Mi`, unchanged |
 | `timeout` | `template.template.timeout` | Whole seconds, e.g. `1200s` |
-| `env` block and `meta` | `containers[0].env` | Sorted by name |
+| `env` block, `meta` and rendered templates | `containers[0].env` | Literal values, sorted by name |
 | `working_directory` | `containers[0].workingDir` | Omitted when unset, leaving the image's |
 | none | `template.taskCount` | Always `1` |
 | none | `template.template.maxRetries` | Always `0` |
@@ -238,9 +239,19 @@ so these defaults apply only when the field is omitted.
 
 **Environment:** the task's `env` block plus one `VAGABOND_META_<KEY>` variable
 per job `meta` key, with an `env` entry winning over a metadata variable of the
-same name. Validation refuses an `env` value that is not a string; one that
+same name, and what its [templates](../job-specification.md#template-block)
+rendered over both. Validation refuses an `env` value that is not a string; one that
 still fails to evaluate fails the submission as `internal`, never a container
 with no environment.
+
+**Secrets:** a rendered Vault secret is a literal value in the execution's
+Job, as every variable is. Google's documentation says environment variables
+are visible to anyone with project Viewer permissions or more, and
+`gcloud run jobs describe` prints them. The Job is deleted by `Release`, or
+by a cancel ([Cleanup](#cleanup)). Creating it is an Admin Activity audit log
+entry, kept 400 days; Google does not document whether that entry records the
+container's environment. Set `vault = true` on the provider only where that
+is acceptable ([Configuration](../configuration.md#vault-secrets)).
 
 **Retries:** `maxRetries` is always `0`. Cloud Run's default of 3 would run a
 failing task up to four times and bill each run while the ledger records one
