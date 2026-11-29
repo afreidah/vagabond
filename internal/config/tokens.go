@@ -14,7 +14,6 @@ package config
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"github.com/hashicorp/hcl/v2"
 
@@ -136,15 +135,15 @@ func (t *Token) validate(declared map[string]bool) hcl.Diagnostics {
 // SECRET
 // -------------------------------------------------------------------------
 
-// Secret reads the token's secret with surrounding whitespace removed, so a
-// file written with echo works, and refuses one shorter than MinTokenBytes.
+// Secret reads the token's secret, trimmed as every credential is, and
+// refuses one shorter than MinTokenBytes.
 func (t *Token) Secret(ctx context.Context) (string, error) {
 	raw, err := t.Credentials.Resolve(ctx)
 	if err != nil {
 		return "", fmt.Errorf("token %q: %w", t.Name, err)
 	}
 
-	secret := strings.TrimSpace(string(raw))
+	secret := string(raw)
 	if len(secret) < MinTokenBytes {
 		return "", fmt.Errorf("token %q: the secret is %d bytes, and must be at least %d",
 			t.Name, len(secret), MinTokenBytes)

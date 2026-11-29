@@ -47,7 +47,7 @@
     <!-- Admission -->
     <rect x="300" y="40" width="280" height="376" rx="30" class="core"/>
     <text x="440" y="84" text-anchor="middle" class="micro">ADMISSION</text>
-    <text x="440" y="122" text-anchor="middle" class="label" style="font-size:24px">13 checks</text>
+    <text x="440" y="122" text-anchor="middle" class="label" style="font-size:24px">14 checks</text>
     <g class="small" text-anchor="middle" style="fill:#f8fafc">
       <text x="440" y="172">policy</text>
       <text x="440" y="198">availability</text>

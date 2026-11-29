@@ -26,3 +26,11 @@ type Disabled struct {
 	At time.Time
 	By string
 }
+
+// SigningKey is one of the server's identity signing keys: its ID, when it was
+// made, and its private key as PKCS#8 DER.
+type SigningKey struct {
+	ID      string
+	Created time.Time
+	Private []byte
+}

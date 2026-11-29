@@ -152,9 +152,10 @@ Returned from constants on every refresh. No API call is made, so a
 | `provider.max_cpu` | `12000` (12 vCPU) | `MaxResources.CPU` |
 | `provider.max_memory` | `45776` (48 GB) | `MaxResources.Memory` |
 | `provider.max_duration` | `24h0m0s` | `MaxDuration` |
-| `provider.internet` | `true` | `InternetEgress` |
-| `provider.private_network` | `false` | `PrivateNetwork` |
-| `provider.arbitrary_images` | `true` | `ArbitraryImages` |
+| `provider.internet` | `true` | `Features`, `FeatureInternetEgress` |
+| `provider.private_network` | `false` | `Features`, `FeaturePrivateNetwork` |
+| `provider.arbitrary_images` | `true` | `Features`, `FeatureArbitraryImages` |
+| `provider.vault` | `true` when the provider block sets `vault = true` | `Features`, `FeatureVault` |
 | `provider.estimated_cost` | `0` | `EstimatedCost` |
 
 Admission rejects a task above these limits before anything is submitted, with
@@ -208,7 +209,7 @@ hold a line break; see [Command line](#command-line).
 | `resources.cpu` and `resources.memory` | `scale_cpu_limit`, `scale_memory_limit` | Rounded **up** to a valid size; see below |
 | The size | `scale_ephemeral_storage_limit` | The size's memory, at least `0.4G`; see below |
 | `timeout` | `scale_max_execution_time` | Whole seconds, rounded **up**, at least 1 |
-| `env` block and `meta` | `run_env_variables` | Each `type: literal`, escaped, sorted by name, then any carried variables |
+| `env` block, `meta` and rendered templates | `run_env_variables` | Each `type: literal`, escaped, sorted by name, then any carried variables |
 | none | `run_mode` | Always `task` |
 | none | `scale_array_spec` | Always `"0"`: one instance |
 | none | `scale_retry_limit` | Always `0`, always sent |
@@ -232,8 +233,18 @@ that can call Code Engine's own API in the project. `none` gives it nothing, as
 Cloud Run's runtime service account holds nothing.
 
 **Environment:** the task's `env` block plus one `VAGABOND_META_<KEY>` variable
-per job `meta` key, exactly as on [Cloud Run](cloud-run.md#job-spec-fields).
-One that fails to evaluate fails the submission as `internal`.
+per job `meta` key, and what its
+[templates](../job-specification.md#template-block) rendered, exactly as on
+[Cloud Run](cloud-run.md#job-spec-fields). One that fails to evaluate fails
+the submission as `internal`.
+
+**Secrets:** a rendered Vault secret is a literal value in the job run's
+`run_env_variables`, readable through the Code Engine API until `Release`, or
+a cancel, deletes the run ([Cleanup](#cleanup)). IBM's documentation says the
+`requestData` of Code Engine's activity tracking events includes the request
+body, so an event for the request that created the run may hold it as well.
+Set `vault = true` on the provider only
+where that is acceptable ([Configuration](../configuration.md#vault-secrets)).
 
 **Not translated:** `source`, `working_directory`, `network` and `execution`
 blocks are not sent. `network` and `execution.architecture` are enforced by

@@ -1,7 +1,7 @@
 ---
 title: "Architecture"
 seoTitle: "Architecture: Components, Pipeline and Packages"
-description: "Vagabond's components, the stages a task passes through and the package that owns each, the lint-enforced package boundaries, and where state lives."
+description: "Vagabond's components, the stages a task passes through and the package that owns each, the lint-enforced package boundaries, workload identity, and where state lives."
 weight: 120
 ---
 
@@ -22,7 +22,7 @@ Interactive version, with notes on each component:
 | Server | `vagabond server` | Serves the HTTP API on `127.0.0.1:4747` and accepts agents on `127.0.0.1:4748`. Holds the provider registry, admits and ranks tasks, runs dispatches, keeps the quota ledger, and runs the [background services](background-services.md). |
 | CLI | `vagabond job ...`, `execution ...`, `node ...`, `provider ...` | Validates job files locally, then calls the server's [API](api.md). Holds no state. See the [CLI reference](cli.md). |
 | Agent | `vagabond agent` | Runs on a node apart from the server. Dials the server, reports the node's architecture, CPU, memory and executors, and runs the tasks placed on it in containerd, or in Firecracker microVMs through [vagabond-firecracker](firecracker.md). See [Agent](agent.md). |
-| Store | Postgres or CockroachDB | Holds registered jobs, dispatches and their leases, executions, and quota usage and reservations. Replaced by in-memory stores under `-dev`. See [Database](database.md). |
+| Store | Postgres or CockroachDB | Holds registered jobs, dispatches and their leases, executions, quota usage and reservations, and the identity signing keys. Replaced by in-memory stores under `-dev`. See [Database](database.md). |
 | Providers | `provider` blocks in [configuration](configuration.md) | Plugins that run tasks on a backend: `cloud-run`, `cloud-build`, `code-engine`, `lambda`, `oci-functions`, `containerd` and `firecracker` (agent nodes), and the `fake-container`, `fake-function` and `fake-worker` test providers. |
 
 **Connections:**
@@ -36,6 +36,10 @@ Interactive version, with notes on each component:
   agent over a connection the agent dialed. The connection closing is the
   liveness signal.
 - Server to cloud providers: each provider's own SDK, only inside its plugin.
+- Server to Vault, with a `vault` block: `hashicorp/vault/api`, to log a task
+  in, read its secrets and revoke its token at submit. Vault to server:
+  `GET /.well-known/jwks.json`, the keys it verifies task identities against
+  ([Workload identity](#workload-identity)).
 
 ## Pipeline
 
@@ -49,10 +53,10 @@ Interactive version, with notes on each stage:
 | Parse and validate | `jobspec` | Decode HCL, substitute `${meta.*}`, check rules, report diagnostics against source lines |
 | Load | `jobs` | Load a job for `run`, `register` or `dispatch`; check dispatch metadata against `parameterized`; store and version registered jobs |
 | Begin | `dispatch` | Record the dispatch as `running`, leased to this server |
-| Admission | `scheduler` | Run 13 checks in 4 tiers against every provider; each rejection carries a reason code |
+| Admission | `scheduler` | Run 14 checks in 4 tiers against every provider; each rejection carries a reason code |
 | Ranking | `scheduler` | Score each candidate with `headroom`, any affinities and, under `weighted` tiers, `tier`; the score is their mean. Under `strict` tiers candidates order by tier, then score |
 | Reserve | `dispatch`, `ledger` | Charge the task's declared worst case against every pool it meters, provider total and namespace share; a refusal moves to the next candidate without spending a retry |
-| Submit | `dispatch`, `providers/*` | Start an [execution runner](dispatch.md#execution-runners), which hands the task to the plugin under a fresh execution ID |
+| Submit | `dispatch`, `render`, `providers/*` | Start an [execution runner](dispatch.md#execution-runners), which renders the task's templates, logging in to Vault for a task with a `vault` block, then hands the task to the plugin under a fresh execution ID |
 | Watch | `dispatch` | Poll status from 2 s backing off to 15 s; a synchronous submission returns its result from `Submit` and is not polled |
 | Collect | `dispatch` | Read the result and capture the output into the store, recorded in one write. The task gets its answer here, or earlier when the execution goes `lost` or `Submit` fails |
 | Reroute | `dispatch` | On an `infrastructure` failure, move to the next ranked provider within the task's `retry` budget, while the runner finishes the steps below in the background |
@@ -86,11 +90,12 @@ Every package under `internal/`. `cmd/vagabond` only calls `cli.Run`.
 | `api` | HTTP API request and response bodies, and the client the CLI uses |
 | `backoff` | The doubling wait and context-aware sleep every retry loop uses: status polls, reroutes, store writes, releases, serialization retries, agent reconnects and accepts |
 | `cli` | Every command, `server` and `agent` included |
-| `config` | Operator configuration: providers, pools, namespaces, `scheduling`, `store`, `server`; credential sources; config file discovery |
+| `config` | Operator configuration: providers, pools, namespaces, `scheduling`, `store`, `server` and its `vault` block; credential sources; config file discovery |
 | `dispatch` | Begin, reserve, reroute; execution runners (submit, watch, collect, settle, release); leases, cancels through the lease, resumption, reaping, the credential retry |
 | `execution` | Execution and dispatch IDs, records, and the execution state machine |
+| `identity` | Workload identity: the signing keys, read from the store and rotated on a schedule, the token signed for a task at submit, and the key set Vault verifies it against |
 | `integration` | End-to-end tests: a real server on Postgres with fake providers (build tag `integration`) |
-| `job` | The provider-independent workload model: tasks, drivers, resources, routing |
+| `job` | The provider-independent workload model: tasks, drivers, resources, routing, the `vault` and `template` blocks, and the task's environment |
 | `jobs` | Registered jobs and versions, and the shared loading for run, register and dispatch |
 | `jobspec` | Parses `.vagabond.hcl` files, substitutes metadata, validates |
 | `ledger` | Quota reservations and settlement over a store, and the usage snapshot admission reads |
@@ -107,18 +112,20 @@ Every package under `internal/`. `cmd/vagabond` only calls `cli.Run`.
 | `providers/pool` | The `containerd` and `firecracker` providers: container tasks on a pool of agent nodes, as containers or in microVMs |
 | `ptr` | Helpers for reading optional specification fields |
 | `quota` | Pool budgets, meters and periods, and arithmetic over usage |
-| `registry` | Builds providers from configuration and holds their capability snapshots; resolves a provider's credential again after a 401 or 403 |
+| `registry` | Builds providers from configuration and holds their capability snapshots, adding the Vault feature to a provider with `vault = true` and to each of its nodes; resolves a provider's credential again after a 401 or 403 |
+| `render` | Renders a task's templates at submit, logging in to Vault for a task with a `vault` block and revoking the login after; every error rebuilt so it quotes no value |
 | `rest` | The one JSON-over-HTTP request path, for the API client, Cloud Run, Cloud Build, Code Engine and IBM IAM: a refusal kept with its status and body for the caller to classify, told apart from no answer |
 | `scheduler` | Admission and ranking |
 | `server` | HTTP routes, followed output read from the store, agent connections, dispatches in the background, upkeep timers, lifecycle |
 | `state` | Errors and records shared by every store |
-| `state/memory` | In-memory job, execution and disabled provider stores for `-dev` and tests |
+| `state/memory` | In-memory job, execution, disabled provider and signing key stores for `-dev` and tests |
 | `state/postgres` | Postgres and CockroachDB store: migrations, jobs, dispatches, executions, quota |
 | `state/postgres/pgtest` | Starts Postgres and CockroachDB containers for integration tests |
 | `state/postgres/sqlc` | Query code generated by sqlc |
 | `state/statetest` | The rules every store keeps, run against the memory and Postgres stores |
 | `tlsconfig` | TLS for both server listeners and both clients: TLS 1.3, CA files or directories, client certificate verification |
 | `tlsconfig/tlstest` | Mints a CA and the server and client certificates it signs, for tests |
+| `vault` | The server's Vault client, built from the `vault` block alone: a login with a task's identity, reads as that login, and its revocation |
 | `version` | Build version, printed by `vagabond -version` and sent by the agent when it registers |
 
 ## Enforced boundaries
@@ -156,6 +163,7 @@ result.
 | Healthy | Whether the provider answered its last refresh; for a `containerd` or `firecracker` provider, whether any node in its pool running its executor is connected, read on every plan | With capabilities |
 | Tags | `meta` in the `provider` block, as `provider.meta.*` | Fixed at startup |
 | Tier | `tier` in the `provider` block | Fixed at startup |
+| Vault | `vault` in the `provider` block, added to its capabilities and each node's as `provider.vault` | Fixed at startup |
 | Quota limits, provider total and namespace share | `pool` blocks in the `provider` block, `quota` blocks in the `namespace` block | Fixed at startup |
 | Quota usage, provider total and namespace share | The ledger's snapshot of the store | Every 15 seconds, and before admitting each task at dispatch |
 
@@ -243,15 +251,16 @@ One server process runs these concurrently:
 | Execution runner | One per execution not yet released | Submits, watches, collects, settles and releases one execution; the only writer of its record |
 | Output capture | One per running execution on a `LogCapturer` provider, with one storing what arrived every second | Copies the provider's output into the store from submission until the runner collects it |
 | Lease renewal | One per dispatch not yet done | Renews the dispatch lease every 20 seconds; the lease runs 60 seconds |
-| Upkeep | Seven loops until shutdown | Capability refresh (1 min), usage refresh (15 s), disabled provider read (5 s), reservation reaping (5 min), lapsed-lease claiming (30 s), output retention (1 h), periodic launches (at each launch, 1 min at most) |
+| Upkeep | Seven loops until shutdown, eight with a `vault` block | Capability refresh (1 min), usage refresh (15 s), disabled provider read (5 s), reservation reaping (5 min), lapsed-lease claiming (30 s), output retention (1 h), periodic launches (at each launch, 1 min at most), and with a `vault` block signing key refresh (10 min) |
 
 **Startup order:** load configuration, build the registry and refresh every
-provider, open, migrate and verify the store and read quota usage into the
-ledger (or build memory stores under `-dev`), load the API certificate, start
-accepting agents, listen on the API address, read which providers are
-disabled, claim dispatches with lapsed leases and resume each in the
-background, reap stale reservations, then start upkeep, with the first pass of
-periodic launches at once, and serve HTTP.
+provider, read the token secrets and build the Vault client, open, migrate and
+verify the store and read quota usage into the ledger (or build memory stores
+under `-dev`), load the API certificate, start accepting agents, listen on the
+API address, read which providers are disabled, read the signing keys, claim
+dispatches with lapsed leases and resume each in the background, reap stale
+reservations, then start upkeep, with the first pass of periodic launches at
+once, and serve HTTP.
 
 **Shutdown:** on SIGINT or SIGTERM the server stops accepting requests and gives
 in-flight ones 10 seconds to finish. Running dispatches are not cancelled; their
@@ -264,6 +273,76 @@ session is closed; agents reconnect with backoff.
 Intervals, locks and failure handling for every loop are in
 [Background services](background-services.md).
 
+## Workload identity
+
+A server with a [`vault` block](configuration.md#vault-block) proves to Vault
+which task is logging in with a token it signs itself. Vault's JWT auth method
+verifies the token against the keys the server publishes at
+`GET /.well-known/jwks.json` ([API](api.md#read-the-signing-keys)), and a
+Vault role and policy decide what the task may read
+([Deployment](deployment.md#reading-secrets-from-vault)). Nothing is
+configured or pasted: the server makes its own keys.
+
+### Signing keys
+
+| | |
+|---|---|
+| Algorithm | RSA-2048, signing RS256 |
+| Key ID | The public key's RFC 7638 thumbprint (SHA-256, base64url) |
+| Kept in | The store's `signing_keys` table, shared by every server ([Database](database.md#signing_keys)); in memory under `-dev`, so a restart makes a new key |
+| Read | At startup before serving, then every 10 minutes |
+| Rotated | Once the newest key is older than 30 days, at the next read |
+| Retired | Once the key after it is more than a day old |
+| At rest | Unencrypted, as Nomad's default keyring keeps its keys; anyone who can read the table can sign tokens Vault accepts |
+
+Each read lists the keys newest first. When the store holds none, or the
+newest is due, the server makes a key and stores it in one serializable
+transaction that inserts it only while no key younger than 30 days exists, so
+servers rotating together store one key between them, and lists the keys
+again. It then deletes every key older than the newest key that is more than
+a day old, and keeps the rest in memory to sign with and publish. A read that
+fails keeps the keys last read, logged at warn as `upkeep task failed` with
+`task=reading and rotating the signing keys`.
+
+A server signs with the newest key at least 10 minutes old, the interval
+every server reads at, so every server sharing the store publishes a key
+before any signs with it, whichever server Vault fetches the key set from.
+With no key that old, as in a store just made, it signs with the oldest. A
+replaced key stops signing 10 minutes after its successor is made and stays
+published for a day after that, far longer than any token it signed lives.
+
+### Identity token
+
+Signed at each submission of a task with a `vault` block, retries and
+reroutes included, since each is a new execution.
+
+| Part | Value |
+|---|---|
+| Header | `alg` `RS256`, `typ` `JWT`, `kid` the signing key's ID |
+| `sub` | `<namespace>:<job>:<task>` |
+| `aud` | `vault.io`, which the Vault role must bind |
+| `iat`, `nbf` | When it was signed |
+| `exp` | 15 minutes after |
+| `vagabond_namespace`, `vagabond_job`, `vagabond_task` | The task's namespace, job and name |
+| `vagabond_execution` | The execution ID being submitted |
+
+There is no `iss` claim, so the auth method sets no `bound_issuer`. The token
+is sent to Vault once, in the login, and is neither stored nor logged.
+
+```json
+{
+  "aud": "vault.io",
+  "exp": 1795614300,
+  "iat": 1795613400,
+  "nbf": 1795613400,
+  "sub": "ci:build:build",
+  "vagabond_execution": "01926f3d-1a2b-7e05-a3d4-8b6c1e9f2a70",
+  "vagabond_job": "build",
+  "vagabond_namespace": "ci",
+  "vagabond_task": "build"
+}
+```
+
 ## Where state lives
 
 | State | Location | Survives a restart |
@@ -274,7 +353,10 @@ Intervals, locks and failure handling for every loop are in
 | Execution output, up to `max_log_mib` each, for `log_retention` | Store (`execution_logs`) | Yes, except under `-dev` |
 | Quota usage and open reservations | Store (`quota_usage`, `quota_reservations`) | Yes, except under `-dev` |
 | Providers disabled through the API | Store (`disabled_providers`), read into the registry every 5 seconds | Yes, except under `-dev` |
+| Identity signing keys | Store (`signing_keys`), read into the keyring at startup and every 10 minutes | Yes, except under `-dev`, where a restart makes a new key |
+| Rendered template values, a task's Vault token | Server memory, for one submission | No; never stored |
 | Capability snapshots and health | Server memory (registry) | No; rebuilt by the startup refresh |
+| Signing keys last read | Server memory (keyring) | No; re-read from the store at startup |
 | Quota usage snapshot | Server memory (ledger) | No; re-read from the store at startup |
 | Connected agent nodes | Server memory (`nodes`) | No; agents reconnect with backoff from 1 to 30 seconds and re-report |
 | Workloads on a node | containerd and vagabond-firecracker on the node, reported by the agent | Yes, on the node |

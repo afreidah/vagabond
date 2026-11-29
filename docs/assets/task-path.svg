@@ -21,7 +21,7 @@
     <g text-anchor="middle">
       <text x="150" y="100" class="label">Job file</text><text x="150" y="124" class="small">HCL, meta.* substituted</text>
       <text x="430" y="100" class="label">Validate</text><text x="430" y="124" class="small">line and column</text>
-      <text x="710" y="100" class="label">Admission</text><text x="710" y="124" class="small">13 checks, 4 tiers</text>
+      <text x="710" y="100" class="label">Admission</text><text x="710" y="124" class="small">14 checks, 4 tiers</text>
       <text x="990" y="100" class="label">Ranking</text><text x="990" y="124" class="small">scored, one selected</text>
     </g>
 

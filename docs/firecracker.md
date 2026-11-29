@@ -238,7 +238,7 @@ The workload is the request's `process`:
 | Field | Effect |
 |---|---|
 | `args` | The first is the program, the rest its arguments. A program without a `/` is looked up in the `PATH` that `env` sets, so give one or an absolute path. |
-| `env` | The whole environment; nothing is inherited from `vagabond-init` |
+| `env` | The whole environment, rendered [templates](job-specification.md#template-block) included; nothing is inherited from `vagabond-init` |
 | `working_dir` | Where it starts; `/` when empty. One the image lacks is made, parents included, owned by root with mode `0755`, so a non-root user can enter it but not write to it. |
 | `uid`, `gid`, `additional_gids` | The user and groups it runs as: the image's `USER` as the agent resolves it, root when the image names none. The groups are set first, then the group, then the user. |
 
@@ -584,6 +584,11 @@ for a call before `Start`, `Internal` for anything else.
   boundary is the microVM and the network rules in [Networking](#networking).
 - Output past `--max-log-mib` loses its front, so a workload's log takes at
   most that, plus a 256 KiB chunk, of the filesystem `--state-dir` is on.
+- A workload's environment, rendered Vault secrets included, is kept in the
+  spec of the container the agent makes in containerd for the image's
+  snapshot, readable by root on the node until `Release` deletes it. The
+  daemon passes it to the guest over vsock; its records under `--state-dir`
+  do not hold it.
 - Run one daemon per node. A second removes the first's socket as it starts,
   and both then follow the same microVMs, splitting their output.
 

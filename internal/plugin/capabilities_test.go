@@ -64,8 +64,7 @@ func TestCapabilities_CloneCopiesScalars(t *testing.T) {
 		MaxResources:     Limits{CPU: new(2000), Memory: new(4096)},
 		MaxDuration:      15 * time.Minute,
 		DefaultResources: Resources{CPU: 1000, Memory: 1024},
-		InternetEgress:   true,
-		ArbitraryImages:  true,
+		Features:         FeatureInternetEgress | FeatureArbitraryImages,
 		ObservedAt:       observed,
 	}
 
@@ -82,8 +81,8 @@ func TestCapabilities_CloneCopiesScalars(t *testing.T) {
 		t.Error("changing the clone's CPU limit changed the original's")
 	}
 
-	if !clone.ObservedAt.Equal(observed) || clone.InternetEgress != true {
-		t.Error("clone lost an observation or a flag")
+	if !clone.ObservedAt.Equal(observed) || clone.Features != original.Features {
+		t.Error("clone lost an observation or a feature")
 	}
 }
 
@@ -121,7 +120,7 @@ func TestCloudContainer(t *testing.T) {
 		t.Errorf("default resources = %+v, want %+v", caps.DefaultResources, testCloud.Default)
 	}
 
-	if !caps.InternetEgress || !caps.ArbitraryImages || caps.PrivateNetwork || caps.Isolation != IsolationVM ||
+	if caps.Features != FeatureInternetEgress|FeatureArbitraryImages || caps.Isolation != IsolationVM ||
 		caps.ObservedAt.Before(before) {
 		t.Errorf("capabilities = %+v", caps)
 	}
@@ -143,6 +142,20 @@ func TestCloudContainer_SharesNothing(t *testing.T) {
 // -------------------------------------------------------------------------
 // QUERIES
 // -------------------------------------------------------------------------
+
+// Has asks for every feature named at once: a set carries all of them or does
+// not, and asking for none is always met.
+func TestFeatures_Has(t *testing.T) {
+	set := FeatureInternetEgress | FeatureVault
+
+	if !set.Has(FeatureInternetEgress|FeatureVault) || !set.Has(0) {
+		t.Errorf("%b does not have what it carries", set)
+	}
+
+	if set.Has(FeatureVault | FeaturePrivateNetwork) {
+		t.Errorf("%b has a feature it lacks", set)
+	}
+}
 
 // A task's own size wins, and what it leaves zero takes the provider default.
 func TestCapabilities_Sized(t *testing.T) {

@@ -1,11 +1,11 @@
 ---
 title: "Task Path"
 linkTitle: "Task Path"
-description: "Interactive diagram of one run of a job, from the request through admission, ranking, quota reservation, the execution runner's submission, watching, settlement and release, and rerouting."
+description: "Interactive diagram of one run of a job, from the request through admission, ranking, quota reservation, the execution runner's template rendering, submission, watching, settlement and release, and rerouting."
 weight: 2
 ---
 
-One run of a job, from the request to the dispatch's ending. Tasks run one at a time in declaration order, and each is admitted, ranked and reserved, then handed to an execution runner that submits and watches it; an `infrastructure` failure moves the task to the next ranked provider within its retry budget. The task takes the runner's first answer, the runner settles and releases after, and the dispatch is done once every runner is. **Hover over any component** for implementation details.
+One run of a job, from the request to the dispatch's ending. Tasks run one at a time in declaration order, and each is admitted, ranked and reserved, then handed to an execution runner that renders its templates, submits and watches it; an `infrastructure` failure moves the task to the next ranked provider within its retry budget. The task takes the runner's first answer, the runner settles and releases after, and the dispatch is done once every runner is. **Hover over any component** for implementation details.
 
 {{< diagram >}}
 
@@ -22,7 +22,7 @@ window.vagabondDiagram = {
     '    BEGIN -->|dispatch ID returned| TASK{Next task}:::decision',
     '',
     '    TASK -->|lease taken| LEASELOST[ErrLeaseLost<br>no ending written]:::reject',
-    '    TASK -->|in declaration order| ADMIT[Admission<br>13 checks]:::filter',
+    '    TASK -->|in declaration order| ADMIT[Admission<br>14 checks]:::filter',
     '    ADMIT -->|no candidates| NOCAND[ErrNoCandidates]:::reject',
     '    ADMIT -->|candidates| RANK[Ranking<br>tier and score]:::process',
     '    RANK --> CAND{Next ranked<br>candidate?}:::decision',
@@ -35,7 +35,9 @@ window.vagabondDiagram = {
     '    PENDING -->|first submission| RUNNER',
     '    PENDING -->|later submission| BACKOFF[Retry backoff<br>5s doubling to 30s]:::process',
     '    BACKOFF --> RUNNER[Execution runner<br>under the lease]:::process',
-    '    RUNNER --> SUBMIT[Submit<br>fresh execution ID]:::process',
+    '    RUNNER --> RENDER[Render templates<br>Vault login, once]:::process',
+    '    RENDER -->|fails: internal| CLASSIFY',
+    '    RENDER --> SUBMIT[Submit<br>fresh execution ID]:::process',
     '',
     '    SUBMIT -->|Submit fails| CLASSIFY',
     '    SUBMIT --> SYNC{Synchronous?}:::decision',
@@ -107,7 +109,7 @@ window.vagabondDiagram = {
     ADMIT: {
       title: 'Admission',
       badge: 'filter', badgeText: 'scheduler',
-      body: '<p><code>RunTask</code> builds the request, evaluating the driver config&rsquo;s image against the metadata, re-reads quota usage from the store, then calls <code>scheduler.Admit</code>: 13 checks in 4 tiers (policy, availability, mismatch, capacity) against every configured provider. A failed usage read keeps the last snapshot; the reservation is what enforces the limit.</p><p>It is the same <code>Admit</code> and <code>Rank</code> that <code>job plan</code> calls, so a plan and a run cannot drift apart. Each task is admitted when it runs, against what earlier tasks charged.</p><p><a href="../admission/">Admission and ranking diagram &rarr;</a></p>'
+      body: '<p><code>RunTask</code> builds the request, evaluating the driver config&rsquo;s image against the metadata, re-reads quota usage from the store, then calls <code>scheduler.Admit</code>: 14 checks in 4 tiers (policy, availability, mismatch, capacity) against every configured provider. A failed usage read keeps the last snapshot; the reservation is what enforces the limit.</p><p>It is the same <code>Admit</code> and <code>Rank</code> that <code>job plan</code> calls, so a plan and a run cannot drift apart. Each task is admitted when it runs, against what earlier tasks charged.</p><p><a href="../admission/">Admission and ranking diagram &rarr;</a></p>'
     },
     NOCAND: {
       title: 'ErrNoCandidates',
@@ -144,10 +146,15 @@ window.vagabondDiagram = {
       badge: 'process', badgeText: 'per execution',
       body: '<p>One goroutine per execution, started under the dispatch&rsquo;s lease and the only writer of its record. It takes the execution through submit, watch, collect, settle and release, and each step leaves a mark on the record: a state past <code>pending</code>, the terminal state with <code>logs_at</code>, no reservation, <code>released_at</code>. A runner restored after a claim starts at the first step not done.</p><p>The attempt waits for the runner&rsquo;s first answer: once the execution is terminal and collected, lost, or failed to submit. Settling and releasing follow, so a reroute does not wait on them.</p><p>Every write the runner makes applies only while the dispatch&rsquo;s owner and epoch match and it is not done. A refused write means another server claimed the dispatch: the runner stops and makes no further provider call. Any other store failure is retried, 250ms doubling to 10s, until the write lands; the runner does not move on before it does.</p><p class="dg-metric">Log (warn): store write failed, retrying</p><p><a href="../background-services/">Background services diagram &rarr;</a></p>'
     },
+    RENDER: {
+      title: 'Render Templates',
+      badge: 'process', badgeText: 'render',
+      body: '<p>Before <code>Submit</code>, the runner renders the task&rsquo;s <code>template</code> blocks, once per submission and outside the credential retry, so a <code>Submit</code> made again on a refreshed credential sends the same values. A task without templates skips this.</p><p>With a <code>vault</code> block, the server signs the execution an RS256 identity token (<code>sub</code> <code>namespace:job:task</code>, audience <code>vault.io</code>, 15 minutes), logs in at the JWT auth method with it, reads each <code>secret</code> as that login, and revokes the Vault token however the render ends, on a context of its own with a 10s timeout. Each Vault call has 30s.</p><p>The output is read as <code>KEY=value</code> lines and laid over the <code>env</code> block and <code>VAGABOND_META_*</code> on this submission&rsquo;s copy of the task only; no record, error or log line holds a value.</p><p>A render that fails is <code>internal</code>: the provider is not called, the attempt is recorded <code>failed</code>, its reservation is dropped, and the task stops without rerouting, so a Vault outage fails the run. Errors name the template, its line, or the Vault path and status.</p><p class="dg-metric">Log (warn): revoking a task&rsquo;s Vault token failed; it lasts until it expires</p><p><a href="../../docs/dispatch/#templates-and-vault">Dispatch: templates and Vault &rarr;</a></p>'
+    },
     SUBMIT: {
       title: 'Submit',
       badge: 'process', badgeText: 'providers/*',
-      body: '<p>The runner hands the task to the plugin under the execution ID with <code>Submit</code>; for a node of a <code>containerd</code> or <code>firecracker</code> provider, to the node&rsquo;s own provider, whose room was reserved before the record was written. A call rejected as unauthorized has its credential resolved again and is made once more.</p><p>Success records the provider ID and the state <code>Submit</code> reported, by way of <code>submitted</code>, in one write. A submission may report only <code>accepted</code>, <code>running</code>, <code>succeeded</code> or <code>failed</code>, and a terminal state only with a result; one that breaks this is an <code>internal</code> failure.</p><p>A failed <code>Submit</code> records the attempt <code>failed</code> with its failure class and answers at once. One classified <code>internal</code> ran nothing, and its reservation is dropped. Any other may have left a run behind: the runner asks the provider to <code>Cancel</code>, then asks <code>Status</code> once. A provider that never heard of it is charged nothing, one that gives times is charged for them, and one that cannot be asked is charged as reserved.</p><p><a href="../agents/">Agents and pools diagram &rarr;</a></p>'
+      body: '<p>The runner hands the task, with what its templates rendered, to the plugin under the execution ID with <code>Submit</code>; for a node of a <code>containerd</code> or <code>firecracker</code> provider, to the node&rsquo;s own provider, whose room was reserved before the record was written. A call rejected as unauthorized has its credential resolved again and is made once more. A <code>Submit</code> error has every rendered value of four bytes or more replaced with <code>[rendered]</code> before it is recorded or logged.</p><p>Success records the provider ID and the state <code>Submit</code> reported, by way of <code>submitted</code>, in one write. A submission may report only <code>accepted</code>, <code>running</code>, <code>succeeded</code> or <code>failed</code>, and a terminal state only with a result; one that breaks this is an <code>internal</code> failure.</p><p>A failed <code>Submit</code> records the attempt <code>failed</code> with its failure class and answers at once. One classified <code>internal</code> ran nothing, and its reservation is dropped. Any other may have left a run behind: the runner asks the provider to <code>Cancel</code>, then asks <code>Status</code> once. A provider that never heard of it is charged nothing, one that gives times is charged for them, and one that cannot be asked is charged as reserved.</p><p><a href="../agents/">Agents and pools diagram &rarr;</a></p>'
     },
     SYNC: {
       title: 'Synchronous?',
@@ -172,7 +179,7 @@ window.vagabondDiagram = {
     SETTLE: {
       title: 'Settle Quota',
       badge: 'storage', badgeText: 'ledger',
-      body: '<p>The runner&rsquo;s step after its answer, taken only while the execution still holds a reservation (<code>Ledger.Reserved</code>), so a restored runner never settles twice. The reservation is replaced with what the run cost, the first that applies:</p><p><b>Nothing ran</b> (a <code>Submit</code> refused as <code>internal</code>, or one the provider never heard of that was never seen running): dropped, charged nothing.<br><b>A result</b>: the platform&rsquo;s billed amount when it carries one (AWS Lambda), otherwise the declared CPU and memory over its duration.<br><b>Never answered</b> (still lost after 24 hours, or a failed <code>Submit</code> or a cancel after which <code>Status</code> cannot be asked and the record never saw a start): the declared shape over the declared timeout, as reserved.<br><b>Otherwise</b>: the declared shape over the time it was seen running, <code>StartedAt</code> to <code>EndedAt</code>; for a cancelled run, the times the provider gave, when it still knows the run.</p><p>The write is retried until the store takes it.</p><p><a href="../quotas/">Quota accounting diagram &rarr;</a></p>'
+      body: '<p>The runner&rsquo;s step after its answer, taken only while the execution still holds a reservation (<code>Ledger.Reserved</code>), so a restored runner never settles twice. The reservation is replaced with what the run cost, the first that applies:</p><p><b>Nothing ran</b> (templates that did not render, a <code>Submit</code> refused as <code>internal</code>, or one the provider never heard of that was never seen running): dropped, charged nothing.<br><b>A result</b>: the platform&rsquo;s billed amount when it carries one (AWS Lambda), otherwise the declared CPU and memory over its duration.<br><b>Never answered</b> (still lost after 24 hours, or a failed <code>Submit</code> or a cancel after which <code>Status</code> cannot be asked and the record never saw a start): the declared shape over the declared timeout, as reserved.<br><b>Otherwise</b>: the declared shape over the time it was seen running, <code>StartedAt</code> to <code>EndedAt</code>; for a cancelled run, the times the provider gave, when it still knows the run.</p><p>The write is retried until the store takes it.</p><p><a href="../quotas/">Quota accounting diagram &rarr;</a></p>'
     },
     RELEASE: {
       title: 'Release',
@@ -187,7 +194,7 @@ window.vagabondDiagram = {
     CLASSIFY: {
       title: 'Failure Class',
       badge: 'decision', badgeText: 'reroute',
-      body: '<p><code>plugin.Reroutable</code> reads the error&rsquo;s class. <code>infrastructure</code> is the provider failing to answer (a 5xx, 408 or 429, no pool node with room, a node gone), and the task moves to the next ranked candidate within the budget.</p><p><code>internal</code> is Vagabond&rsquo;s own fault (another 4xx, an incoherent submission) and would fail the same way on every provider, so the task stops. An error that is not a <code>*plugin.Error</code> is treated the same way.</p><p><a href="../../docs/dispatch/#failure-classes-and-rerouting">Dispatch: failure classes and rerouting &rarr;</a></p>'
+      body: '<p><code>plugin.Reroutable</code> reads the error&rsquo;s class. <code>infrastructure</code> is the provider failing to answer (a 5xx, 408 or 429, no pool node with room, a node gone), and the task moves to the next ranked candidate within the budget.</p><p><code>internal</code> is Vagabond&rsquo;s own fault (another 4xx, an incoherent submission, templates that did not render) and would fail the same way on every provider, so the task stops. An error that is not a <code>*plugin.Error</code> is treated the same way.</p><p><a href="../../docs/dispatch/#failure-classes-and-rerouting">Dispatch: failure classes and rerouting &rarr;</a></p>'
     },
     NEXTCAND: {
       title: 'Next Ranked Candidate',

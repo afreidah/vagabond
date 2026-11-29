@@ -85,7 +85,7 @@ server under a supervisor that restarts it.
 | Source | `internal/state/postgres/migrations/*.sql`, embedded in the binary |
 | Applied | At every `vagabond server` start, pending ones only |
 | Version table | `goose_db_version`, created by goose |
-| Expected version | `13` in this release (`SchemaVersion`) |
+| Expected version | `14` in this release (`SchemaVersion`) |
 | Connection | A separate `database/sql` connection opened from the DSN as written and closed after; the 5s `connect_timeout` default does not apply to it |
 
 After migrating, the server reads `MAX(version_id)` from `goose_db_version`
@@ -95,8 +95,8 @@ for:
 | Database version | Result |
 |---|---|
 | Equal | Starts |
-| Lower | Refuses: `older than the 12 this binary expects; a migration may have failed partway` |
-| Higher | Refuses: `newer than the 12 this binary expects; upgrade vagabond` |
+| Lower | Refuses: `older than the 14 this binary expects; a migration may have failed partway` |
+| Higher | Refuses: `newer than the 14 this binary expects; upgrade vagabond` |
 
 - There is no command to migrate down. The files carry `Down` sections, but
   the binary never runs them. Rolling back a release means restoring a backup
@@ -121,6 +121,7 @@ for:
 | 11 | `00011_execution_node.sql` | `executions.node`, `''` for existing rows |
 | 12 | `00012_disabled_providers.sql` | `disabled_providers`, empty |
 | 13 | `00013_periodic_jobs.sql` | `jobs.crons` (`'{}'` for existing rows), `time_zone` and `prohibit_overlap`; `periodic_launches`, empty; index `dispatches_running` |
+| 14 | `00014_signing_keys.sql` | `signing_keys`, empty |
 
 ## Schema
 
@@ -140,6 +141,7 @@ Interactive version, with columns and indexes on each table:
 | `quota_usage` | `(namespace, provider, pool, period)` | Settled usage per pool per period |
 | `quota_reservations` | `(execution_id, namespace, pool)` | Usage held by executions not yet settled |
 | `disabled_providers` | `name` | Providers an operator turned off with `provider disable`, with when and by whom |
+| `signing_keys` | `id` | The private keys the servers sign workload identity tokens with |
 | `goose_db_version` | goose's | Applied migrations |
 
 ### `jobs` and `job_versions`
@@ -278,11 +280,34 @@ the whole table at startup and every 5 seconds. A row for a provider no longer
 in the configuration is ignored; delete it by hand, or keep it in case the
 provider comes back.
 
+### `signing_keys`
+
+| Column | Meaning |
+|---|---|
+| `id` | Key ID, carried by every token the key signs and served with its public key |
+| `created_at` | When a server made the key |
+| `private_key` | The RSA private key, PKCS#8 DER (`BYTEA`), unencrypted |
+
+Every server reads the same keys, so a token one server signs verifies against
+the keys any server publishes. The table holds a handful of rows and has no
+index beyond its key; a listing reads it whole, newest first.
+
+- A rotation checks for a key made at or after its cutoff and inserts only
+  when there is none, in one serializable transaction. Of several servers
+  rotating at once with the same cutoff, one inserts its key and the rest find
+  that one.
+- Deleting a key that is already gone is not an error, so servers deleting the
+  same key at once all succeed.
+- Keys are not wrapped or encrypted. Anyone who can read this table, or a
+  backup of it, can sign tokens Vault accepts for any job; restrict access to
+  the database and its backups accordingly.
+
 ### Retention
 
-Two things are deleted: settled reservations, and `execution_logs` rows of
-executions that ended more than the server's `log_retention` ago (7 days by
-default, [Output retention](background-services.md#output-retention)).
+Three things are deleted: settled reservations, signing keys once every token
+they signed has expired, and `execution_logs` rows of executions that ended
+more than the server's `log_retention` ago (7 days by default,
+[Output retention](background-services.md#output-retention)).
 `execution_logs` dominates while it is kept: up to `max_log_mib` (16 MiB by
 default) per attempt. `jobs`, `job_versions`, `dispatches`, `executions` and
 past periods of `quota_usage` grow without bound, a few hundred bytes a row.
@@ -302,9 +327,12 @@ for it.
 
 ## Transactions
 
-Every write runs in a `SERIALIZABLE` transaction. Serializable is what makes
-the quota reservation exact on Postgres: under its default isolation two
-reservations could both read room.
+Every write runs in a `SERIALIZABLE` transaction, except four single
+statements: disabling and enabling a provider, claiming a periodic launch, and
+deleting a signing key. Serializable is what makes the quota reservation exact
+on Postgres, and a signing key rotation store one key: under its default
+isolation two reservations could both read room, and two rotations could both
+find no recent key and both insert.
 
 A serialization failure (SQLSTATE `40001`) is retried whole, up to 10
 attempts in all. Before retry *n* the wait is random, up to
@@ -345,6 +373,7 @@ What is lost:
 | Dispatch and execution records | Gone at exit; `execution status` for an old ID is 404 |
 | Quota usage | Starts at zero every start, so every budget resets on restart |
 | Disabled providers | Enabled again at every start |
+| Signing keys | Gone at exit |
 | Running dispatches | Not resumed by the next server; work still running at a provider is left untracked and unsettled |
 | Multiple servers | Each has its own state; nothing is shared |
 | `GET /v1/health` | Always `"Store": "ok"` |
@@ -368,6 +397,7 @@ unreachable`.
 | `GET /v1/health` | 503, `"Store": "unreachable"` |
 | Usage refresh (15s) | Fails with a warning, keeps the last snapshot |
 | Disabled provider read (5s) | Fails with a warning, keeps the last set |
+| Signing key read (10m) | Fails with a warning. The keys last read keep signing and stay published at `/.well-known/jwks.json`; a rotation or retirement due meanwhile waits for the first read after the store answers |
 | Periodic launches | None; each pass fails with a warning and the next comes within a minute. A launch missed meanwhile is made once when the store answers |
 | `provider disable`, `provider enable` | 503; nothing changes |
 
@@ -396,6 +426,7 @@ pg_restore --clean --if-exists --dbname="postgres://vagabond@db.internal:5432/va
 | `quota_usage`, `quota_reservations` | Budgets count from zero; the current period can be overspent |
 | `jobs`, `job_versions` | Registered jobs must be registered again |
 | `periodic_launches` | A periodic job with no row never launches; stop it and register it again |
+| `signing_keys` | Each server's next read, within 10 minutes, finds no key and makes one; servers reading together store one. Until then a server signs with the keys it last read. The new key signs at once, so until every server has read it a login can fail where Vault fetches the key set from a server without it. Tokens signed by the old keys, at most 15 minutes old, stop verifying once Vault reads a key set without them |
 | `dispatches`, `executions` | History, stored output, and resumption of running dispatches |
 | `goose_db_version` | The server re-runs migrations against existing tables and fails |
 
@@ -404,6 +435,9 @@ Restoring an older backup:
 - Usage settled after the backup is not counted, so the period under-counts.
 - Dispatches not done at backup time have lapsed leases and are claimed and
   resumed; each unfinished execution is asked about by ID.
+- Signing keys made after the backup are gone. Each server signs with the
+  backup's keys from its next read, or makes a new key if the newest is due,
+  as when the table is lost.
 - Stop every server before restoring, and start them on a binary whose
   `SchemaVersion` matches the backup or is newer.
 
@@ -411,7 +445,7 @@ Restoring an older backup:
 
 Supported with the same code and migrations. Differences the code accounts for:
 
-- Migrations 2, 4 and 6 to 13 run outside a transaction (`-- +goose NO
+- Migrations 2, 4 and 6 to 14 run outside a transaction (`-- +goose NO
   TRANSACTION`). CockroachDB refuses a primary key change in the same
   transaction as the column it adds (2); the others follow suit so each schema
   change applies on its own.

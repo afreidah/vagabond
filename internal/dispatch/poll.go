@@ -15,6 +15,7 @@ package dispatch
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/afreidah/vagabond/internal/backoff"
@@ -86,12 +87,83 @@ func boundedErr(ctx context.Context, call func(ctx context.Context) error) error
 // SUBMISSION
 // -------------------------------------------------------------------------
 
-// submit hands the task to provider. The execution ID is the submission's
-// idempotency key, so retrying it on a refreshed credential is safe.
+// submit renders the task's templates for rec, once, then hands that
+// submission's copy of the task to provider. The execution ID is the
+// submission's idempotency key, so retrying it on a refreshed credential is
+// safe. A render that fails is internal: nothing ran, and rerouting would fail
+// the same way.
 func (d *Dispatcher) submit(
-	ctx context.Context, provider plugin.Provider, id execution.ID, task *job.Task,
+	ctx context.Context, provider plugin.Provider, rec *execution.Record, task *job.Task,
 ) (plugin.Submission, error) {
-	return authorized(ctx, d, provider, func() (plugin.Submission, error) {
-		return provider.Submit(ctx, id, task)
+	rendered, err := d.render(ctx, rec, task)
+	if err != nil {
+		return plugin.Submission{}, plugin.Internal(err)
+	}
+
+	if rendered != nil {
+		task = task.WithRendered(rendered)
+	}
+
+	sub, err := authorized(ctx, d, provider, func() (plugin.Submission, error) {
+		return provider.Submit(ctx, rec.ID, task)
 	})
+
+	return sub, scrub(err, rendered)
+}
+
+// minScrubbed is the shortest rendered value scrubbed from a provider's error.
+const minScrubbed = 4
+
+// errNoRenderer reports a task with templates on a dispatcher given no way to
+// render them.
+var errNoRenderer = errors.New("this dispatcher renders no templates")
+
+// render is what the task's templates render for rec, nil when it has none. A
+// dispatcher with no renderer refuses a task with templates.
+func (d *Dispatcher) render(ctx context.Context, rec *execution.Record, task *job.Task) (map[string]string, error) {
+	switch {
+	case len(task.Templates) == 0:
+		return nil, nil
+	case d.renderer == nil:
+		return nil, errNoRenderer
+	}
+
+	return d.renderer.Render(ctx, rec, task)
+}
+
+// scrubbed is an error whose text has the rendered values replaced, still
+// matching everything it wraps.
+type scrubbed struct {
+	text string
+	err  error
+}
+
+// Error is the text with the values replaced.
+func (s *scrubbed) Error() string { return s.text }
+
+// Unwrap reaches the provider's own error, so its class and sentinels match.
+func (s *scrubbed) Unwrap() error { return s.err }
+
+// scrub replaces each rendered value of at least minScrubbed characters in
+// err's text, since a platform may quote a request it refused, values and all.
+// Shorter values would garble any message they happen to appear in.
+func scrub(err error, rendered map[string]string) error {
+	if err == nil || len(rendered) == 0 {
+		return err
+	}
+
+	text := err.Error()
+	clean := text
+
+	for _, value := range rendered {
+		if len(value) >= minScrubbed {
+			clean = strings.ReplaceAll(clean, value, "[rendered]")
+		}
+	}
+
+	if clean == text {
+		return err
+	}
+
+	return &scrubbed{text: clean, err: err}
 }

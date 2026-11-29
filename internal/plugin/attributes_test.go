@@ -11,6 +11,7 @@
 package plugin
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -36,6 +37,7 @@ func TestCapabilities_Attributes(t *testing.T) {
 		AttrInternetEgress:  "true",
 		AttrArbitraryImages: "false",
 		AttrPrivateNetwork:  "false",
+		AttrVault:           "false",
 	}
 
 	for name, wantValue := range want {
@@ -71,15 +73,21 @@ func TestCapabilities_AttributesOmitEmptySets(t *testing.T) {
 	}
 }
 
-// Booleans are always present, because "this provider does not do that" is a
-// claim a constraint needs to be able to match on.
-func TestCapabilities_AttributesAlwaysIncludeBooleans(t *testing.T) {
-	var c Capabilities
-	attrs := c.Attributes()
+// Every feature is always present, because "this provider does not do that" is
+// a claim a constraint needs to be able to match on, and each reads true alone.
+func TestCapabilities_AttributesAlwaysIncludeFeatures(t *testing.T) {
+	var none Capabilities
 
-	for _, name := range []string{AttrInternetEgress, AttrPrivateNetwork, AttrArbitraryImages} {
-		if got, ok := attrs[name]; !ok || got != "false" {
-			t.Errorf("attrs[%q] = %q (present=%v), want \"false\"", name, got, ok)
+	for _, f := range featureAttributes {
+		if got, ok := none.Attributes()[f.attribute]; !ok || got != "false" {
+			t.Errorf("attrs[%q] = %q (present=%v), want \"false\"", f.attribute, got, ok)
+		}
+
+		only := Capabilities{Features: f.feature}
+		for _, other := range featureAttributes {
+			if got, want := only.Attributes()[other.attribute], strconv.FormatBool(other == f); got != want {
+				t.Errorf("with only %s: attrs[%q] = %q, want %q", f.attribute, other.attribute, got, want)
+			}
 		}
 	}
 }
@@ -161,11 +169,11 @@ func TestReserved(t *testing.T) {
 func TestFixtures_EncodeTheFamilyDistinctions(t *testing.T) {
 	now := time.Now()
 
-	if !FixtureContainer(now).ArbitraryImages {
+	if !FixtureContainer(now).Features.Has(FeatureArbitraryImages) {
 		t.Error("the container fixture must run arbitrary images")
 	}
 
-	if FixtureFunction(now).ArbitraryImages {
+	if FixtureFunction(now).Features.Has(FeatureArbitraryImages) {
 		t.Error("the function fixture must not claim arbitrary images")
 	}
 

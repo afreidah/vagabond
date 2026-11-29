@@ -42,8 +42,8 @@ func sourceFiles(t *testing.T, name, src string) map[string]*hcl.File {
 	return map[string]*hcl.File{name: f}
 }
 
-// render collects what the renderer wrote to the error stream.
-func render(t *testing.T, files map[string]*hcl.File, diags hcl.Diagnostics, color bool) string {
+// rendered collects what renderDiagnostics wrote to the error stream.
+func rendered(t *testing.T, files map[string]*hcl.File, diags hcl.Diagnostics, color bool) string {
 	t.Helper()
 
 	var out, errOut bytes.Buffer
@@ -67,7 +67,7 @@ func render(t *testing.T, files map[string]*hcl.File, diags hcl.Diagnostics, col
 func TestRenderDiagnostics_ShowsSourceExcerpt(t *testing.T) {
 	files := sourceFiles(t, "test.vagabond.hcl", diagSource)
 
-	output := render(t, files, hcl.Diagnostics{{
+	output := rendered(t, files, hcl.Diagnostics{{
 		Severity: hcl.DiagError,
 		Summary:  "Something is wrong",
 		Detail:   "Here is why.",
@@ -92,7 +92,7 @@ func TestRenderDiagnostics_ShowsSourceExcerpt(t *testing.T) {
 // Validation rules run against the decoded specification and carry no range, so
 // they must render as plain text rather than with a position of "<nil>".
 func TestRenderDiagnostics_PlainWhenUnpositioned(t *testing.T) {
-	output := render(t, nil, hcl.Diagnostics{{
+	output := rendered(t, nil, hcl.Diagnostics{{
 		Severity: hcl.DiagError,
 		Summary:  `Unknown driver in "build" task "compile"`,
 		Detail:   "Valid drivers are container, function, worker.",
@@ -115,7 +115,7 @@ func TestRenderDiagnostics_PlainWhenUnpositioned(t *testing.T) {
 func TestRenderDiagnostics_MixedKinds(t *testing.T) {
 	files := sourceFiles(t, "test.vagabond.hcl", diagSource)
 
-	output := render(t, files, hcl.Diagnostics{
+	output := rendered(t, files, hcl.Diagnostics{
 		{
 			Severity: hcl.DiagError,
 			Summary:  "Positioned problem",
@@ -147,7 +147,7 @@ func TestRenderDiagnostics_ReportsEveryProblem(t *testing.T) {
 		{Severity: hcl.DiagError, Summary: "Third"},
 	}
 
-	output := render(t, nil, diags, false)
+	output := rendered(t, nil, diags, false)
 
 	for _, want := range []string{"First", "Second", "Third"} {
 		if !strings.Contains(output, want) {
@@ -164,7 +164,7 @@ func TestRenderDiagnostics_ReportsEveryProblem(t *testing.T) {
 func TestRenderDiagnostics_NoEscapesWithoutColor(t *testing.T) {
 	files := sourceFiles(t, "test.vagabond.hcl", diagSource)
 
-	output := render(t, files, hcl.Diagnostics{{
+	output := rendered(t, files, hcl.Diagnostics{{
 		Severity: hcl.DiagError,
 		Summary:  "Something is wrong",
 		Subject: &hcl.Range{

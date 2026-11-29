@@ -1,7 +1,7 @@
 ---
 title: "Deployment"
 seoTitle: "Deploying the Server and Agents"
-description: "Building the binary, running vagabond server under systemd, network exposure, agents, sizing, multiple servers, upgrades, health checks and logs."
+description: "Building the binary, running vagabond server under systemd, network exposure, reading secrets from Vault, agents, sizing, multiple servers, upgrades, health checks and logs."
 weight: 420
 ---
 
@@ -85,14 +85,16 @@ What startup does, in order:
 3. Asks every enabled provider except pools for capabilities. Failures print
    `Some providers did not answer: ...` and the server continues with those
    providers unhealthy.
-4. Opens the store, applies migrations, verifies the schema version, reads
+4. Reads the token secrets and builds the Vault client from the `vault`
+   block, sending nothing to Vault.
+5. Opens the store, applies migrations, verifies the schema version, reads
    quota usage ([database](database.md#startup)).
-5. Loads the `tls` certificate and CA, warns when the API is reachable beyond
+6. Loads the `tls` certificate and CA, warns when the API is reachable beyond
    loopback without a `ca`, then listens for agents on `agent_bind`.
-6. Binds `bind`, reads which providers are disabled, claims dispatches whose
-   lease lapsed, reaps stale quota reservations, starts the upkeep loops, then
-   serves the API. The first pass of periodic launches starts at once, beside
-   serving.
+7. Binds `bind`, reads which providers are disabled, reads the signing keys
+   when there is a `vault` block, claims dispatches whose lease lapsed, reaps
+   stale quota reservations, starts the upkeep loops, then serves the API.
+   The first pass of periodic launches starts at once, beside serving.
 
 On `SIGINT` or `SIGTERM` the server stops accepting requests and gives
 in-flight ones 10 seconds to finish. Dispatches it is running are not
@@ -144,7 +146,9 @@ sudo systemctl enable --now vagabond
 ### `-dev`
 
 `vagabond server -dev` runs with in-memory stores and no database. Jobs,
-records and quota usage are lost at exit, so every budget resets on restart.
+records, quota usage, disabled providers and signing keys are lost at exit, so
+every budget resets on restart, and a restarted server signs with a new key
+Vault has not seen until it reads the key set again.
 
 | Use `-dev` for | Do not use it for |
 |---|---|
@@ -167,11 +171,16 @@ spend every configured provider's quota. The server warns at startup when
 `bind` is beyond loopback with neither.
 
 - With [`token` blocks](configuration.md#token-block), every route but
-  `/v1/health` needs a token, and each token reads or writes only the
-  namespaces it names; a management token does everything. Over plain HTTP the
-  token crosses the network as written, so beyond loopback serve TLS as well.
-- With a `ca`, every route but `/v1/health` needs a certificate that chains to
-  it. Without tokens, a valid certificate can use every route.
+  `/v1/health` and `/.well-known/jwks.json` needs a token, and each token
+  reads or writes only the namespaces it names; a management token does
+  everything. Over plain HTTP the token crosses the network as written, so
+  beyond loopback serve TLS as well.
+- With a `ca`, every route but `/v1/health` and `/.well-known/jwks.json` needs
+  a certificate that chains to it. Without tokens, a valid certificate can use
+  every route.
+- `/.well-known/jwks.json` serves public keys only, so Vault can read it
+  presenting no token or certificate
+  ([Reading secrets from Vault](#reading-secrets-from-vault)).
 
 ```hcl
 token "ci" {
@@ -228,6 +237,181 @@ certificate to its own listener. The server does not check this.
   presents a certificate from its CA and registers under that certificate's
   common name. See [agent](agent.md#security).
 
+## Reading secrets from Vault
+
+A task with a [`vault` block](job-specification.md#vault-block) reads secrets
+through its [templates](job-specification.md#template-block). At each
+submission the server:
+
+1. Signs the execution an RS256 token: `sub` `<namespace>:<job>:<task>`,
+   audience `vault.io`, `vagabond_namespace`, `vagabond_job`, `vagabond_task`
+   and `vagabond_execution` claims, 15 minutes to live
+   ([Workload identity](architecture.md#workload-identity)).
+2. Logs in with it at `auth/<auth_path>/login`. Vault verifies the token
+   against the key set it fetches from the server's
+   `/.well-known/jwks.json`, checks the role's audience, copies the mapped
+   claims into the login's alias metadata, and issues a token with the
+   role's policies.
+3. Renders the templates as that token, revokes it, and submits the task with
+   the values in its environment
+   ([Dispatch: Templates and Vault](dispatch.md#templates-and-vault)).
+
+The setup below gives every job read access to
+`secret/data/vagabond-jobs/<namespace>/<job>/*` and nothing else, on a KV v2
+mount at `secret/`. Vault syntax:
+[JWT auth API](https://developer.hashicorp.com/vault/api-docs/auth/jwt),
+[templated policies](https://developer.hashicorp.com/vault/docs/concepts/policies#templated-policies).
+
+### Vault
+
+Enable the JWT auth method at the server's `auth_path`, `jwt-vagabond` by
+default:
+
+```bash
+vault auth enable -path=jwt-vagabond jwt
+```
+
+Point it at the server's key set. `jwks_ca_pem` is the CA the server's API
+certificate chains to; leave it out when the system trust store verifies that
+certificate.
+
+```bash
+vault write auth/jwt-vagabond/config \
+  jwks_url="https://vagabond.internal:4747/.well-known/jwks.json" \
+  jwks_ca_pem=@/etc/vault/vagabond-api-ca.pem
+```
+
+- `jwks_url` may name any server sharing the store: each publishes every key,
+  once it has read it. The route needs no token, and no client certificate
+  when the `tls` block names a `ca`.
+- Leave `bound_issuer` unset. The tokens carry no `iss` claim.
+- `default_role` set here is the role a login naming none uses, when neither
+  the task nor the server's `vault` block names one.
+
+Find the auth method's accessor, which a templated policy names in place of
+its path. It is the `Accessor` column of the `jwt-vagabond/` row:
+
+```bash
+vault auth list -detailed
+```
+
+Write the policy, with that accessor in place of `auth_jwt_1a2b3c4d`:
+
+```hcl
+# vagabond-workloads.hcl
+path "secret/data/vagabond-jobs/{{identity.entity.aliases.auth_jwt_1a2b3c4d.metadata.vagabond_namespace}}/{{identity.entity.aliases.auth_jwt_1a2b3c4d.metadata.vagabond_job}}/*" {
+  capabilities = ["read"]
+}
+```
+
+```bash
+vault policy write vagabond-workloads vagabond-workloads.hcl
+```
+
+Write the role. `claim_mappings` is a map, which the CLI takes only in a JSON
+body, read from standard input with `-`:
+
+```bash
+vault write auth/jwt-vagabond/role/vagabond-workloads - <<EOF
+{
+  "role_type": "jwt",
+  "bound_audiences": ["vault.io"],
+  "user_claim": "sub",
+  "claim_mappings": {
+    "vagabond_namespace": "vagabond_namespace",
+    "vagabond_job": "vagabond_job"
+  },
+  "token_policies": ["vagabond-workloads"],
+  "token_ttl": "5m",
+  "token_max_ttl": "15m"
+}
+EOF
+```
+
+| Setting | Why |
+|---|---|
+| `role_type = "jwt"` | Vault's default is `oidc`, a browser login |
+| `bound_audiences` | Vault requires it for a token with an `aud` claim, and it must match: `vault.io` |
+| `user_claim = "sub"` | Names each login's entity alias `<namespace>:<job>:<task>` |
+| `claim_mappings` | Copies the namespace and job into the alias metadata the policy reads. A login whose token lacks a mapped claim fails; Vagabond's carry both |
+| `token_ttl`, `token_max_ttl` | How long a token whose revoke failed keeps reading |
+| `token_type` unset | Vault's default, `service`. A batch token cannot be revoked, so every render would log a failed revoke |
+
+Store a secret for the job `build` in the namespace `ci`:
+
+```bash
+vault kv put -mount=secret vagabond-jobs/ci/build/registry username=ci token=s3cret
+```
+
+### Vagabond
+
+```hcl
+server {
+  vault {
+    address = "https://vault.internal:8200"
+    ca      = "/etc/vagabond/tls/vault-ca.pem"
+    role    = "vagabond-workloads"
+  }
+}
+
+provider "homelab" {
+  type  = "containerd"
+  vault = true
+}
+```
+
+```hcl
+job "build" {
+  namespace = "ci"
+
+  task "build" {
+    driver = "container"
+
+    config {
+      image   = "alpine:3.21"
+      command = "sh"
+      args    = ["-c", "echo \"logging in as $REGISTRY_USER\""]
+    }
+
+    vault {}
+
+    template {
+      data = <<-EOT
+        {{ with secret "secret/data/vagabond-jobs/ci/build/registry" }}
+        REGISTRY_USER={{ .Data.data.username }}
+        REGISTRY_TOKEN={{ .Data.data.token }}
+        {{ end }}
+      EOT
+      env  = true
+    }
+  }
+}
+```
+
+The task reads its own path. A path under another job or namespace is
+refused with Vault's 403, and the run fails without rerouting
+([Render failures](dispatch.md#render-failures)).
+
+### Operating it
+
+- **Choose the providers.** `vault = true` goes on providers whose platforms
+  may keep the task's environment: each keeps it in its records or audit logs
+  ([Where the values end up](dispatch.md#where-the-values-end-up)).
+- **A Vault outage fails runs.** A login or read that fails is an `internal`
+  failure: the task stops, nothing reroutes, and the reservation is dropped.
+  `job run` exits 2.
+- **The keys rotate themselves**, every 30 days, in the store. Losing the
+  `signing_keys` table, or running `-dev`, makes a new key
+  ([Database: Backups](database.md#backups)).
+- **The keys are stored unencrypted.** Anyone who can read `signing_keys`, or
+  a backup of it, can sign tokens Vault accepts for any job; restrict access
+  to the database and its backups.
+- **Revocation is logged.** A token whose revoke failed is logged at warn,
+  `revoking a task's Vault token failed; it lasts until it expires`, and
+  reads until its `token_ttl`.
+- **What a task prints is its output.** A task that echoes a secret has it
+  stored with its output and shown by `execution logs`.
+
 ## Running agents
 
 Agents run on the nodes that execute `containerd` and `firecracker` workloads,
@@ -264,6 +448,8 @@ configured providers, not with registered jobs.
 | Output capture | Running execution | One provider capture, and at most one transaction a second while output arrives, each writing the chunk filling, up to 256 KiB. On Cloud Run and Cloud Build, one open `entries:tail` and one `entries:list` scan, a request per page, each time a tail opens and once at the end, against quotas of 10 open tails and 60 list requests a minute per project |
 | Settle and release | Ended execution | A reservation lookup and a settle; one provider `Release`, retried from 250ms doubling to 10s while it fails |
 | Output retention | Server | One `DELETE` of output past `log_retention` every hour |
+| Signing key read | Server with a `vault` block | One read of `signing_keys` every 10 minutes; an insert every 30 days, a delete a day after |
+| Template rendering | Submission of a task with templates | With a `vault` block: an RSA signature, then a Vault login, one read per `secret` call and a revoke, each with a 30s timeout |
 | Output follow | Followed request | One execution read and one output read per second, from the store |
 | Dispatch follow | `job run` / `job dispatch` | One `GET /v1/dispatch/{id}` per second: the dispatch and all of its executions |
 
@@ -300,6 +486,7 @@ Safe:
 | Registering a job | Serializable; concurrent registers are retried |
 | Disabling a provider | One insert that keeps an existing row; every server reads the table every 5s |
 | Periodic launches | One `UPDATE` per launch, guarded by the last launch and version the server read; one server makes each launch. A job registered through one server is seen by the others within a minute |
+| Signing key rotation | A serializable transaction that inserts a key only while none younger than 30 days exists; servers rotating together store one, and each signs only with a key every server has had 10 minutes to read |
 
 Not safe, or not shared:
 
@@ -331,7 +518,8 @@ Not safe, or not shared:
 - **Health is per server.** `Running` in `/v1/health` counts this server's
   dispatches only.
 - **Migrations take no lock.** Start one server on a new release first.
-- `-dev` servers share nothing.
+- `-dev` servers share nothing, signing keys included: Vault's `jwks_url`
+  must name the one server that signs.
 
 ## Upgrading
 

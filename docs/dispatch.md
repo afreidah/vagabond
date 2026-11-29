@@ -1,7 +1,7 @@
 ---
 title: "Dispatch"
 seoTitle: "Dispatch: Execution Records, Leases and Retries"
-description: "How the server runs a job: execution records and states, rerouting, retries, polling, output, release, cancellation, leases and store outages."
+description: "How the server runs a job: execution records and states, rendering templates from Vault, rerouting, retries, polling, output, release, cancellation, leases and store outages."
 weight: 330
 ---
 
@@ -123,7 +123,7 @@ the execution through five steps, each leaving a mark on the record:
 
 | Step | Does | Leaves |
 |---|---|---|
-| Submit | `Submit`, or for a [restored](#resuming) runner one `Status` call | A state past `pending` |
+| Submit | Renders the task's [templates](#templates-and-vault), then `Submit`; for a [restored](#resuming) runner one `Status` call | A state past `pending` |
 | Watch | Polls `Status` until a terminal state | Each state before the terminal one |
 | Collect | `Result`, then the output ([Output](#output)), recorded in one write | The terminal state, the result, `logs_at` |
 | Settle | Replaces the quota reservation with what the run cost ([Quotas](quotas.md#settlement)) | No `quota_reservations` rows |
@@ -140,6 +140,109 @@ the execution through five steps, each leaving a mark on the record:
 - The dispatch's lease is held until every runner under it has released its
   execution ([Leases](#leases)).
 
+## Templates and Vault
+
+A task's [`template` blocks](job-specification.md#template-block) are rendered
+by the server, in the runner's submit step, before the provider's `Submit`.
+No provider, agent or platform talks to Vault.
+
+For each submission of a task with templates:
+
+1. With a [`vault` block](job-specification.md#vault-block): sign an identity
+   token for the execution
+   ([Workload identity](architecture.md#workload-identity)) and log in with it
+   at `auth/<auth_path>/login`, as the task's `role`, else the server's, else
+   the auth method's `default_role`.
+2. Render each template in declaration order, `secret` reading Vault as that
+   login, and read its output as `KEY=value` lines.
+3. Revoke the Vault token, whether the render succeeded or not.
+4. Hand the provider a copy of the task whose environment has the rendered
+   values over its `env` block and `VAGABOND_META_<KEY>` variables.
+
+- Rendering happens once per submission, outside the
+  [credential retry](#failure-classes-and-rerouting): a `Submit` made again on
+  a refreshed provider credential sends the values already rendered and logs
+  in no second time.
+- Every submission renders again, with a token of its own: a later attempt or
+  a reroute is a new execution, its ID in `vagabond_execution`.
+- Only that submission's copy of the task holds the values. The job, its
+  stored source, the dispatch and execution records, and the server's own
+  errors and log lines never do; a provider's `Submit` error is scrubbed of
+  them ([Provider errors](#provider-errors)). What the task prints is its
+  [output](#output), stored and shown as any other.
+- A task with templates and no `vault` block renders without a login. A task
+  without templates renders nothing.
+- `job plan` renders nothing, and a [restored](#resuming) runner never submits
+  again, so it renders nothing either.
+
+### Render failures
+
+A render that fails is an `internal` failure. The provider is not called; the
+execution is recorded `failed`, `Failure` `internal`, with nothing to
+collect; its reservation is dropped; and the task stops without rerouting,
+since every provider would render the same way. A Vault that is down or
+refuses the login fails the run: it does not move to another provider.
+
+Errors name the template, its line, the Vault path or login and Vault's
+status, and never a rendered value. `n` is the template's number, from 1:
+
+| Failure | Error |
+|---|---|
+| Login refused | `logging in at auth/jwt-vagabond/login: Vault answered 400: <Vault's messages>` |
+| Login answered without a token | `logging in at auth/jwt-vagabond/login: Vault issued no token` |
+| Read refused | `template <n>, line <l>: reading secret/data/x: Vault answered 403: <Vault's messages>` |
+| Nothing at the path | `template <n>, line <l>: reading secret/data/x: Vault holds nothing there` |
+| Vault unreachable, or 30s gone by | The login or read error above with the connection's error in place of Vault's answer |
+| A key the secret lacks, or another execution error | `template <n>, line <l> could not be rendered` |
+| Output that is not `KEY=value` lines | `template <n> renders line <l>, which is not KEY=value` |
+| A key that is not an environment variable name | `template <n> renders a key that is not an environment variable name, which is letters, digits and underscores, not starting with a digit` |
+| No signing key read yet ([Workload identity](architecture.md#workload-identity)) | `no signing key has been read yet` |
+
+The dispatch records the error with the task and its class, and the CLI prints
+it without suggesting `job plan`, since no provider would run the task
+differently:
+
+```text
+Job "build" did not run: task "build": internal failure: template 1, line 1: reading secret/data/vagabond-jobs/ci/build/registry: Vault answered 403: permission denied
+```
+
+### Provider errors
+
+A platform that refuses a submission may quote the request in its error,
+environment and all. Before a provider's `Submit` error is recorded or
+logged, every rendered value of at least four bytes in its text is replaced
+with `[rendered]`. Shorter values are left as they are, since they would
+garble any message they happen to appear in. The error keeps its class, so it
+reroutes or stops as it would have. Only `Submit` errors are scrubbed.
+
+### Revoking the Vault token
+
+Once a render that logged in ends, however it ended, the server revokes the
+task's Vault token (`auth/token/revoke-self`) on a context of its own with a
+10s timeout, so a run cancelled meanwhile still revokes it. A revoke that
+fails is logged at warn under `component=render` as `revoking a task's Vault
+token failed; it lasts until it expires`, with `error`, and the render's
+result stands. The token then reads until the
+TTL its Vault role gives it. A batch token cannot be revoked, so a role
+issuing them logs this at every render
+([Deployment](deployment.md#reading-secrets-from-vault)).
+
+### Where the values end up
+
+The provider receives the rendered values as environment variables, as it
+does the `env` block, and the platform keeps them where it keeps the rest of
+the request. `vault = true` on a provider
+([Configuration](configuration.md#vault-secrets)) accepts that.
+
+| Provider | Kept in | For |
+|---|---|---|
+| Cloud Run | The execution's Job, as literal values, which anyone with project Viewer access or more can read | Until `Release`, or a cancel, deletes the Job. Google does not document whether its Admin Activity audit logs, kept 400 days, record a created Job's environment |
+| Cloud Build | The build's `steps[0].env` | Cloud Build has no method to delete a build, so for as long as Google keeps the build |
+| Code Engine | The job run's `run_env_variables` | Until `Release`, or a cancel, deletes the run. IBM's activity tracking events include request bodies |
+| Lambda, OCI Functions | The invocation event's `env`, not the function's configuration | Sent with the invocation only. The function reads its secrets from the event, not its process environment, and what it logs of them is in the platform's logs |
+| `containerd` | The container's spec, in containerd's metadata on the node, readable by root | Until `Release` deletes the container |
+| `firecracker` | The same containerd record. vagabond-firecracker's own state does not hold the environment | Until `Release` deletes the container |
+
 ## Recording
 
 | Written | When |
@@ -148,7 +251,7 @@ the execution through five steps, each leaving a mark on the record:
 | `submitted`, then the state `Submit` reported unless terminal | `Submit` returned |
 | Each polled state | On change only, the terminal state excepted |
 | The terminal state, the result and `logs_at` | `Result` read and the output captured, in one write, so a client that sees the execution end finds its output |
-| `failed` with `Failure` | `Submit` failed |
+| `failed` with `Failure` | `Submit` failed, or the task's templates did not render |
 | `lost` with `Failure` | A `Status` call failed after submission |
 | `lost`, no `Failure` | `Status` reported `lost`. Written on change; polling continues |
 | `cancelled` | The dispatch was cancelled while polling; written with the output, as any terminal state |
@@ -198,6 +301,7 @@ the provider is retried or rerouted.
 | Provider reports `failed` with a result (a non-zero exit, a function error) | Ends the task and the job. Never retried |
 | `infrastructure` | Next ranked provider, if the retry budget allows |
 | `internal` | Stops the task immediately. When `Submit` fails this way the provider ran nothing, so the quota reservation is dropped at zero |
+| A template does not render, or Vault refuses or does not answer | `internal`, before `Submit` is called: the task stops and the reservation is dropped ([Render failures](#render-failures)) |
 | Unclassified error | Treated as not reroutable, and recorded with `Failure` `internal`. From `Submit` the run may exist; see [Failed submissions](#failed-submissions) |
 | Credential rejected (HTTP 401 or 403) | The credential is resolved again and the same call is made once more on the same provider. A second rejection is `internal`. See [`credentials` block](configuration.md#credentials-block) |
 | `Result` fails | Classified like any error. `infrastructure` reroutes; the terminal state is recorded without a result and charged for the time it was seen running |
@@ -224,7 +328,7 @@ depends on whether the run may exist:
 
 | `Submit` error | Then | Charged |
 |---|---|---|
-| `internal` | Nothing: Vagabond's request was refused or never sent | Nothing; the reservation is dropped |
+| `internal` | Nothing: Vagabond's request was refused or never sent, as when a template does not render | Nothing; the reservation is dropped |
 | `infrastructure`, or unclassified | `Cancel` (30s timeout, error ignored), then one `Status` call | Unknown execution: nothing. Times reported: the declared shape over them. `Status` fails: the declared shape over the declared timeout, the amount reserved |
 
 The execution is then released as any other.

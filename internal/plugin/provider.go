@@ -116,8 +116,9 @@ func Ended(ended <-chan struct{}) bool {
 
 // Live is implemented by providers whose capabilities change between
 // refreshes and cost nothing to read, as agent nodes' do as they join and fill.
-// The registry reads them on every plan instead of from the last refresh; an
-// error marks the provider unhealthy.
+// The registry reads them on every plan instead of from the last refresh, and
+// adds to each snapshot, so every call returns one of its own. An error marks
+// the provider unhealthy.
 type Live interface {
 	LiveCapabilities() (Capabilities, error)
 }

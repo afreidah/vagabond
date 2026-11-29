@@ -61,6 +61,7 @@ Every line carries `component`, the part of Vagabond that wrote it:
 |---|---|---|
 | `server` | The API, upkeep tasks, periodic launches, and each dispatch starting, resuming and finishing | `internal/server` |
 | `dispatch` | Store writes retried, output capture, provider releases, abandoned dispatches | `internal/dispatch` |
+| `render` | A task's Vault token that could not be revoked after its templates rendered | `internal/render` |
 | `nodes` | Agent connections to the server: serving, registering, disconnecting | `internal/nodes` |
 | `agent` | The agent's node and its connection to the server; every line also carries `server_addr` | `internal/agent` |
 | `executor` | The containerd executor on a node | `internal/agent/executor` |
@@ -137,8 +138,14 @@ these, which earlier versions wrote:
 `upkeep task failed` names its task in `task`: `refreshing provider
 capabilities`, `refreshing quota usage`, `reading disabled providers`,
 `resolving abandoned quota reservations`, `claiming abandoned dispatches`,
-`pruning stored output` or `launching periodic jobs`
+`pruning stored output`, `launching periodic jobs` or, with a `vault` block,
+`reading and rotating the signing keys`
 ([Background services](background-services.md)).
+
+`component=render` writes one message, at `warn`: `revoking a task's Vault
+token failed; it lasts until it expires`, with the Vault error in `error` and
+the dispatch's and execution's context fields
+([Dispatch: templates and Vault](dispatch.md#templates-and-vault)).
 
 ### Agent
 

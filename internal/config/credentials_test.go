@@ -5,8 +5,8 @@
 //
 // Two properties matter here and the rest is plumbing. A block naming two
 // sources is refused, because whichever won would silently decide what a
-// provider authenticates with, and a helper's trailing newline never reaches
-// the credential.
+// provider authenticates with, and whitespace around a secret, such as a
+// helper's trailing newline, never reaches the credential from any source.
 // -------------------------------------------------------------------------------
 
 package config
@@ -97,25 +97,30 @@ func TestResolveNilBlock(t *testing.T) {
 // THE NEWLINE
 // -------------------------------------------------------------------------
 
-// A helper that prints its answer adds a newline, and a trailing newline in an
-// API key is an authentication failure that looks like a wrong key.
-func TestResolveExecTrimsTrailingNewlines(t *testing.T) {
-	t.Parallel()
+// Whitespace around a secret goes from every source, since a newline left in
+// an API key fails authentication as if the key were wrong. Whitespace inside
+// one stays: a service account JSON is multi-line, and stripping inside it
+// would corrupt the key.
+func TestResolveTrimsAroundTheSecret(t *testing.T) {
+	const written, want = "  line one\nline two\n\n", "line one\nline two"
 
-	got := resolve(t, &CredentialsBlock{Exec: []string{"echo", "a-secret"}})
-	if got != "a-secret" {
-		t.Errorf("secret = %q, want the newline trimmed", got)
+	path := filepath.Join(t.TempDir(), "key")
+	if err := os.WriteFile(path, []byte(written), 0o600); err != nil {
+		t.Fatalf("writing the key: %s", err)
 	}
-}
 
-// Only the trailing newline, though. A service account JSON is multi-line and
-// stripping inside it would corrupt the key.
-func TestResolveExecKeepsInteriorNewlines(t *testing.T) {
-	t.Parallel()
+	t.Setenv("VAGABOND_TEST_SECRET", written)
 
-	got := resolve(t, &CredentialsBlock{Exec: []string{"printf", "line one\nline two\n"}})
-	if got != "line one\nline two" {
-		t.Errorf("secret = %q, want the interior newline kept", got)
+	sources := map[string]*CredentialsBlock{
+		"file": {File: new(path)},
+		"env":  {Env: new("VAGABOND_TEST_SECRET")},
+		"exec": {Exec: []string{"printf", "%s", written}},
+	}
+
+	for name, block := range sources {
+		if got := resolve(t, block); got != want {
+			t.Errorf("%s: secret = %q, want %q", name, got, want)
+		}
 	}
 }
 

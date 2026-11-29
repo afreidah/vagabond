@@ -496,10 +496,10 @@ func TestParse_MatchesTheHandBuiltJob(t *testing.T) {
 	got := file.Spec.Jobs[0]
 	want := expectedFixtureJob(t)
 
-	// Binding has its own tests; the hand-built job describes the file
+	// Binding has its own tests, and nothing renders at parse; the hand-built job describes the file
 	ignoreBinding := cmpopts.IgnoreFields(job.Task{}, "Vars", "Meta")
 
-	if diff := cmp.Diff(want, got, cmp.Comparer(sameAttributes), ignoreBinding); diff != "" {
+	if diff := cmp.Diff(want, got, cmp.Comparer(sameAttributes), ignoreBinding, cmpopts.IgnoreUnexported(job.Task{})); diff != "" {
 		t.Errorf("parsed fixture differs from the hand-built job (-want +got):\n%s", diff)
 	}
 }

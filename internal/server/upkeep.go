@@ -6,9 +6,9 @@
 // What the CLI does once per call, the server does on timers: refreshing
 // provider capabilities and quota usage, reading which providers are disabled,
 // reaping reservations nothing was recorded for, claiming dispatches whose
-// owner died, pruning stored output past its retention, and launching periodic
-// jobs. A task that fails is logged and runs again at its next call, so one
-// failing never stops another.
+// owner died, pruning stored output past its retention, reading and rotating
+// the identity signing keys, and launching periodic jobs. A task that fails is
+// logged and runs again at its next call, so one failing never stops another.
 // -------------------------------------------------------------------------------
 
 package server
@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/afreidah/vagabond/internal/identity"
 	"github.com/afreidah/vagabond/internal/panics"
 )
 
@@ -40,6 +41,7 @@ const (
 	disabledTask = "reading disabled providers"
 	claimTask    = "claiming abandoned dispatches"
 	reapTask     = "resolving abandoned quota reservations"
+	keysTask     = "reading and rotating the signing keys"
 )
 
 // -------------------------------------------------------------------------
@@ -58,6 +60,10 @@ func (s *Server) startUpkeep(ctx context.Context) *sync.WaitGroup {
 	wg.Go(func() { s.every(ctx, reapTask, reapInterval, s.reap) })
 	wg.Go(func() { s.every(ctx, claimTask, s.claimEvery, s.claim) })
 	wg.Go(func() { s.every(ctx, "pruning stored output", pruneInterval, s.prune) })
+
+	if s.keys != nil {
+		wg.Go(func() { s.every(ctx, keysTask, identity.RefreshEvery, s.keys.Refresh) })
+	}
 
 	// Periodic jobs get their first pass at once, without holding up serving
 	wg.Go(func() { s.repeat(ctx, s.wake, time.Now(), s.launchPass) })

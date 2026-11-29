@@ -6,10 +6,10 @@ weight: 440
 ---
 
 The server keeps its view of providers, quota and dispatches current, its
-stored output within its retention, and its periodic jobs launching, with
-seven upkeep loops, and runs each
-dispatch, execution, lease, agent session and followed log stream in its own
-goroutine. The agent holds one connection to the server and reports its
+stored output within its retention, its periodic jobs launching and, with a
+`vault` block, its signing keys rotated, with seven upkeep loops, eight with a
+`vault` block. It runs each dispatch, execution, lease, agent session and
+followed log stream in its own goroutine. The agent holds one connection to the server and reports its
 workloads on a timer. None of the loops apply jitter, and none take a lock
 across servers: where two servers could collide, the store statement itself
 decides (see [Multiple servers](#multiple-servers)).
@@ -30,6 +30,7 @@ Interactive version, with notes on each loop:
 | [Dispatch claim](#dispatch-claim) | 30s | Yes, before serving | Store: dispatches not done with a lapsed lease | Warn, retried next tick |
 | [Output retention](#output-retention) | 1h | No | Store: stored output of executions that ended over `log_retention` ago | Warn, retried next tick |
 | [Periodic launches](#periodic-launches) | Until the next launch is due, 1m at most | Yes, without holding up serving | Store: periodic jobs and their last launch; one dispatch per launch | Warn, retried within 1m |
+| [Signing key refresh](#signing-key-refresh) | 10m, with a `vault` block | Yes, before serving | Store: `signing_keys` | Last keys kept, warn |
 | [Dispatch runner](#dispatch-runner) | Per dispatch | | Store, ledger | Dispatch ends `unanswered` |
 | [Execution runner](#execution-runner) | Per execution, polling 2s to 15s | | Provider, store, ledger | Write retried, warn; refused write stops it |
 | [Lease renewal](#lease-renewal) | 20s per open dispatch | | Store: the dispatch's lease | Ignored; stale lease stops every runner |
@@ -56,14 +57,15 @@ not swept ([Node reservations](#node-reservations)).
 
 ## Server
 
-The seven upkeep loops start when the server begins serving and stop when it
-shuts down. Each tick runs synchronously; a run longer than its interval is
-followed immediately by the next, and ticks do not pile up. The first tick is
-one interval after startup. Capability refresh, usage refresh, the disabled
-provider read, the reaper and the claim each ran once before serving, the
-disabled provider read before the claim so resumed dispatches already avoid
-those providers; output retention has no startup pass, so its first pass is
-1h in. Periodic launches are the exception: the first pass runs at once,
+The upkeep loops, seven and with a `vault` block eight, start when the server
+begins serving and stop when it shuts down. Each tick runs synchronously; a
+run longer than its interval is followed immediately by the next, and ticks do
+not pile up. The first tick is one interval after startup. Capability
+refresh, usage refresh, the disabled provider read, the signing key refresh,
+the reaper and the claim each ran once before serving, the disabled provider
+read and the signing key refresh before the claim so resumed dispatches
+already avoid those providers and sign with those keys; output retention has
+no startup pass, so its first pass is 1h in. Periodic launches are the exception: the first pass runs at once,
 beside serving, and each pass sets when the next one runs.
 A failure is logged at warn as `upkeep task failed`, with the loop named in
 `task` and the `error`, and waits for the next tick; one loop failing never
@@ -134,6 +136,33 @@ server rejects a provider that another server sharing the store disabled.
 - Under `-dev` the set is in memory and only this server sees it.
 
 **Logs:** warn `upkeep task failed` with `task=reading disabled providers`.
+
+### Signing key refresh
+
+Reads the keys the server signs task identities with, makes a new one when
+the newest is due, and deletes those a newer key replaced long enough ago
+([Workload identity](architecture.md#workload-identity)). Runs only on a
+server with a [`vault` block](configuration.md#vault-block).
+
+| | |
+|---|---|
+| Interval | 10m |
+| At startup | Once, before serving and before the dispatch claim |
+| Rotates | When the store holds no key, or the newest is older than 30 days |
+| Deletes | Every key older than the newest key that is more than a day old |
+| Touches | Store: `signing_keys` ([Database](database.md#signing_keys)) |
+
+- The keys read replace the set the server signs with and publishes at
+  `/.well-known/jwks.json`. A failed read keeps the last set; a server that
+  could not read them at startup signs nothing, failing every login with
+  `no signing key has been read yet`, and answers the key set with 503 until
+  the next tick.
+- A rotation inserts only while no key younger than 30 days exists, in one
+  serializable transaction, so servers rotating together store one key.
+- Under `-dev` the keys are in memory, and a restart makes a new one.
+
+**Logs:** warn `upkeep task failed` with `task=reading and rotating the
+signing keys`.
 
 ### Reservation reaper
 
@@ -519,5 +548,6 @@ store keeps them apart:
 | Reservation reaper | Row locks with `SKIP LOCKED`: each stale reservation is resolved by one server |
 | Output retention | Deleting what another server already deleted deletes nothing |
 | Disabled provider read | Per-server reads of one table; a change made through one server reaches the rest within 5s |
+| Signing key refresh | A rotation inserts only while no recent key exists, so one key is stored; a key signs only once every server has had 10 minutes to read it; deleting a key another server deleted is not an error |
 | Usage refresh, capability refresh | Per-server reads; nothing to coordinate |
 | Agent sessions | Per server. An agent connects to one server, and its pools exist only there |

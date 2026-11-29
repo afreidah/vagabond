@@ -201,6 +201,40 @@ func TestJobRun_InvalidJobIsNotSent(t *testing.T) {
 	}
 }
 
+// A server built as vagabond server builds it renders a task's templates at
+// submit: one that renders KEY=value lines runs, and one that does not leaves
+// the work unrun, saying where, quoting nothing, and not sending the author to
+// job plan, since no provider would render it differently.
+func TestJobRun_RendersTemplates(t *testing.T) {
+	tests := map[string]struct {
+		data string
+		want int
+		says string
+	}{
+		"lines":     {data: "MODE=release", want: ExitSuccess, says: "greet succeeded on fn"},
+		"not lines": {data: "s3cret", want: ExitNoCapacity, says: "template 1 renders line 1, which is not KEY=value"},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			job := strings.Replace(functionJob, `driver = "function"`, `driver = "function"
+
+    template {
+      env  = true
+      data = "`+tt.data+`"
+    }`, 1)
+
+			code, _, stderr := serve(t, functionConfig).at([]string{"job", "run"}, writeJob(t, job))
+
+			unrun := tt.want != ExitSuccess && (strings.Contains(stderr, "s3cret") || strings.Contains(stderr, "job plan"))
+
+			if code != tt.want || !strings.Contains(stderr, tt.says) || unrun {
+				t.Errorf("exit %d, want %d with %q:\n%s", code, tt.want, tt.says, stderr)
+			}
+		})
+	}
+}
+
 // A registered job dispatches by name, and a stopped one is refused.
 func TestJobDispatch_RegisteredAndStopped(t *testing.T) {
 	s := serve(t, functionConfig)

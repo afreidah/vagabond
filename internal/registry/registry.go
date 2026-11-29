@@ -59,7 +59,9 @@ type Registry struct {
 // switch and a failed check are different rejections with different fixes.
 // credentials is where the credential comes from, resolved again when the
 // platform rejects it; recredentialed is when that last happened, under
-// recredential.
+// recredential. vault is the operator letting the provider take tasks that
+// read Vault secrets, added to what admission reads rather than told to the
+// plugin.
 type entry struct {
 	name     string
 	provider plugin.Provider
@@ -68,6 +70,7 @@ type entry struct {
 	tier     int
 	enabled  bool
 	healthy  bool
+	vault    bool
 
 	capabilities plugin.Capabilities
 
@@ -202,6 +205,7 @@ func newEntry(ctx context.Context, cfg *config.Provider, conns *nodes.Conns) (*e
 		limits:      limits,
 		tier:        cfg.TierOf(),
 		enabled:     cfg.IsEnabled(),
+		vault:       cfg.Vault,
 		credentials: cfg.Credentials,
 
 		// Healthy until a refresh says otherwise, so all are usable before one.
@@ -302,6 +306,14 @@ func (r *Registry) Inputs(
 
 			caps, err = live.LiveCapabilities()
 			healthy = err == nil
+		}
+
+		// Set on each node too, which admission judges alone; the snapshot is this call's own to change.
+		if e.vault {
+			caps.Features |= plugin.FeatureVault
+			for i := range caps.Members {
+				caps.Members[i].Capabilities.Features |= plugin.FeatureVault
+			}
 		}
 
 		in := scheduler.Input{

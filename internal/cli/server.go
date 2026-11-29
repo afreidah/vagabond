@@ -19,16 +19,20 @@ import (
 	"log/slog"
 	"net"
 	"strings"
+	"time"
 
 	"github.com/afreidah/vagabond/internal/config"
+	"github.com/afreidah/vagabond/internal/identity"
 	"github.com/afreidah/vagabond/internal/ledger"
 	"github.com/afreidah/vagabond/internal/logging"
 	"github.com/afreidah/vagabond/internal/nodes"
 	"github.com/afreidah/vagabond/internal/registry"
+	"github.com/afreidah/vagabond/internal/render"
 	"github.com/afreidah/vagabond/internal/server"
 	"github.com/afreidah/vagabond/internal/state/memory"
 	"github.com/afreidah/vagabond/internal/state/postgres"
 	"github.com/afreidah/vagabond/internal/tlsconfig"
+	"github.com/afreidah/vagabond/internal/vault"
 )
 
 // -------------------------------------------------------------------------
@@ -55,11 +59,16 @@ Usage: vagabond server [options]
 
   Listens on the server block's bind address, 127.0.0.1:4747 by default, with
   TLS when its tls block names a certificate and key, and requiring a client
-  certificate on every route but /v1/health when the block also names a ca.
-  Token blocks require an API token on every route but /v1/health.
-  Listens for agents on its agent_bind address, 127.0.0.1:4748 by default. An
-  agent_bind beyond loopback requires an agent_tls block, so every agent
-  presents a certificate.
+  certificate on every route but /v1/health and /.well-known/jwks.json when
+  the block also names a ca. Token blocks require an API token on every route
+  but those two. Listens for agents on its agent_bind address, 127.0.0.1:4748
+  by default. An agent_bind beyond loopback requires an agent_tls block, so
+  every agent presents a certificate.
+
+  With a vault block, tasks with a vault block log in to Vault at submit with
+  an identity the server signs, and read secrets into their environment
+  through their templates. The signing keys are kept in the store, rotated
+  every 30 days, and published at /.well-known/jwks.json.
 
   Stopping the server drains requests and leaves running dispatches to the
   next server, which resumes them once their leases lapse.
@@ -74,8 +83,8 @@ Server Options:
     ./vagabond.hcl, the user configuration directory, /etc/vagabond.d.
 
   -dev
-    Keep jobs, executions, quota usage and disabled providers in memory,
-    losing them on exit. A store block is ignored.
+    Keep jobs, executions, quota usage, disabled providers and signing keys in
+    memory, losing them on exit. A store block is ignored.
 
   -log-level <level>
     debug, info, warn or error. Defaults to info. Requests are logged at
@@ -123,21 +132,11 @@ func (c *ServerCommand) Run(args []string) int {
 		return c.Errorf("No providers are configured, so there is nothing to run on.")
 	}
 
-	var (
-		srv *server.Server
-		err error
-	)
+	var srv *server.Server
 
-	tokens, err := apiTokens(ctx, cfg.Tokens)
+	opts, vaultClient, err := serverOptions(ctx, cfg, conns)
 	if err != nil {
 		return c.Errorf("%s", err)
-	}
-
-	opts := []server.Option{
-		server.WithNodes(conns),
-		server.WithTierMode(cfg.Scheduling.TierMode()),
-		server.WithLogs(cfg.Server.MaxLogBytes(), cfg.Server.RetainLogs()),
-		server.WithTokens(tokens...),
 	}
 
 	switch {
@@ -146,7 +145,7 @@ func (c *ServerCommand) Run(args []string) int {
 			c.Ui.Warn("Running with -dev: the store block is ignored and everything is kept in memory.")
 		}
 
-		srv, err = devServer(ctx, reg, logger, opts...)
+		srv, err = devServer(ctx, reg, vaultClient, logger, opts...)
 
 	case cfg.Store == nil:
 		return c.Errorf("The server needs a store block, or -dev to keep everything in memory.")
@@ -154,7 +153,7 @@ func (c *ServerCommand) Run(args []string) int {
 	default:
 		var closeStore func()
 
-		srv, closeStore, err = storeServer(ctx, cfg.Store.DSN, reg, logger, opts...)
+		srv, closeStore, err = storeServer(ctx, cfg.Store.DSN, reg, vaultClient, logger, opts...)
 		if err == nil {
 			defer closeStore()
 		}
@@ -169,7 +168,7 @@ func (c *ServerCommand) Run(args []string) int {
 		return c.Errorf("%s", err)
 	}
 
-	c.warnOpenAPI(cfg.Server.Address(), tlsConfig, len(tokens) > 0)
+	c.warnOpenAPI(cfg.Server.Address(), tlsConfig, len(cfg.Tokens) > 0)
 
 	agents, err := agentListener(ctx, cfg.Server)
 	if err != nil {
@@ -250,23 +249,65 @@ func (m *Meta) loadRegistry(
 	return reg, cfg, ExitSuccess
 }
 
+// serverOptions are the server settings cfg gives, shared by every way a
+// server is built: its tokens, its agents, its tier mode and how output is
+// kept, and the Vault client its tasks log in through, nil without a vault
+// block.
+func serverOptions(ctx context.Context, cfg *config.File, conns *nodes.Conns) ([]server.Option, *vault.Client, error) {
+	tokens, err := apiTokens(ctx, cfg.Tokens)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	var vaultClient *vault.Client
+
+	if v := cfg.Server.VaultConfig(); v != nil {
+		if vaultClient, err = vault.New(v); err != nil {
+			return nil, nil, err
+		}
+	}
+
+	return []server.Option{
+		server.WithNodes(conns),
+		server.WithTierMode(cfg.Scheduling.TierMode()),
+		server.WithLogs(cfg.Server.MaxLogBytes(), cfg.Server.RetainLogs()),
+		server.WithTokens(tokens...),
+	}, vaultClient, nil
+}
+
+// secretOptions render tasks' templates, and with a Vault client sign the
+// identities they log in with, using the keys kept in keys.
+func secretOptions(vaultClient *vault.Client, keys identity.Store, logger *slog.Logger) []server.Option {
+	if vaultClient == nil {
+		return []server.Option{server.WithRenderer(render.New(nil, nil, logger))}
+	}
+
+	keyring := identity.New(keys, time.Now)
+
+	return []server.Option{server.WithKeyring(keyring), server.WithRenderer(render.New(vaultClient, keyring, logger))}
+}
+
 // devServer builds a server over memory stores, empty at every start, with
-// opts.
+// opts, its tasks logging in through vaultClient when there is one.
 func devServer(
-	ctx context.Context, reg *registry.Registry, logger *slog.Logger, opts ...server.Option,
+	ctx context.Context, reg *registry.Registry, vaultClient *vault.Client, logger *slog.Logger, opts ...server.Option,
 ) (*server.Server, error) {
 	led, err := ledger.New(ctx, reg.Budgets(), ledger.NewMemory(nil))
 	if err != nil {
 		return nil, err
 	}
 
+	opts = append(opts, secretOptions(vaultClient, memory.NewSigningKeys(), logger)...)
+
 	return server.New(reg, led, memory.NewExecutions(), memory.NewJobs(), memory.NewProviders(), logger, opts...), nil
 }
 
 // storeServer connects to the store, migrates it, and builds a server over it
-// with opts. The function returned closes the connection.
+// with opts, its tasks logging in through vaultClient when there is one. The
+// function returned closes the connection.
 func storeServer(
-	ctx context.Context, dsn string, reg *registry.Registry, logger *slog.Logger, opts ...server.Option,
+	ctx context.Context, dsn string, reg *registry.Registry, vaultClient *vault.Client, logger *slog.Logger,
+	opts ...server.Option,
 ) (*server.Server, func(), error) {
 	db, err := postgres.Open(ctx, dsn)
 	if err != nil {
@@ -290,6 +331,8 @@ func storeServer(
 
 		return nil, nil, fmt.Errorf("could not read quota usage: %w", err)
 	}
+
+	opts = append(opts, secretOptions(vaultClient, db, logger)...)
 
 	return server.New(reg, led, db, db, db, logger, opts...), db.Close, nil
 }

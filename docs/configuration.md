@@ -1,7 +1,7 @@
 ---
 title: "Configuration"
 seoTitle: "Server Configuration Reference"
-description: "Syntax reference for the server configuration: discovery, providers, tiers, credentials, quota pools, namespaces, API tokens, scheduling, the server block and the store."
+description: "Syntax reference for the server configuration: discovery, providers, tiers, credentials, quota pools, namespaces, API tokens, scheduling, the server block, Vault and the store."
 weight: 410
 ---
 
@@ -138,6 +138,7 @@ provider "aws-lambda" {
   type    = "lambda"   # which plugin implements it
   enabled = true       # default; false keeps it configured but unused
   tier    = 1          # preference, lower first; default 0
+  vault   = false      # default; true takes tasks that read Vault secrets
 
   config {             # plugin-specific settings
     region = "us-east-1"
@@ -165,6 +166,7 @@ provider "aws-lambda" {
 | `type` | string | yes | | Plugin, from [Types](#types) |
 | `enabled` | bool | no | `true` | `false` keeps the provider registered but never selected |
 | `tier` | int | no | `0` | Preference, lower first; see [Tiers](#tiers) |
+| `vault` | bool | no | `false` | Takes tasks with a `vault` block; see [Vault secrets](#vault-secrets) |
 | `config` | block | per type | | [`config` block](#config-block) |
 | `credentials` | block | no | | [`credentials` block](#credentials-block) |
 | `meta` | block | no | | [`meta` block](#meta-block) |
@@ -190,6 +192,34 @@ startup and every minute. One that does not answer within 30 seconds is marked
 unhealthy and rejected as `provider-unhealthy` until a later refresh succeeds.
 At startup this prints `Some providers did not answer: ...` and the server
 starts anyway. See [background services](background-services.md).
+
+### Vault secrets
+
+`vault = true` lets the provider take a task with a
+[`vault` block](job-specification.md#vault-block), whose templates read
+secrets from Vault into its environment. The server renders them at submit,
+so the provider receives the values as ordinary environment variables.
+
+```hcl
+provider "homelab" {
+  type  = "containerd"
+  vault = true
+}
+```
+
+- Admission rejects a task with a `vault` block on every provider without
+  `vault = true` as `vault-unsupported`
+  ([Scheduling](scheduling.md#checkers)). A task with templates and no
+  `vault` block reads nothing from Vault and runs anywhere.
+- The provider publishes `provider.vault`, `true` or `false`. On a
+  `containerd` or `firecracker` provider every node publishes it too, since
+  admission judges each node.
+- No provider type refuses `vault = true`. Each platform keeps a task's
+  environment somewhere, in its own records or its audit logs, for as long as
+  it keeps them; which platforms get secrets is the operator's decision. Where
+  each keeps it: [Dispatch: Where the values end up](dispatch.md#where-the-values-end-up).
+- `vault = true` without a [`vault` block](#vault-block) in the `server` block
+  is `Provider takes Vault secrets with no vault block`.
 
 ### Tiers
 
@@ -480,8 +510,8 @@ Validation:
 ## `token` block
 
 An API token the server accepts. Declaring any token turns authentication on:
-every route but `/v1/health` then needs one of them, sent in
-`X-Vagabond-Token` or as `Authorization: Bearer <secret>`. Without token
+every route but `/v1/health` and `/.well-known/jwks.json` then needs one of
+them, sent in `X-Vagabond-Token` or as `Authorization: Bearer <secret>`. Without token
 blocks the API accepts any client, unless the [`tls` block](#tls-block) asks for
 client certificates.
 
@@ -581,8 +611,8 @@ scheduling {
 
 ## `server` block
 
-Where `vagabond server` listens, and how much execution output it keeps.
-Omitting the block uses every default.
+Where `vagabond server` listens, how much execution output it keeps, and the
+Vault its tasks read secrets from. Omitting the block uses every default.
 
 ```hcl
 server {
@@ -603,6 +633,10 @@ server {
     key  = "/etc/vagabond/agents/server-key.pem"
     ca   = "/etc/vagabond/agents/ca.pem"
   }
+
+  vault {                       # where tasks read secrets
+    address = "https://vault.internal:8200"
+  }
 }
 ```
 
@@ -614,12 +648,13 @@ server {
 | `log_retention` | duration | no | `"168h"` | How long output is kept after its execution ends, above zero. Records stay; only the output is deleted ([Output retention](background-services.md#output-retention)) |
 | `tls` | block | no | plain HTTP | Certificate for the API, and the CA client certificates must chain to |
 | `agent_tls` | block | when `agent_bind` is not loopback | plain TCP | Mutual TLS for agents |
+| `vault` | block | no | none: no task reads Vault | [`vault` block](#vault-block) |
 
 The store's output grows to at most executions ended per day, times
 `max_log_mib`, times the days in `log_retention`; most tasks print far less
 than the ceiling.
 
-Both blocks take the same attributes. A `ca` is a PEM file of one or more CA
+`tls` and `agent_tls` take the same attributes. A `ca` is a PEM file of one or more CA
 certificates, or a directory of them. Both listeners require TLS 1.3. Use a
 different CA for each: the agent listener registers a node under any
 certificate its CA signed, and the API accepts any certificate its CA signed.
@@ -636,9 +671,9 @@ See [Deployment](deployment.md#network-exposure).
 - Loaded at startup; a bad pair fails with `loading the certificate <cert>:
   ...`, an unreadable `ca` with `loading the CA from <path>: ...`.
 - Covers the API listener only; `agent_tls` covers agents.
-- With `ca`, every route but `/v1/health` needs a client certificate that
-  chains to it: no certificate is a 401, one from another CA fails the
-  handshake. See [API: TLS](api.md#tls).
+- With `ca`, every route but `/v1/health` and `/.well-known/jwks.json` needs a
+  client certificate that chains to it: no certificate is a 401, one from
+  another CA fails the handshake. See [API: TLS](api.md#tls).
 - Without `ca` or [`token` blocks](#token-block) the API has no
   authentication. Anyone who can reach `bind` can register, run and cancel
   jobs, and the server warns at startup when `bind` is not loopback.
@@ -670,6 +705,67 @@ must present a certificate `ca` signed.
   address or DNS name), or agents set `-tls-server-name`.
 - Loaded at startup. A handshake not finished within 10 seconds is dropped.
   Generating the certificates: [agent](agent.md#certificates).
+
+### `vault` block
+
+Where the server logs in to Vault for a task with a
+[`vault` block](job-specification.md#vault-block). At each submission of such
+a task the server signs it an identity token, logs in at Vault's JWT auth
+method with it, renders the task's templates and revokes the Vault token
+([Dispatch: Templates and Vault](dispatch.md#templates-and-vault)). Setting
+up Vault: [Deployment: Reading secrets from Vault](deployment.md#reading-secrets-from-vault).
+
+```hcl
+server {
+  vault {
+    address   = "https://vault.internal:8200"
+    ca        = "/etc/vagabond/tls/vault-ca.pem"
+    auth_path = "jwt-vagabond"         # the default
+    role      = "vagabond-workloads"
+  }
+}
+```
+
+| Name | Type | Required | Default | Description |
+|---|---|---|---|---|
+| `address` | string | yes | | Vault's URL, `http://` or `https://` |
+| `ca` | string | no | the system trust store | CA file or directory Vault's certificate must chain to. When set, it is the only CA trusted for Vault |
+| `auth_path` | string | no | `jwt-vagabond` | Mount of the JWT auth method tasks log in at. Leading and trailing `/` are trimmed |
+| `role` | string | no | none | Role a task logs in as when its own `vault` block names none. Without either, the login names no role and Vault uses the auth method's `default_role` |
+
+- With the block, the server makes its own signing keys, keeps them in the
+  store, rotates them, and publishes their public halves at
+  `GET /.well-known/jwks.json` for Vault to verify tokens against
+  ([Architecture: Workload identity](architecture.md#workload-identity)).
+  Without it the route answers 404 and no identity is signed.
+- Nothing is sent to Vault at startup. A Vault that does not answer, or whose
+  certificate does not verify, fails the first task that logs in.
+- An `https://` address needs a Vault that offers TLS 1.3, as every Vagabond
+  client connection does.
+- Each call to Vault has a 30s timeout, retries included. The client library
+  makes a call Vault answered with a 5xx or 412 twice more.
+- `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` in the server's environment apply
+  to the connection, as to any Go HTTP client.
+
+**`VAULT_*` variables:** the client is built from this block alone. Vault's
+own variables, such as `VAULT_ADDR` and `VAULT_CACERT`, set nothing, and the
+token, namespace and headers the client library takes from `VAULT_TOKEN`,
+`VAULT_NAMESPACE` and `VAULT_HEADERS` are cleared. The library still reads
+every `VAULT_*` variable when the client is built, so a malformed one in the
+server's environment stops startup: a `VAULT_MAX_RETRIES` that is not a
+number, a `VAULT_HEADERS` that is not a JSON object of strings, a
+`VAULT_CACERT` naming a file that cannot be read. Unset them in the server's
+unit or container.
+
+| Condition | Diagnostic or startup error |
+|---|---|
+| `address` missing | `Missing required argument` |
+| `address` not an `http://` or `https://` URL with a host | `Invalid Vault address` |
+| `ca` with an `http://` address | `Vault CA without TLS` |
+| `auth_path = ""`, or only slashes | `Empty Vault auth_path` |
+| A provider sets `vault = true` and the `server` block has no `vault` block | `Provider takes Vault secrets with no vault block` |
+| `ca` missing, or holding no PEM certificate | `vault ca: loading the CA from <path>: ...`, exit 1 |
+| A malformed `VAULT_*` variable | `vault client for <address>: ...`, exit 1 |
 
 ## `store` block
 
@@ -747,8 +843,9 @@ budget.
 Configuration is decoded with the same HCL machinery job files use.
 
 - Problems are reported in two passes. Decoding and validation (syntax,
-  unknown blocks, duplicates, server settings, tiers, pools, credential
-  sources, namespace quotas, tokens) report every problem at once; any error exits
+  unknown blocks, duplicates, server settings and its `vault` block, tiers,
+  pools, credential sources, namespace quotas, tokens) report every problem
+  at once; any error exits
   before a provider is
   built. Building then reports every provider's problems at once: `meta`
   values, credential resolution, its `config` block, unknown types.
@@ -781,6 +878,7 @@ Other startup errors:
 | `loading the CA from <path>: ...` | `tls` or `agent_tls` `ca` missing, or holding no PEM certificate |
 | `agent_bind <addr> is reachable beyond this machine: ...` | Non-loopback `agent_bind` without `agent_tls` |
 | `token "<name>": ...`, `tokens "<a>" and "<b>" have the same secret` | A token secret that cannot be read, is too short, or is shared ([`token` block](#token-block)) |
+| `vault ca: loading the CA from <path>: ...`, `vault client for <address>: ...` | The `vault` block's `ca` cannot be loaded, or a `VAULT_*` variable is malformed ([`vault` block](#vault-block)) |
 
 A non-loopback `bind` with neither a `tls` `ca` nor a `token` block starts,
 with the warning `The API on <addr> is reachable beyond this machine and
@@ -809,6 +907,12 @@ server {
     cert = "/etc/vagabond/agents/server.pem"
     key  = "/etc/vagabond/agents/server-key.pem"
     ca   = "/etc/vagabond/agents/ca.pem"
+  }
+
+  vault {
+    address = "https://vault.internal:8200"
+    ca      = "/etc/vagabond/tls/vault-ca.pem"
+    role    = "vagabond-workloads"
   }
 }
 
@@ -892,7 +996,8 @@ provider "aws-lambda" {
 }
 
 provider "homelab" {
-  type = "containerd"
+  type  = "containerd"
+  vault = true # the only provider tasks with a vault block run on
 
   meta {
     kind = "homelab"

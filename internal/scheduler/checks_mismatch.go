@@ -4,7 +4,7 @@
 // Author: Alex Freidah
 //
 // The rejections that are permanent for a pairing: only changing the job
-// changes the answer. They run cheapest first: set membership, booleans,
+// changes the answer. They run cheapest first: set membership, feature bits,
 // integer comparisons, then constraint evaluation, the only one that builds a
 // map and parses operands.
 // -------------------------------------------------------------------------------
@@ -48,14 +48,45 @@ func checkArch(req *Request, in *Input) string {
 		arch, orNone(in.Capabilities.Architectures))
 }
 
-// checkImage rejects a provider that runs containers but not anyone's
-// container, as Lambda runs only images implementing its runtime contract.
-func checkImage(req *Request, in *Input) string {
-	if req.Image == "" || in.Capabilities.ArbitraryImages {
+// -------------------------------------------------------------------------
+// FEATURES
+// -------------------------------------------------------------------------
+
+// featureDetails words each feature a task can need and a provider lack, in
+// the order a rejection looks for the first one missing.
+var featureDetails = []struct {
+	feature plugin.Features
+	detail  func(req *Request) string
+}{
+	{plugin.FeatureArbitraryImages, func(req *Request) string {
+		return fmt.Sprintf("The task runs %s and this provider runs only its own images.", req.Image)
+	}},
+	{plugin.FeatureInternetEgress, func(*Request) string {
+		return "The task requires internet egress and this provider offers none."
+	}},
+	{plugin.FeaturePrivateNetwork, func(*Request) string {
+		return "The task requires private networking and this provider offers none."
+	}},
+	{plugin.FeatureVault, func(*Request) string {
+		return "The task reads secrets from Vault, and this provider is not set to take them."
+	}},
+}
+
+// lacks returns a check rejecting a provider without a feature in mask that
+// the task needs, naming the first missing. One reason can cover several
+// features, as network-unsupported covers both networks.
+func lacks(mask plugin.Features) func(req *Request, in *Input) string {
+	return func(req *Request, in *Input) string {
+		missing := req.Needs() & mask &^ in.Capabilities.Features
+
+		for _, f := range featureDetails {
+			if missing.Has(f.feature) {
+				return f.detail(req)
+			}
+		}
+
 		return ""
 	}
-
-	return fmt.Sprintf("The task runs %s and this provider runs only its own images.", req.Image)
 }
 
 // -------------------------------------------------------------------------
@@ -108,20 +139,6 @@ func checkDuration(req *Request, in *Input) string {
 	}
 
 	return fmt.Sprintf("The task's %s timeout exceeds the %s this provider allows.", timeout, limit)
-}
-
-// checkNetwork rejects a provider missing connectivity the task asked for.
-// Only an explicit true is a requirement; absent or false any provider
-// satisfies.
-func checkNetwork(req *Request, in *Input) string {
-	switch {
-	case req.Task.Network.NeedsInternet() && !in.Capabilities.InternetEgress:
-		return "The task requires internet egress and this provider offers none."
-	case req.Task.Network.NeedsPrivate() && !in.Capabilities.PrivateNetwork:
-		return "The task requires private networking and this provider offers none."
-	}
-
-	return ""
 }
 
 // -------------------------------------------------------------------------

@@ -75,6 +75,12 @@ type Executions interface {
 	ReadLog(ctx context.Context, id execution.ID, fromSeq int64, each func(seq int64, data []byte) error) error
 }
 
+// Renderer renders a task's templates for the execution rec records, the
+// values its environment gains for that submission only.
+type Renderer interface {
+	Render(ctx context.Context, rec *execution.Record, task *job.Task) (map[string]string, error)
+}
+
 // Origin is what a task runs for: the job, the namespace it runs in, and the
 // dispatch it belongs to. JobVersion is 0 for a job run from a file. Begin
 // mints the dispatch ID when it is zero and holds the dispatch's lease.
@@ -101,6 +107,7 @@ type Dispatcher struct {
 	poll       Poll
 	sleep      func(ctx context.Context, d time.Duration) error
 	tiers      job.TierMode // the deployment's tier mode; empty is the default
+	renderer   Renderer     // renders tasks' templates at submit; nil refuses them
 
 	maxLogBytes int64 // how much of an execution's output is kept, the end of it
 }
@@ -155,6 +162,12 @@ func WithMaxLogBytes(n int64) Option {
 // discarding what it would log.
 func WithLogger(logger *slog.Logger) Option {
 	return func(d *Dispatcher) { d.logger = logger }
+}
+
+// WithRenderer renders tasks' templates at submit. Without one, a task with
+// templates fails as internal.
+func WithRenderer(r Renderer) Option {
+	return func(d *Dispatcher) { d.renderer = r }
 }
 
 // New builds a dispatcher over a registry, charging ledger for what it runs and

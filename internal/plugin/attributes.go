@@ -36,9 +36,22 @@ const (
 	AttrInternetEgress  = Prefix + "internet"
 	AttrPrivateNetwork  = Prefix + "private_network"
 	AttrArbitraryImages = Prefix + "arbitrary_images"
+	AttrVault           = Prefix + "vault"
 	AttrIsolation       = Prefix + "isolation"
 	AttrEstimatedCost   = Prefix + "estimated_cost"
 )
+
+// featureAttributes pairs each feature with the attribute it publishes as,
+// "true" or "false", in the order KnownAttributes lists them.
+var featureAttributes = []struct {
+	feature   Features
+	attribute string
+}{
+	{FeatureInternetEgress, AttrInternetEgress},
+	{FeaturePrivateNetwork, AttrPrivateNetwork},
+	{FeatureArbitraryImages, AttrArbitraryImages},
+	{FeatureVault, AttrVault},
+}
 
 // AttrFreeQuotaPercent is how much of a provider's free-tier allowance remains.
 // It comes from the quota ledger, so admission adds it, not the snapshot.
@@ -60,34 +73,29 @@ const NodeLabelPrefix = "node.label."
 // knownAttributes is every name Vagabond publishes about a provider. A
 // constraint outside it and MetaPrefix is a typo, caught so the job does not
 // silently match nothing and report as having no capacity.
-var knownAttributes = []string{
-	AttrArchitecture,
-	AttrDrivers,
-	AttrMaxDuration,
-	AttrMaxCPU,
-	AttrMaxMemory,
-	AttrInternetEgress,
-	AttrPrivateNetwork,
-	AttrArbitraryImages,
-	AttrIsolation,
-	AttrEstimatedCost,
-	AttrFreeQuotaPercent,
-	AttrTier,
-}
+var knownAttributes = func() []string {
+	known := []string{AttrArchitecture, AttrDrivers, AttrMaxDuration, AttrMaxCPU, AttrMaxMemory}
+	for _, f := range featureAttributes {
+		known = append(known, f.attribute)
+	}
+
+	return append(known, AttrIsolation, AttrEstimatedCost, AttrFreeQuotaPercent, AttrTier)
+}()
 
 // -------------------------------------------------------------------------
 // PROJECTION
 // -------------------------------------------------------------------------
 
 // Attributes returns the dotted view of the snapshot. An unadvertised limit or
-// isolation is left out rather than written as "0" or empty; cost is published
-// even at zero.
+// isolation is left out rather than written as "0" or empty; every feature and
+// cost are published even when absent or zero.
 func (c *Capabilities) Attributes() map[string]string {
 	attrs := map[string]string{
-		AttrInternetEgress:  strconv.FormatBool(c.InternetEgress),
-		AttrPrivateNetwork:  strconv.FormatBool(c.PrivateNetwork),
-		AttrArbitraryImages: strconv.FormatBool(c.ArbitraryImages),
-		AttrEstimatedCost:   strconv.FormatInt(int64(c.EstimatedCost), 10),
+		AttrEstimatedCost: strconv.FormatInt(int64(c.EstimatedCost), 10),
+	}
+
+	for _, f := range featureAttributes {
+		attrs[f.attribute] = strconv.FormatBool(c.Features.Has(f.feature))
 	}
 
 	if len(c.Architectures) > 0 {

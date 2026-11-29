@@ -100,9 +100,8 @@ func (p *Provider) Capabilities(context.Context) (plugin.Capabilities, error) {
 		MaxResources: plugin.Limits{CPU: new(maxCPU), Memory: new(maxMemory)},
 		MaxDuration:  maxDuration,
 
-		InternetEgress:  true,
-		ArbitraryImages: false,
-		Isolation:       plugin.IsolationVM,
+		Features:  plugin.FeatureInternetEgress,
+		Isolation: plugin.IsolationVM,
 
 		ObservedAt: time.Now(),
 	}, nil

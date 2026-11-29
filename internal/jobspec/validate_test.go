@@ -752,3 +752,88 @@ func TestValidate_AffinityOperatorIsChecked(t *testing.T) {
 		t.Errorf("diagnostics do not check affinity operators: %v", messages)
 	}
 }
+
+// -------------------------------------------------------------------------
+// TEMPLATES
+// -------------------------------------------------------------------------
+
+// withTask adds body to the minimal job's task, for the template rules.
+func withTask(body string) string {
+	return strings.Replace(minimalJob, `driver = "container"`, `driver = "container"`+"\n"+body, 1)
+}
+
+// A template must write the environment and parse, and one calling secret
+// needs a vault block; one calling nothing from Vault does not.
+func TestValidate_Templates(t *testing.T) {
+	tests := map[string]struct {
+		body string
+		want []string
+	}{
+		"secret with a vault block": {
+			body: `vault {}
+    template {
+      env  = true
+      data = "{{ with secret \"secret/data/x\" }}A={{ .Data.data.a }}{{ end }}"
+    }`,
+		},
+		"static text without a vault block": {
+			body: `template {
+      env  = true
+      data = "A=1"
+    }`,
+		},
+		"secret without a vault block": {
+			body: `template {
+      env  = true
+      data = "{{ with secret \"secret/data/x\" }}A={{ .Data.data.a }}{{ end }}"
+    }`,
+			want: []string{"Template needs a vault block", "Template 1 calls secret"},
+		},
+		"no env": {
+			body: `template {
+      data = "A=1"
+    }`,
+			want: []string{"Template without env", "Template 1 does not set env = true"},
+		},
+		"bad syntax": {
+			body: `template {
+      env  = true
+      data = "A={{ .Data }"
+    }`,
+			want: []string{"Invalid template", "Template 1 does not parse"},
+		},
+		"empty role": {
+			body: `vault {
+      role = " "
+    }`,
+			want: []string{"Empty Vault role", "leave role out"},
+		},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			messages := validate(t, withTask(tt.body), nil)
+
+			switch {
+			case tt.want == nil && len(messages) > 0:
+				t.Errorf("validate() = %v, want nothing", messages)
+			case tt.want != nil && !mentions(messages, tt.want...):
+				t.Errorf("validate() = %v, want one mentioning %q", messages, tt.want)
+			}
+		})
+	}
+}
+
+// A Nomad template field with no meaning here is refused by decoding, naming
+// the field and its line.
+func TestParse_RefusesNomadOnlyTemplateFields(t *testing.T) {
+	_, diags := Parse(Config{Filename: "test.vagabond.hcl", Source: []byte(withTask(`template {
+      env         = true
+      data        = "A=1"
+      destination = "secrets/a.env"
+    }`))})
+
+	if !diags.HasErrors() || !strings.Contains(diags.Error(), `"destination"`) || diags[0].Subject == nil {
+		t.Errorf("Parse() = %v, want destination refused with its line", diags)
+	}
+}

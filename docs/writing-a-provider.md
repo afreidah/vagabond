@@ -330,6 +330,8 @@ provider.
 - For capabilities that change between refreshes and cost nothing to read.
 - A live provider is skipped by `Refresh`. `LiveCapabilities` is read on every
   plan; an error marks the provider unhealthy for that plan.
+- Each call returns a snapshot of its own, since the registry may add
+  `FeatureVault` to it.
 - It must not do I/O or block: the registry calls it under its read lock while
   building admission inputs.
 
@@ -361,13 +363,25 @@ decides without calling the provider.
 | `MaxResources.Memory` | `*int`, MiB | `provider.max_memory` | `resources-exceeded` | nil: no limit. `0` admits nothing |
 | `DefaultResources` | `Resources`, millicores and MiB | none | Sizes a task that declares no CPU or memory before `resources-exceeded` compares it | The task is checked at 0 |
 | `MaxDuration` | `time.Duration` | `provider.max_duration` | `duration-exceeded` | No limit |
-| `InternetEgress` | `bool` | `provider.internet` | `network-unsupported` | No egress |
-| `PrivateNetwork` | `bool` | `provider.private_network` | `network-unsupported` | No private network |
-| `ArbitraryImages` | `bool` | `provider.arbitrary_images` | `image-unsupported` for a task naming `image` | Runs only its own images |
+| `Features` | `plugin.Features`, a bit set | One per bit, below | One reason per bit, below | Offers none of them |
 | `Isolation` | `string`, `plugin.IsolationVM` or `plugin.IsolationContainer` | `provider.isolation` | `constraint-unmet`, when a job constrains it | Unstated, and not published |
 | `EstimatedCost` | `job.Cost` | `provider.estimated_cost` | `cost-policy` | Free |
 | `ObservedAt` | `time.Time` | none | Shown in plans | Never observed |
 | `Members` | `[]plugin.Member` | none | Each member judged separately, and a candidate of its own | Not a provider made of nodes |
+
+`Features` holds the bits below, combined with `|`, as
+`plugin.FeatureInternetEgress | plugin.FeatureArbitraryImages`.
+`Features.Has(want)` reports whether every bit in `want` is set.
+
+| Bit | Attribute | Admission use | Unset means |
+|---|---|---|---|
+| `FeatureInternetEgress` | `provider.internet` | `network-unsupported` | No egress |
+| `FeaturePrivateNetwork` | `provider.private_network` | `network-unsupported` | No private network |
+| `FeatureArbitraryImages` | `provider.arbitrary_images` | `image-unsupported` for a task naming `image` | Runs only its own images |
+| `FeatureVault` | `provider.vault` | `vault-unsupported` for a task with a `vault` block | Takes no task that reads Vault secrets |
+
+A plugin never sets `FeatureVault`. The registry adds it to the snapshot, and
+to each member's, when the provider block sets `vault = true`.
 
 Reason codes are listed in [Scheduling](scheduling.md#reason-codes).
 
@@ -381,8 +395,8 @@ Reason codes are listed in [Scheduling](scheduling.md#reason-codes).
   OCI Functions does.
 - **Attributes:** the dotted names are what job `constraint` and `affinity`
   blocks match. A nil resource limit and a zero `MaxDuration` are omitted from
-  the attribute map; a limit of `0` is published as `0`. Booleans and
-  `estimated_cost` are always present. Admission adds
+  the attribute map; a limit of `0` is published as `0`. Every feature, as
+  `true` or `false`, and `estimated_cost` are always present. Admission adds
   `provider.free_quota_percent` from the ledger, `provider.tier` from the
   provider block, and `provider.meta.<key>` from its `meta` block; a plugin
   publishes none of them. Every name under `provider.` is reserved to Vagabond.
@@ -515,10 +529,11 @@ else in the driver `config` is read with helpers on `*job.Task`:
 |---|---|
 | `plugin.ContainerOf(task, defaults)` | `(plugin.Container, error)`: the image, `command`, `args`, environment, working directory, size with `defaults` for what the task leaves unset, and timeout; a task with no image, or an `env` or `timeout` that does not evaluate, is `plugin.Internal` |
 | `plugin.FunctionOf(id, task)` | `(plugin.Function, error)`: the function `config.function` names and the encoded event `{execution_id, args, env}`; a task naming no function, or an `env` that does not evaluate, is `plugin.Internal` |
-| `plugin.Replied(id, providerID, body, took)` | The `Submission` of a function that answered with `body`: a reply `{exit_code, output}` sets the exit code and the logs; any other body fails the task with exit code 1 and is kept whole as its logs || `plugin.CloudContainer(plugin.Cloud{...})` | The capabilities of a managed container platform from its maximum, default size, longest run and isolation, so admission sizes a task as `ContainerOf` does |
+| `plugin.Replied(id, providerID, body, took)` | The `Submission` of a function that answered with `body`: a reply `{exit_code, output}` sets the exit code and the logs; any other body fails the task with exit code 1 and is kept whole as its logs |
+| `plugin.CloudContainer(plugin.Cloud{...})` | The capabilities of a managed container platform from its maximum, default size, longest run and isolation, so admission sizes a task as `ContainerOf` does |
 | `task.ConfigString(name)` | `(string, bool)`: a string attribute evaluated against the job's variables |
 | `task.ConfigStrings(name)` | `([]string, bool)`: a list of strings; false when absent or empty |
-| `task.Environment()` | `(map[string]string, hcl.Diagnostics)`: the `env` block plus `VAGABOND_META_<KEY>` per job `meta` key |
+| `task.Environment()` | `(map[string]string, hcl.Diagnostics)`: the `env` block plus `VAGABOND_META_<KEY>` per job `meta` key, with what the task's templates rendered for this submission over both. The values may be Vault secrets: send them only where the platform needs them, and never log them |
 | `job.ConfigImage` | The `"image"` key, which admission also reads |
 
 ## Credentials

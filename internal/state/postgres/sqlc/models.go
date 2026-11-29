@@ -114,3 +114,9 @@ type QuotaUsage struct {
 	UpdatedAt time.Time
 	Namespace string
 }
+
+type SigningKey struct {
+	ID         string
+	CreatedAt  time.Time
+	PrivateKey []byte
+}

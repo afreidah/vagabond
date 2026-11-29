@@ -17,6 +17,7 @@ import (
 	"math"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
@@ -290,7 +291,7 @@ func recordOf(row *db.Execution) (*execution.Record, error) {
 // UTF-8 there for good, so a platform's wording could otherwise leave a write
 // retried forever; NUL is dropped and invalid bytes replaced.
 func storable(s string) string {
-	return strings.ToValidUTF8(strings.ReplaceAll(s, "\x00", ""), "�")
+	return strings.ToValidUTF8(strings.ReplaceAll(s, "\x00", ""), string(utf8.RuneError))
 }
 
 // nullTime is nil for the zero time.
