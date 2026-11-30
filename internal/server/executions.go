@@ -18,16 +18,13 @@ import (
 	"github.com/afreidah/vagabond/internal/execution"
 )
 
-// maxListed is the most executions one listing answers with.
-const maxListed = 1000
-
 // -------------------------------------------------------------------------
 // LISTING
 // -------------------------------------------------------------------------
 
 // listExecutions answers with a namespace's most recent executions, newest
-// first, narrowed by ?job=, ?state= and ?provider=, and at most ?limit= of
-// them: recentExecutions when it is absent, never more than maxListed.
+// first, narrowed by ?job=, ?state= and ?provider=, and as many as listLimit
+// allows.
 func (s *Server) listExecutions(_ http.ResponseWriter, r *http.Request) (any, error) {
 	ns, err := s.namespace(r, nil)
 	if err != nil {
@@ -43,12 +40,9 @@ func (s *Server) listExecutions(_ http.ResponseWriter, r *http.Request) (any, er
 		}
 	}
 
-	limit, err := count(r, "limit", recentExecutions)
-	if err != nil {
+	if f.Limit, err = listLimit(r); err != nil {
 		return nil, err
 	}
-
-	f.Limit = int(min(limit, maxListed))
 
 	runs, err := s.executions.ListExecutions(r.Context(), f)
 	if err != nil {

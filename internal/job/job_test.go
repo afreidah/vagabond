@@ -14,6 +14,23 @@ package job
 import "testing"
 
 // -------------------------------------------------------------------------
+// METADATA
+// -------------------------------------------------------------------------
+
+// A job's metadata is what parsing gave its tasks, and none without tasks.
+func TestJob_Metadata(t *testing.T) {
+	meta := map[string]string{"repo": "afreidah/munchbox"}
+
+	if got := (&Job{Tasks: []Task{{Meta: meta}, {Meta: meta}}}).Metadata(); got["repo"] != "afreidah/munchbox" {
+		t.Errorf("Metadata() = %v, want the tasks' metadata", got)
+	}
+
+	if got := (&Job{}).Metadata(); got != nil {
+		t.Errorf("Metadata() of a job with no tasks = %v, want none", got)
+	}
+}
+
+// -------------------------------------------------------------------------
 // JOB TYPE
 // -------------------------------------------------------------------------
 

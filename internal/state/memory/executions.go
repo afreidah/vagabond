@@ -60,7 +60,7 @@ func (s *Executions) CreateDispatch(_ context.Context, d *execution.Dispatch) er
 		return fmt.Errorf("dispatch %s already recorded", d.ID)
 	}
 
-	s.dispatches[d.ID] = *d
+	s.dispatches[d.ID] = *dispatchCopy(d)
 
 	return nil
 }
@@ -152,7 +152,7 @@ func (s *Executions) ClaimDispatches(
 		stored.Owner, stored.LeaseUntil = owner, until
 		stored.Epoch++
 		s.dispatches[id] = stored
-		claimed = append(claimed, &stored)
+		claimed = append(claimed, dispatchCopy(&stored))
 	}
 
 	return claimed, nil
@@ -176,7 +176,37 @@ func (s *Executions) GetDispatch(_ context.Context, id execution.ID) (*execution
 		return nil, fmt.Errorf("%w: dispatch %s", execution.ErrNotFound, id)
 	}
 
-	return &stored, nil
+	return dispatchCopy(&stored), nil
+}
+
+// ListDispatches returns copies of the dispatches f picks, newest first. IDs
+// are UUIDv7, so their order is the order they were created in.
+func (s *Executions) ListDispatches(_ context.Context, f execution.DispatchFilter) ([]*execution.Dispatch, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var out []*execution.Dispatch
+
+	for id := range s.dispatches {
+		if stored := s.dispatches[id]; f.Matches(&stored) {
+			out = append(out, dispatchCopy(&stored))
+		}
+	}
+
+	slices.SortFunc(out, func(a, b *execution.Dispatch) int {
+		return strings.Compare(b.ID.String(), a.ID.String())
+	})
+
+	return out[:min(f.Limit, len(out))], nil
+}
+
+// dispatchCopy is d with a metadata map of its own, so neither the store nor
+// its caller sees the other change it.
+func dispatchCopy(d *execution.Dispatch) *execution.Dispatch {
+	out := *d
+	out.Meta = maps.Clone(d.Meta)
+
+	return &out
 }
 
 // RunningDispatch reports whether any dispatch of a job has no verdict yet,

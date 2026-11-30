@@ -328,13 +328,13 @@ func TestJobRegister_UnchangedIsNotAVersion(t *testing.T) {
 // STATUS AND EXECUTIONS
 // -------------------------------------------------------------------------
 
-// job status lists registered jobs and shows one with its executions, and an
-// execution reads back by ID.
+// job status lists registered jobs and shows one with its dispatches and
+// executions, and an execution reads back by ID.
 func TestStatus_JobAndExecution(t *testing.T) {
 	s := serve(t, functionConfig)
 
 	s.at([]string{"job", "register"}, writeJob(t, functionJob))
-	s.at([]string{"job", "dispatch"}, "hello")
+	_, _, dispatched := s.at([]string{"job", "dispatch"}, "hello")
 
 	_, list, _ := s.at([]string{"job", "status"})
 	if !strings.Contains(list, "hello") || !strings.Contains(list, "registered") {
@@ -342,7 +342,8 @@ func TestStatus_JobAndExecution(t *testing.T) {
 	}
 
 	_, shown, _ := s.at([]string{"job", "status"}, "hello")
-	if !strings.Contains(shown, "Recent executions") || !strings.Contains(shown, "succeeded") {
+	if !strings.Contains(shown, "Recent executions") || !strings.Contains(shown, "succeeded") ||
+		!strings.Contains(shown, "Recent dispatches\nID") || !strings.Contains(shown, uuid.FindString(dispatched)) {
 		t.Fatalf("job status hello:\n%s", shown)
 	}
 
@@ -374,7 +375,7 @@ func TestExecutionStatus_Unknown(t *testing.T) {
 func TestExecutionList_FindsARun(t *testing.T) {
 	s := serve(t, functionConfig)
 
-	_, _, stderr := s.at([]string{"job", "run"}, writeJob(t, functionJob))
+	_, _, stderr := s.at([]string{"job", "run", "-meta", "commit=4f1c2ab"}, writeJob(t, functionJob))
 
 	ids := uuid.FindAllString(stderr, -1)
 	if len(ids) != 2 || !strings.Contains(stderr, "(execution "+ids[1]+")") {
@@ -393,7 +394,8 @@ func TestExecutionList_FindsARun(t *testing.T) {
 	}
 
 	code, shown, errs := s.at([]string{"dispatch", "status"}, dispatch)
-	if code != ExitSuccess || !strings.Contains(shown, "State     = succeeded") || !strings.Contains(shown, execution) {
+	if code != ExitSuccess || !strings.Contains(shown, "State     = succeeded") || !strings.Contains(shown, execution) ||
+		!strings.Contains(shown, "Metadata\ncommit = 4f1c2ab") {
 		t.Errorf("dispatch status: exit %d\n%s%s", code, shown, errs)
 	}
 }

@@ -331,6 +331,23 @@ func TestClient_Health(t *testing.T) {
 	}
 }
 
+// A dispatch listing asks for what its filter sets, and for metadata only when
+// it says to, and reads each entry's metadata back.
+func TestClient_ListDispatches(t *testing.T) {
+	client, _ := stub(t, func(_ int32, w http.ResponseWriter, r *http.Request) {
+		if got, want := r.URL.Path+"?"+r.URL.RawQuery, "/v1/dispatches?job=github-runner&limit=5&meta=true&namespace=ci&state=running"; got != want {
+			t.Errorf("request = %s, want %s", got, want)
+		}
+
+		reply(w, http.StatusOK, `[{"DispatchID":"d1","Meta":{"repo":"afreidah/munchbox"}}]`)
+	})
+
+	got, err := client.ListDispatches(t.Context(), "ci", DispatchFilter{Job: "github-runner", State: "running", Limit: 5, Meta: true})
+	if err != nil || len(got) != 1 || got[0].Meta["repo"] != "afreidah/munchbox" {
+		t.Errorf("ListDispatches() = %+v, %v; want one entry with its metadata", got, err)
+	}
+}
+
 // An answer that does not decode names the request.
 func TestClient_UndecodableAnswer(t *testing.T) {
 	client, _ := stub(t, func(_ int32, w http.ResponseWriter, _ *http.Request) {

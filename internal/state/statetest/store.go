@@ -32,6 +32,7 @@ type Store interface {
 	ClaimDispatches(ctx context.Context, owner string, now, until time.Time, skip []execution.ID) ([]*execution.Dispatch, error)
 	GetDispatch(ctx context.Context, id execution.ID) (*execution.Dispatch, error)
 	RunningDispatch(ctx context.Context, namespace, job string) (bool, error)
+	ListDispatches(ctx context.Context, f execution.DispatchFilter) ([]*execution.Dispatch, error)
 
 	Create(ctx context.Context, r *execution.Record, lease execution.Lease) error
 	Save(ctx context.Context, r *execution.Record, lease execution.Lease) error
@@ -81,8 +82,8 @@ func newID(t *testing.T) execution.ID {
 }
 
 // dispatched records a running dispatch leased to owner under its first epoch
-// until leaseUntil, and returns it.
-func dispatched(t *testing.T, s Store, leaseUntil time.Time) *execution.Dispatch {
+// until leaseUntil, after each of changes, and returns it.
+func dispatched(t *testing.T, s Store, leaseUntil time.Time, changes ...func(*execution.Dispatch)) *execution.Dispatch {
 	t.Helper()
 
 	now := time.Now().UTC().Truncate(time.Microsecond)
@@ -97,6 +98,10 @@ func dispatched(t *testing.T, s Store, leaseUntil time.Time) *execution.Dispatch
 		Epoch:      1,
 		LeaseUntil: leaseUntil.UTC().Truncate(time.Microsecond),
 		Created:    now,
+	}
+
+	for _, change := range changes {
+		change(d)
 	}
 
 	if err := s.CreateDispatch(t.Context(), d); err != nil {

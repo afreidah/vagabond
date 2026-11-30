@@ -259,6 +259,21 @@ func (s *Server) namespace(r *http.Request, j *job.Job) (string, error) {
 	return ns, nil
 }
 
+// How many records a listing answers with: defaultListed without ?limit=, and
+// never more than maxListed. A job's status carries defaultListed of each.
+const (
+	defaultListed = 20
+	maxListed     = 1000
+)
+
+// listLimit is how many records the listing r asks for answers with: ?limit=,
+// defaultListed when it is absent, and never more than maxListed.
+func listLimit(r *http.Request) (int, error) {
+	limit, err := count(r, "limit", defaultListed)
+
+	return int(min(limit, maxListed)), err
+}
+
 // count parses ?name= as a whole number of at least zero, answering 400 for
 // anything else, and def when it is absent.
 func count(r *http.Request, name string, def int64) (int64, error) {

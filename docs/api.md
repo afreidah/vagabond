@@ -156,6 +156,7 @@ What happens to dispatches already running: [dispatch](dispatch.md).
 | `DELETE` | `/v1/job/{name}` | write | [Stop a job](#stop-a-job) |
 | `POST` | `/v1/job/{name}/dispatch` | write | [Dispatch a registered job](#dispatch-a-registered-job) |
 | `POST` | `/v1/jobs/run` | write | [Run a job file](#run-a-job-file) |
+| `GET` | `/v1/dispatches` | read | [List dispatches](#list-dispatches) |
 | `GET` | `/v1/dispatch/{id}` | read | [Read a dispatch](#read-a-dispatch) |
 | `DELETE` | `/v1/dispatch/{id}` | write | [Cancel a dispatch](#cancel-a-dispatch) |
 | `POST` | `/v1/jobs/plan` | read | [Plan a job](#plan-a-job) |
@@ -281,15 +282,16 @@ Errors: 400 (namespace), 503.
 
 `GET /v1/job/{name}`
 
-The job, every version newest first, and its 20 most recent executions newest
-first, across all dispatches.
+The job, every version newest first, and its 20 most recent dispatches and 20
+most recent executions, each newest first.
 
 | Parameter | In | Description |
 |---|---|---|
 | `name` | path | Job name |
 | `namespace` | query | Default `default` |
 
-Response, `JobStatus`: the `Job` fields inline, plus `Versions` and `Executions`.
+Response, `JobStatus`: the `Job` fields inline, plus `Versions`, `Dispatches`
+and `Executions`.
 
 ```json
 {
@@ -302,6 +304,7 @@ Response, `JobStatus`: the `Job` fields inline, plus `Versions` and `Executions`
     { "Version": 3, "Registered": "2026-09-28T14:03:11.52Z" },
     { "Version": 2, "Registered": "2026-09-27T09:12:40.1Z" }
   ],
+  "Dispatches": [ { "DispatchID": "0192a4c8-7f3e-7b21-9c4d-5e6f7a8b9c0d", "...": "see List dispatches" } ],
   "Executions": [ { "ID": "0192a4c8-8a01-7c55-a1b2-c3d4e5f60718", "...": "see Execution" } ]
 }
 ```
@@ -310,6 +313,7 @@ Response, `JobStatus`: the `Job` fields inline, plus `Versions` and `Executions`
 |---|---|
 | `Versions[].Version` | Version number |
 | `Versions[].Registered` | When it was stored. Sources are not returned |
+| `Dispatches` | [`Dispatch`](#read-a-dispatch) objects as a [listing](#list-dispatches) returns them, newest first, at most 20: no executions and no metadata |
 | `Executions` | [`Execution`](#execution-object) objects, newest first, at most 20 |
 
 Errors: 400 (namespace), 404, 503.
@@ -451,11 +455,54 @@ Response: `DispatchResponse`, as for [dispatch](#dispatch-a-registered-job).
 Errors: 400 (invalid job or metadata, with `Diagnostics`; a periodic job;
 namespace), 503.
 
+### List dispatches
+
+`GET /v1/dispatches`
+
+A namespace's most recent dispatches across every job, registered or run from
+a file, newest first. Each filter that is set narrows the list; together they
+must all match. An entry carries no executions; read one dispatch for them.
+
+| Parameter | In | Default | Description |
+|---|---|---|---|
+| `namespace` | query | the server's default | Namespace; one the configuration does not declare is a 400 |
+| `job` | query | all jobs | Only the job's dispatches |
+| `state` | query | all states | Only dispatches in the [state](#read-a-dispatch) |
+| `limit` | query | `20` | How many to return; above 1000 returns 1000, and 0 returns none |
+| `meta` | query | `false` | `true` includes each entry's `Meta`; otherwise it is `null` |
+
+Response: an array of [`Dispatch`](#read-a-dispatch) with `Executions` `null`,
+`[]` when none match.
+
+Errors: 400 (`unknown dispatch state "<value>": valid states are running, succeeded, failed, unanswered`; `limit "<value>" is not a whole number of at least zero`; undeclared namespace), 503.
+
+```bash
+curl -s 'http://127.0.0.1:4747/v1/dispatches?job=github-runner&state=running&meta=true'
+```
+
+```json
+[
+  {
+    "DispatchID": "0192a4c8-7f3e-7b21-9c4d-5e6f7a8b9c0d",
+    "Namespace": "default",
+    "Job": "github-runner",
+    "JobVersion": 1,
+    "Meta": { "repo": "afreidah/munchbox", "labels": "self-hosted,tf-deep" },
+    "State": "running",
+    "Error": "",
+    "Created": "2026-09-28T14:05:00.001Z",
+    "Ended": null,
+    "Executions": null
+  }
+]
+```
+
 ### Read a dispatch
 
 `GET /v1/dispatch/{id}`
 
-The run's record and every execution it has created so far, oldest first.
+The run's record, the metadata it was given, and every execution it has
+created so far, oldest first.
 
 | Parameter | In | Description |
 |---|---|---|
@@ -469,6 +516,7 @@ Response, `Dispatch`:
   "Namespace": "default",
   "Job": "build",
   "JobVersion": 3,
+  "Meta": { "commit": "4f1c2ab" },
   "State": "succeeded",
   "Error": "",
   "Created": "2026-09-28T14:05:00.001Z",
@@ -479,6 +527,7 @@ Response, `Dispatch`:
 
 | Field | Description |
 |---|---|
+| `Meta` | The metadata the run's tasks saw: the job's `meta` block, overridden by what the run supplied. `null` for none, and for a run recorded before metadata was kept. Stored with the dispatch and returned to anyone who can read the namespace, so a secret belongs in a [template](job-specification.md#template-block), not in metadata |
 | `State` | See table below |
 | `Error` | Why an `unanswered` run got no answer; empty otherwise |
 | `Created` | When the run was recorded |

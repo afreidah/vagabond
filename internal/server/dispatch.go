@@ -82,6 +82,36 @@ func (s *Server) dispatchStatus(_ http.ResponseWriter, r *http.Request) (any, er
 	return dispatchOf(rec, runs), nil
 }
 
+// listDispatches answers with a namespace's most recent dispatches, newest
+// first, narrowed by ?job= and ?state=, as many as listLimit allows, without
+// their executions, and with their metadata only for ?meta=true.
+func (s *Server) listDispatches(_ http.ResponseWriter, r *http.Request) (any, error) {
+	ns, err := s.namespace(r, nil)
+	if err != nil {
+		return nil, err
+	}
+
+	query := r.URL.Query()
+	f := execution.DispatchFilter{Namespace: ns, Job: query.Get("job")}
+
+	if raw := query.Get("state"); raw != "" {
+		if f.State, err = execution.ParseDispatchState(raw); err != nil {
+			return nil, badRequest(err)
+		}
+	}
+
+	if f.Limit, err = listLimit(r); err != nil {
+		return nil, err
+	}
+
+	dispatches, err := s.executions.ListDispatches(r.Context(), f)
+	if err != nil {
+		return nil, err
+	}
+
+	return listedOf(dispatches, query.Get("meta") == "true"), nil
+}
+
 // cancelDispatch stops a run wherever it stands, waiting out a retry's
 // backoff included, and answers with it as it stands once asked.
 func (s *Server) cancelDispatch(w http.ResponseWriter, r *http.Request) (any, error) {

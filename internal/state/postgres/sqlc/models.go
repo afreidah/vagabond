@@ -29,6 +29,7 @@ type Dispatch struct {
 	Epoch             int64
 	CancelRequestedAt *time.Time
 	DoneAt            *time.Time
+	Meta              []byte
 }
 
 type Execution struct {

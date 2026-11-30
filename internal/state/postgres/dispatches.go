@@ -13,8 +13,10 @@ package postgres
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -28,9 +30,19 @@ import (
 // WRITES
 // -------------------------------------------------------------------------
 
-// CreateDispatch records a run as it starts, leased to its owner. The ID is
-// the primary key, so recording one twice fails.
+// CreateDispatch records a run as it starts, leased to its owner, with its
+// metadata. The ID is the primary key, so recording one twice fails.
 func (s *Store) CreateDispatch(ctx context.Context, d *execution.Dispatch) error {
+	// None is the column's empty object, as every row from before it was kept
+	meta := []byte("{}")
+
+	if len(d.Meta) > 0 {
+		var err error
+		if meta, err = json.Marshal(d.Meta); err != nil {
+			return fmt.Errorf("encode the metadata of dispatch %s: %w", d.ID, err)
+		}
+	}
+
 	return s.serializable(ctx, func(q *db.Queries) error {
 		err := q.CreateDispatch(ctx, db.CreateDispatchParams{
 			DispatchID: d.ID.String(),
@@ -43,6 +55,7 @@ func (s *Store) CreateDispatch(ctx context.Context, d *execution.Dispatch) error
 			Owner:      d.Owner,
 			LeaseUntil: d.LeaseUntil,
 			Epoch:      d.Epoch,
+			Meta:       meta,
 		})
 		if err != nil {
 			return fmt.Errorf("create dispatch %s: %w", d.ID, err)
@@ -196,6 +209,32 @@ func (s *Store) GetDispatch(ctx context.Context, id execution.ID) (*execution.Di
 	return dispatchOf(&row)
 }
 
+// ListDispatches returns the dispatches f picks, newest first.
+func (s *Store) ListDispatches(ctx context.Context, f execution.DispatchFilter) ([]*execution.Dispatch, error) {
+	rows, err := s.queries.ListDispatches(ctx, db.ListDispatchesParams{
+		Namespace: f.Namespace,
+		Job:       f.Job,
+		State:     string(f.State),
+		MaxRows:   int32(min(f.Limit, math.MaxInt32)), //nolint:gosec // bounded above
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list dispatches in %s: %w", f.Namespace, err)
+	}
+
+	dispatches := make([]*execution.Dispatch, 0, len(rows))
+
+	for i := range rows {
+		d, err := dispatchOf(&rows[i])
+		if err != nil {
+			return nil, err
+		}
+
+		dispatches = append(dispatches, d)
+	}
+
+	return dispatches, nil
+}
+
 // RunningDispatch reports whether any dispatch of a job has no verdict yet,
 // whichever server owns it.
 func (s *Store) RunningDispatch(ctx context.Context, namespace, job string) (bool, error) {
@@ -232,6 +271,15 @@ func dispatchOf(row *db.Dispatch) (*execution.Dispatch, error) {
 	d.Ended = ptr.Deref(row.EndedAt)
 	d.CancelRequested = ptr.Deref(row.CancelRequestedAt)
 	d.Done = ptr.Deref(row.DoneAt)
+
+	if err := json.Unmarshal(row.Meta, &d.Meta); err != nil {
+		return nil, fmt.Errorf("dispatch %s metadata: %w", id, err)
+	}
+
+	// The empty object reads as none, as a dispatch given none was recorded
+	if len(d.Meta) == 0 {
+		d.Meta = nil
+	}
 
 	return d, nil
 }

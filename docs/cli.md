@@ -561,7 +561,7 @@ vagabond job status [options] [name]
 
 With no name, lists every job registered in the namespace, stopped ones
 included. With a name, shows that job's versions and its 20 most recent
-executions.
+dispatches and 20 most recent executions.
 
 | Flag | Default | Description |
 |---|---|---|
@@ -597,14 +597,21 @@ VERSION  REGISTERED
 2        2026-09-26 18:03:51Z
 1        2026-09-25 11:20:09Z
 
+Recent dispatches
+ID                                    VERSION  STATE      CREATED               ENDED
+01926f3a-7b90-7c11-8e3f-1a2b3c4d5e6f  3        succeeded  2026-09-28 13:41:09Z  2026-09-28 13:42:10Z
+01926f37-59f1-7a20-9b8c-7d6e5f4a3b2c  3        failed     2026-09-28 13:35:46Z  2026-09-28 13:36:30Z
+
 Recent executions
 ID                                    TASK  PROVIDER       NODE    ATTEMPT  STATE      CREATED
 01926f3a-7c4e-7b1a-9d2e-5b8f4c1e9a2f  test  gcp-cloud-run  -       1        succeeded  2026-09-28 13:41:10Z
 01926f37-5a02-7e61-8c4d-2b9f6e0a7d13  test  homelab        nuc-01  1        failed     2026-09-28 13:35:47Z
 ```
 
-The executions table is the one [`execution list`](#execution-list) prints,
-without its `JOB` column. `NODE` is `-` for a provider not made of nodes. With
+`ENDED` is `-` for a dispatch still running. Each dispatch's metadata and
+executions are in [`dispatch status`](#dispatch-status). The executions table
+is the one [`execution list`](#execution-list) prints, without its `JOB`
+column. `NODE` is `-` for a provider not made of nodes. With no dispatches or
 no executions the section reads `None.`
 
 A [periodic](job-specification.md#periodic-block) job that is not stopped
@@ -803,9 +810,11 @@ the run created: each task's attempts.
 vagabond dispatch status [options] <id>
 ```
 
-Prints one dispatch's record, then its executions oldest first in the table
+Prints one dispatch's record, then the metadata it was given, sorted by key,
+then its executions oldest first in the table
 [`execution list`](#execution-list) prints, without its `JOB` column. Fields
-with no value yet are left out. Takes only the
+with no value yet are left out, and the `Metadata` section with them when
+the run was given none. Takes only the
 [client flags](#connecting-to-the-server).
 
 | Field | Description |
@@ -825,6 +834,10 @@ Job       = go-test (version 3)
 State     = succeeded
 Created   = 2026-09-28 13:44:02Z
 Ended     = 2026-09-28 13:46:31Z
+
+Metadata
+commit = 4f1c2ab
+race   = true
 
 Executions
 ID                                    TASK  PROVIDER       NODE    ATTEMPT  STATE      CREATED

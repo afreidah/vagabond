@@ -4,7 +4,8 @@
 // Author: Alex Freidah
 //
 // With no name, the jobs registered in a namespace. With one, that job's
-// schedule if it has one, its versions and its most recent executions.
+// schedule if it has one, its versions and its most recent dispatches and
+// executions.
 // -------------------------------------------------------------------------------
 
 package cli
@@ -41,9 +42,9 @@ func (c *JobStatusCommand) Help() string {
 Usage: vagabond job status [options] [name]
 
   With no name, lists the jobs registered in the namespace. With a name, shows
-  that job's versions and its most recent executions. A periodic job also
-  shows its crons, time zone, whether it prohibits overlap, and its next
-  launch.
+  that job's versions and its most recent dispatches and executions. A
+  periodic job also shows its crons, time zone, whether it prohibits overlap,
+  and its next launch.
 
 Status Options:
 
@@ -108,7 +109,7 @@ func (c *JobStatusCommand) list(ctx context.Context, client *api.Client) int {
 }
 
 // show prints one job's standing and any schedule, its versions, and its
-// recent executions.
+// recent dispatches and executions.
 func (c *JobStatusCommand) show(ctx context.Context, client *api.Client, name string) int {
 	status, err := client.JobStatus(ctx, c.namespace, name)
 	if err != nil {
@@ -132,6 +133,9 @@ func (c *JobStatusCommand) show(ctx context.Context, client *api.Client, name st
 			_, _ = fmt.Fprintf(w, "%d\t%s\n", v.Version, stamp(v.Registered))
 		}
 	}))
+
+	b.WriteString("\n\nRecent dispatches\n")
+	b.WriteString(dispatchTable(status.Dispatches))
 
 	b.WriteString("\n\nRecent executions\n")
 	b.WriteString(executionTable(status.Executions, false))

@@ -14,7 +14,7 @@ const claimDispatches = `-- name: ClaimDispatches :many
 UPDATE dispatches SET owner = $1, lease_until = $2, epoch = epoch + 1
 WHERE done_at IS NULL AND lease_until < $3::timestamptz
   AND NOT (dispatch_id = ANY($4::text[]))
-RETURNING dispatch_id, namespace, job, job_version, state, error, created_at, ended_at, tasks, owner, lease_until, epoch, cancel_requested_at, done_at
+RETURNING dispatch_id, namespace, job, job_version, state, error, created_at, ended_at, tasks, owner, lease_until, epoch, cancel_requested_at, done_at, meta
 `
 
 type ClaimDispatchesParams struct {
@@ -55,6 +55,7 @@ func (q *Queries) ClaimDispatches(ctx context.Context, arg ClaimDispatchesParams
 			&i.Epoch,
 			&i.CancelRequestedAt,
 			&i.DoneAt,
+			&i.Meta,
 		); err != nil {
 			return nil, err
 		}
@@ -96,10 +97,10 @@ const createDispatch = `-- name: CreateDispatch :exec
 
 INSERT INTO dispatches (
     dispatch_id, namespace, job, job_version, state, error, created_at, ended_at,
-    tasks, owner, lease_until, epoch
+    tasks, owner, lease_until, epoch, meta
 ) VALUES (
     $1, $2, $3, $4, $5, '', $6, NULL,
-    $7, $8, $9, $10
+    $7, $8, $9, $10, $11
 )
 `
 
@@ -114,6 +115,7 @@ type CreateDispatchParams struct {
 	Owner      string
 	LeaseUntil time.Time
 	Epoch      int64
+	Meta       []byte
 }
 
 // -----------------------------------------------------------------------------
@@ -134,6 +136,7 @@ func (q *Queries) CreateDispatch(ctx context.Context, arg CreateDispatchParams) 
 		arg.Owner,
 		arg.LeaseUntil,
 		arg.Epoch,
+		arg.Meta,
 	)
 	return err
 }
@@ -169,7 +172,7 @@ func (q *Queries) FinishDispatch(ctx context.Context, arg FinishDispatchParams) 
 }
 
 const getDispatch = `-- name: GetDispatch :one
-SELECT dispatch_id, namespace, job, job_version, state, error, created_at, ended_at, tasks, owner, lease_until, epoch, cancel_requested_at, done_at FROM dispatches WHERE dispatch_id = $1
+SELECT dispatch_id, namespace, job, job_version, state, error, created_at, ended_at, tasks, owner, lease_until, epoch, cancel_requested_at, done_at, meta FROM dispatches WHERE dispatch_id = $1
 `
 
 func (q *Queries) GetDispatch(ctx context.Context, dispatchID string) (Dispatch, error) {
@@ -190,8 +193,68 @@ func (q *Queries) GetDispatch(ctx context.Context, dispatchID string) (Dispatch,
 		&i.Epoch,
 		&i.CancelRequestedAt,
 		&i.DoneAt,
+		&i.Meta,
 	)
 	return i, err
+}
+
+const listDispatches = `-- name: ListDispatches :many
+SELECT dispatch_id, namespace, job, job_version, state, error, created_at, ended_at, tasks, owner, lease_until, epoch, cancel_requested_at, done_at, meta FROM dispatches
+WHERE namespace = $1
+  AND ($2::text = '' OR job = $2::text)
+  AND ($3::text = '' OR state = $3::text)
+ORDER BY created_at DESC, dispatch_id DESC
+LIMIT $4
+`
+
+type ListDispatchesParams struct {
+	Namespace string
+	Job       string
+	State     string
+	MaxRows   int32
+}
+
+// A namespace's most recent dispatches, newest first, narrowed by each of job
+// and state that is not empty.
+func (q *Queries) ListDispatches(ctx context.Context, arg ListDispatchesParams) ([]Dispatch, error) {
+	rows, err := q.db.Query(ctx, listDispatches,
+		arg.Namespace,
+		arg.Job,
+		arg.State,
+		arg.MaxRows,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Dispatch{}
+	for rows.Next() {
+		var i Dispatch
+		if err := rows.Scan(
+			&i.DispatchID,
+			&i.Namespace,
+			&i.Job,
+			&i.JobVersion,
+			&i.State,
+			&i.Error,
+			&i.CreatedAt,
+			&i.EndedAt,
+			&i.Tasks,
+			&i.Owner,
+			&i.LeaseUntil,
+			&i.Epoch,
+			&i.CancelRequestedAt,
+			&i.DoneAt,
+			&i.Meta,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const renewDispatch = `-- name: RenewDispatch :one

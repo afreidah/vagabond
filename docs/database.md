@@ -85,7 +85,7 @@ server under a supervisor that restarts it.
 | Source | `internal/state/postgres/migrations/*.sql`, embedded in the binary |
 | Applied | At every `vagabond server` start, pending ones only |
 | Version table | `goose_db_version`, created by goose |
-| Expected version | `14` in this release (`SchemaVersion`) |
+| Expected version | `15` in this release (`SchemaVersion`) |
 | Connection | A separate `database/sql` connection opened from the DSN as written and closed after; the 5s `connect_timeout` default does not apply to it |
 
 After migrating, the server reads `MAX(version_id)` from `goose_db_version`
@@ -122,6 +122,7 @@ for:
 | 12 | `00012_disabled_providers.sql` | `disabled_providers`, empty |
 | 13 | `00013_periodic_jobs.sql` | `jobs.crons` (`'{}'` for existing rows), `time_zone` and `prohibit_overlap`; `periodic_launches`, empty; index `dispatches_running` |
 | 14 | `00014_signing_keys.sql` | `signing_keys`, empty |
+| 15 | `00015_dispatch_meta.sql` | `dispatches.meta` (`'{}'` for existing rows); index `dispatches_job` |
 
 ## Schema
 
@@ -180,6 +181,7 @@ becomes periodic again.
 | `state` | `running`, `succeeded`, `failed`, `unanswered` |
 | `error` | Why an `unanswered` run got no answer; `''` otherwise |
 | `tasks` | Tasks the job declares |
+| `meta` | The metadata the run's tasks saw, a JSONB object of strings: the job's `meta` block overridden by what the run supplied; `'{}'` for none |
 | `owner` | Process holding the lease, `server:<host>:<pid>` |
 | `epoch` | Claims of the lease: `1` when the dispatch starts, one more at each claim. A claim to `7` ends the dispatch rather than resuming it ([Resuming](dispatch.md#resuming)) |
 | `lease_until` | Lease expiry; renewed every 20s to 60s ahead until the dispatch is done |
@@ -190,7 +192,8 @@ becomes periodic again.
 Index `dispatches_lease (lease_until) WHERE done_at IS NULL` serves the claim
 query. Index `dispatches_running (namespace, job) WHERE state = 'running'`
 answers whether a job still has a dispatch running, for a schedule with
-`prohibit_overlap`. Finishing matches `state = 'running'`, and renewing and closing match
+`prohibit_overlap`. Index `dispatches_job (namespace, job, created_at)` lists a
+job's dispatches newest first. Finishing matches `state = 'running'`, and renewing and closing match
 `done_at IS NULL`, each with the caller's `owner` and `epoch`, so only the
 lease holder can end a run or keep it. Claiming is one `UPDATE ... RETURNING`
 that increments `epoch`. See [dispatch](dispatch.md#leases).

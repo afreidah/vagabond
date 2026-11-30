@@ -77,6 +77,7 @@ func dispatchOf(d *execution.Dispatch, runs []*execution.Record) api.Dispatch {
 		Namespace:  d.Namespace,
 		Job:        d.Job,
 		JobVersion: d.JobVersion,
+		Meta:       d.Meta,
 		State:      string(d.State),
 		Error:      d.Error,
 		Created:    d.Created.UTC(),
@@ -86,6 +87,25 @@ func dispatchOf(d *execution.Dispatch, runs []*execution.Record) api.Dispatch {
 	if !d.Ended.IsZero() {
 		ended := d.Ended.UTC()
 		out.Ended = &ended
+	}
+
+	return out
+}
+
+// listedOf converts dispatches as a listing answers with them, in their order:
+// without executions, and without metadata unless withMeta.
+func listedOf(dispatches []*execution.Dispatch, withMeta bool) []api.Dispatch {
+	out := make([]api.Dispatch, 0, len(dispatches))
+
+	for _, d := range dispatches {
+		entry := dispatchOf(d, nil)
+		entry.Executions = nil
+
+		if !withMeta {
+			entry.Meta = nil
+		}
+
+		out = append(out, entry)
 	}
 
 	return out

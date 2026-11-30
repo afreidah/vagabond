@@ -153,13 +153,18 @@ func (s *State) UnmarshalText(text []byte) error {
 // unknownState builds the ErrUnknownState failure for name, listing the valid
 // set.
 func unknownState(name string) error {
-	valid := make([]string, 0, len(stateNames))
-	for _, s := range stateNames {
-		valid = append(valid, string(s))
+	return unknownName(ErrUnknownState, name, stateNames)
+}
+
+// unknownName reports that name is none of valid, behind sentinel, listing
+// the names it could have been.
+func unknownName[T ~string](sentinel error, name string, valid []T) error {
+	names := make([]string, 0, len(valid))
+	for _, v := range valid {
+		names = append(names, string(v))
 	}
 
-	return fmt.Errorf("%w %q: valid states are %s",
-		ErrUnknownState, name, strings.Join(valid, ", "))
+	return fmt.Errorf("%w %q: valid states are %s", sentinel, name, strings.Join(names, ", "))
 }
 
 // -------------------------------------------------------------------------
