@@ -71,12 +71,14 @@ type Features uint64
 
 // The features. InternetEgress reaches the internet; PrivateNetwork reaches the
 // provider's private networks; ArbitraryImages runs any container image, not
-// only its own; Vault takes tasks reading secrets from Vault.
+// only its own; Vault takes tasks reading secrets from Vault; Files places the
+// files a task's templates write.
 const (
 	FeatureInternetEgress Features = 1 << iota
 	FeaturePrivateNetwork
 	FeatureArbitraryImages
 	FeatureVault
+	FeatureFiles
 )
 
 // Limits is the largest task a provider accepts. A nil field advertises no

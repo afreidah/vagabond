@@ -21,12 +21,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -43,6 +45,7 @@ import (
 	"github.com/afreidah/vagabond/internal/agentrpc"
 	"github.com/afreidah/vagabond/internal/backoff"
 	"github.com/afreidah/vagabond/internal/execution"
+	"github.com/afreidah/vagabond/internal/job"
 	"github.com/afreidah/vagabond/internal/logging"
 )
 
@@ -69,6 +72,13 @@ const stopGrace = 10 * time.Second
 const (
 	logTrim = 10 * time.Second
 	logRead = 64 << 10
+)
+
+// The directories under the data directory: workloads' output, and the files
+// their templates rendered, a directory each.
+const (
+	logsDir  = "logs"
+	filesDir = "files"
 )
 
 var (
@@ -138,8 +148,8 @@ type workloadLabels struct {
 // -------------------------------------------------------------------------
 
 // New checks the capabilities to add, connects to containerd, makes the log
-// directory, readies workloads' networks unless they share the node's, and
-// starts cutting logs back to the cap.
+// and file directories, readies workloads' networks unless they share the
+// node's, and starts cutting logs back to the cap.
 func New(cfg *Config) (*Containerd, error) {
 	caps, err := capabilities(cfg.CapAdd)
 	if err != nil {
@@ -151,10 +161,12 @@ func New(cfg *Config) (*Containerd, error) {
 		return nil, fmt.Errorf("connecting to containerd at %s: %w", cfg.Socket, err)
 	}
 
-	if err := os.MkdirAll(filepath.Join(cfg.DataDir, "logs"), 0o750); err != nil {
-		_ = cl.Close()
+	for _, dir := range []string{logsDir, filesDir} {
+		if err := os.MkdirAll(filepath.Join(cfg.DataDir, dir), 0o750); err != nil {
+			_ = cl.Close()
 
-		return nil, fmt.Errorf("creating the log directory: %w", err)
+			return nil, fmt.Errorf("creating the %s directory: %w", dir, err)
+		}
 	}
 
 	var nw *network
@@ -211,9 +223,9 @@ func (c *Containerd) Info(ctx context.Context) (*agentrpc.NodeExecutor, error) {
 // -------------------------------------------------------------------------
 
 // Submit pulls the image and starts the workload under id, in a user ID range
-// of its own. A workload already under id is left as it is, since the ID is
-// the idempotency key; one that fails to start leaves nothing behind, so a
-// retry starts it afresh.
+// of its own, with its files in place. A workload already under id is left as
+// it is, since the ID is the idempotency key; one that fails to start leaves
+// nothing behind, so a retry starts it afresh.
 func (c *Containerd) Submit(ctx context.Context, id string, w *agentrpc.Workload) error {
 	if held, err := c.submitted(ctx, id); held || err != nil {
 		return err
@@ -239,7 +251,13 @@ func (c *Containerd) Submit(ctx context.Context, id string, w *agentrpc.Workload
 		return err
 	}
 
-	if err := c.start(ctx, container); err != nil {
+	// Written once the container exists, so removing it takes them too
+	err = c.place(id, w.GetFiles(), n)
+	if err == nil {
+		err = c.start(ctx, container)
+	}
+
+	if err != nil {
 		_ = c.remove(context.WithoutCancel(ctx), container)
 
 		return err
@@ -323,11 +341,11 @@ func (c *Containerd) start(ctx context.Context, container client.Container) erro
 }
 
 // limits holds a workload to what it declared, under the executor's cgroup,
-// hardened, in the user ID range idRange. runc gives it a new network
-// namespace unless the agent uses the node's network, where a workload in a
-// user namespace gets the node's /sys. Isolated workloads resolve through the
-// configured name server; private and host-network ones use the node's
-// resolv.conf.
+// hardened, in the user ID range idRange, with its files mounted. runc gives
+// it a new network namespace unless the agent uses the node's network, where a
+// workload in a user namespace gets the node's /sys. Isolated workloads
+// resolve through the configured name server; private and host-network ones
+// use the node's resolv.conf.
 func (c *Containerd) limits(id string, w *agentrpc.Workload, idRange int) []oci.SpecOpts {
 	opts := append([]oci.SpecOpts{oci.WithCgroup(filepath.Join(c.cfg.Cgroup, id)), oci.WithHostHostsFile}, c.hardening(idRange)...)
 
@@ -339,6 +357,10 @@ func (c *Containerd) limits(id string, w *agentrpc.Workload, idRange int) []oci.
 		opts = append(opts, oci.WithCPUCFS(cpu*100, 100000))
 	}
 
+	if mounts := c.fileMounts(id, w.GetFiles()); len(mounts) > 0 {
+		opts = append(opts, oci.WithMounts(mounts))
+	}
+
 	switch {
 	case c.net == nil && idRange >= 0:
 		return append(opts, oci.WithHostNamespace(specs.NetworkNamespace), oci.WithHostResolvconf, withNodeSys)
@@ -347,10 +369,54 @@ func (c *Containerd) limits(id string, w *agentrpc.Workload, idRange int) []oci.
 	case w.GetPrivateNetwork():
 		return append(opts, oci.WithHostResolvconf)
 	default:
-		return append(opts, oci.WithMounts([]specs.Mount{{
-			Destination: "/etc/resolv.conf", Type: "bind", Source: c.net.resolvConf, Options: []string{"rbind", "ro"},
-		}}))
+		return append(opts, oci.WithMounts([]specs.Mount{readOnlyBind("/etc/resolv.conf", c.net.resolvConf)}))
 	}
+}
+
+// fileMounts mounts each part of the task directory the workload has files
+// in, read-only, where it sees that part: local/ at /local, secrets/ at
+// /secrets.
+func (c *Containerd) fileMounts(id string, files []*agentrpc.File) []specs.Mount {
+	var mounts []specs.Mount
+
+	for _, dir := range job.TaskDirs {
+		if slices.ContainsFunc(files, func(f *agentrpc.File) bool { return strings.HasPrefix(f.GetPath(), dir+"/") }) {
+			mounts = append(mounts, readOnlyBind("/"+dir, c.filePath(id, dir), "nosuid", "nodev"))
+		}
+	}
+
+	return mounts
+}
+
+// place writes a workload's files under its own directory for fileMounts to
+// mount, each owned by root in user ID range n, so the workload's root owns
+// it. A file outside local/ or secrets/ is invalid.
+func (c *Containerd) place(id string, files []*agentrpc.File, n int) error {
+	owner := int(rootID(n))
+
+	for _, f := range files {
+		if clean, ok := job.TaskPath(f.GetPath()); !ok || clean != f.GetPath() {
+			return fmt.Errorf("%w: file %q is not under local/ or secrets/", ErrInvalid, f.GetPath())
+		}
+
+		path := c.filePath(id, f.GetPath())
+		mode := fs.FileMode(f.GetMode()) & fs.ModePerm
+
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return fmt.Errorf("creating the directory for %s: %w", f.GetPath(), err)
+		}
+
+		// Created at its mode or narrower, then given it exactly, since the umask may take bits
+		if err := os.WriteFile(path, f.GetContent(), mode); err != nil {
+			return fmt.Errorf("writing %s: %w", f.GetPath(), err)
+		}
+
+		if err := errors.Join(os.Chmod(path, mode), os.Chown(path, owner, owner)); err != nil {
+			return fmt.Errorf("setting the mode and owner of %s: %w", f.GetPath(), err)
+		}
+	}
+
+	return nil
 }
 
 // Cancel stops a workload: a SIGTERM, then a SIGKILL after stopGrace if it has
@@ -436,8 +502,9 @@ func (c *Containerd) remove(ctx context.Context, container client.Container) err
 		return fmt.Errorf("deleting the container: %w", err)
 	}
 
-	if err := os.Remove(c.logPath(container.ID())); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("removing the log: %w", err)
+	// Either may be gone already, which RemoveAll does not count as failing
+	if err := errors.Join(os.RemoveAll(c.logPath(container.ID())), os.RemoveAll(c.filePath(container.ID()))); err != nil {
+		return fmt.Errorf("removing the log and files: %w", err)
 	}
 
 	return nil
@@ -616,7 +683,7 @@ func (c *Containerd) keptStart(file *os.File) (int64, error) {
 func (c *Containerd) trim(ctx context.Context) {
 	for backoff.Sleep(ctx, logTrim) == nil {
 		// The pattern is fixed, so it cannot be malformed
-		logs, _ := filepath.Glob(filepath.Join(c.cfg.DataDir, "logs", "*.log"))
+		logs, _ := filepath.Glob(filepath.Join(c.cfg.DataDir, logsDir, "*.log"))
 
 		for _, path := range logs {
 			if err := c.trimLog(path); err != nil {
@@ -901,5 +968,11 @@ func (c *Containerd) watch(id string, timeout time.Duration, started time.Time) 
 
 // logPath is where a workload's output is written.
 func (c *Containerd) logPath(id string) string {
-	return filepath.Join(c.cfg.DataDir, "logs", id+".log")
+	return filepath.Join(c.cfg.DataDir, logsDir, id+".log")
+}
+
+// filePath is where a workload's files are written, its directory with no
+// elem, or what elem names under it.
+func (c *Containerd) filePath(id string, elem ...string) string {
+	return filepath.Join(append([]string{c.cfg.DataDir, filesDir, id}, elem...)...)
 }

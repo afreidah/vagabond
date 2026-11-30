@@ -3,22 +3,22 @@
 //
 // Author: Alex Freidah
 //
-// Each template is parsed, executed with the functions the task may call, and
-// read as KEY=value lines; later templates win over earlier ones. Vault is
-// logged in to only for a task with a vault block, and logged out of however
-// the render ends.
+// Each template is parsed and executed with the functions the task may call,
+// then read as KEY=value lines, later templates winning over earlier ones, or
+// kept whole as a file. Vault is logged in to only for a task with a vault
+// block, and logged out of however the render ends.
 // -------------------------------------------------------------------------------
 
 package render
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
 	"regexp"
+	"strings"
 	"text/template"
 	"time"
 
@@ -44,6 +44,10 @@ const revokeTimeout = 10 * time.Second
 // ErrNoVault reports a task with a vault block on a server with none, which
 // configuration validation makes rare: no provider takes such a task.
 var ErrNoVault = errors.New("the server has no vault block, so nothing can log in to Vault")
+
+// ErrNoVaultBlock reports a template reading Vault in a task with no vault
+// block, which has no login to read with.
+var ErrNoVaultBlock = errors.New("the task has no vault block, so its templates cannot read Vault")
 
 // location finds a template error's line, which Go's template engine writes
 // before anything that could quote a value.
@@ -75,48 +79,75 @@ func New(v *vault.Client, keys *identity.Keyring, logger *slog.Logger) *Renderer
 // -------------------------------------------------------------------------
 
 // Render returns what task's templates render for the execution rec records,
-// nil when it has none. A task with a vault block reads Vault as a login made
-// with an identity signed for rec, revoked before Render returns.
-func (r *Renderer) Render(ctx context.Context, rec *execution.Record, task *job.Task) (map[string]string, error) {
+// nothing when it has none. A task with a vault block reads Vault as a login
+// made with an identity signed for rec, revoked before Render returns. env
+// reads the task's environment as it stands before any template renders.
+func (r *Renderer) Render(ctx context.Context, rec *execution.Record, task *job.Task) (job.Rendered, error) {
 	if len(task.Templates) == 0 {
-		return nil, nil
+		return job.Rendered{}, nil
+	}
+
+	environ, diags := task.Environment()
+	if diags.HasErrors() {
+		return job.Rendered{}, diags
+	}
+
+	read := func(context.Context, string) (*api.Secret, error) { return nil, ErrNoVaultBlock }
+
+	if task.Vault != nil {
+		session, err := r.login(ctx, rec, task.Vault)
+		if err != nil {
+			return job.Rendered{}, err
+		}
+
+		defer r.revoke(ctx, session)
+
+		read = session.Read
 	}
 
 	// What a failed read was asked, said without anything Vault answered
 	var failed error
 
-	funcs := template.FuncMap{job.SecretFunc: func(string) (*api.Secret, error) { return nil, ErrNoVault }}
-
-	if task.Vault != nil {
-		session, err := r.login(ctx, rec, task.Vault)
-		if err != nil {
-			return nil, err
-		}
-
-		defer r.revoke(ctx, session)
-
-		funcs[job.SecretFunc] = func(path string) (*api.Secret, error) {
-			secret, err := session.Read(ctx, path)
+	funcs := template.FuncMap{
+		job.SecretFunc: func(path string) (*api.Secret, error) {
+			secret, err := read(ctx, path)
 			if err != nil {
 				failed = err
 			}
 
 			return secret, err
-		}
+		},
+		job.EnvFunc: func(name string) string { return environ[name] },
 	}
 
-	env := make(map[string]string)
+	rendered := job.Rendered{Env: make(map[string]string)}
 
 	for i := range task.Templates {
-		vars, err := renderOne(&task.Templates[i], i+1, funcs, &failed)
+		tmpl, n := &task.Templates[i], i+1
+
+		text, err := execute(tmpl, n, funcs, &failed)
 		if err != nil {
-			return nil, err
+			return job.Rendered{}, err
 		}
 
-		maps.Copy(env, vars)
+		// A file template's path and mode were checked when the job was read
+		if !tmpl.Env {
+			file, _ := tmpl.Path()
+			mode, _ := tmpl.Mode()
+			rendered.Files = append(rendered.Files, job.RenderedFile{Path: file, Content: text, Mode: mode})
+
+			continue
+		}
+
+		vars, err := parseEnv(text, n)
+		if err != nil {
+			return job.Rendered{}, err
+		}
+
+		maps.Copy(rendered.Env, vars)
 	}
 
-	return env, nil
+	return rendered, nil
 }
 
 // login signs an identity for rec and logs it in to Vault, as the role the
@@ -148,26 +179,32 @@ func (r *Renderer) revoke(ctx context.Context, session *vault.Session) {
 	}
 }
 
-// renderOne renders template number n and reads its output as KEY=value
-// lines. A read that failed is reported as Vault was asked; every other error
-// says only where.
-func renderOne(t *job.Template, n int, funcs template.FuncMap, failed *error) (map[string]string, error) {
+// execute renders template number n. A read that failed is reported as Vault
+// was asked; every other error says only where, since its text could quote a
+// value.
+func execute(t *job.Template, n int, funcs template.FuncMap, failed *error) (string, error) {
 	tmpl, err := t.Parse(n, funcs)
 	if err != nil {
-		return nil, fmt.Errorf("template %d%s does not parse", n, at(err))
+		return "", fmt.Errorf("template %d%s does not parse", n, at(err))
 	}
 
-	var out bytes.Buffer
+	var out strings.Builder
 
 	if err := tmpl.Execute(&out, nil); err != nil {
 		if *failed != nil {
-			return nil, fmt.Errorf("template %d%s: %w", n, at(err), *failed)
+			return "", fmt.Errorf("template %d%s: %w", n, at(err), *failed)
 		}
 
-		return nil, fmt.Errorf("template %d%s could not be rendered", n, at(err))
+		return "", fmt.Errorf("template %d%s could not be rendered", n, at(err))
 	}
 
-	vars, err := envparse.Parse(&out)
+	return out.String(), nil
+}
+
+// parseEnv reads what template number n rendered as KEY=value lines, each key
+// a valid environment variable name.
+func parseEnv(text string, n int) (map[string]string, error) {
+	vars, err := envparse.Parse(strings.NewReader(text))
 	if err != nil {
 		if parse, ok := errors.AsType[*envparse.ParseError](err); ok {
 			return nil, fmt.Errorf("template %d renders line %d, which is not KEY=value", n, parse.Line)

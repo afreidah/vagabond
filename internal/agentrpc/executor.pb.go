@@ -140,7 +140,8 @@ func (x *ExecutorSubmitRequest) GetPrivateNetwork() bool {
 }
 
 // Process is what runs: its arguments, the first the program, its environment,
-// the directory it starts in, and the user and groups it runs as.
+// the directory it starts in, the user and groups it runs as, and the files
+// written into its root before it starts.
 type Process struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
 	Args           []string               `protobuf:"bytes,1,rep,name=args,proto3" json:"args,omitempty"`
@@ -149,6 +150,7 @@ type Process struct {
 	Uid            uint32                 `protobuf:"varint,4,opt,name=uid,proto3" json:"uid,omitempty"`
 	Gid            uint32                 `protobuf:"varint,5,opt,name=gid,proto3" json:"gid,omitempty"`
 	AdditionalGids []uint32               `protobuf:"varint,6,rep,packed,name=additional_gids,json=additionalGids,proto3" json:"additional_gids,omitempty"`
+	Files          []*File                `protobuf:"bytes,7,rep,name=files,proto3" json:"files,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -221,6 +223,13 @@ func (x *Process) GetGid() uint32 {
 func (x *Process) GetAdditionalGids() []uint32 {
 	if x != nil {
 		return x.AdditionalGids
+	}
+	return nil
+}
+
+func (x *Process) GetFiles() []*File {
+	if x != nil {
+		return x.Files
 	}
 	return nil
 }
@@ -347,7 +356,7 @@ const file_internal_agentrpc_executor_proto_rawDesc = "" +
 	"\x06cgroup\x18\x06 \x01(\tR\x06cgroup\x12\x1f\n" +
 	"\vroot_fstype\x18\a \x01(\tR\n" +
 	"rootFstype\x12'\n" +
-	"\x0fprivate_network\x18\b \x01(\bR\x0eprivateNetwork\"\xfa\x01\n" +
+	"\x0fprivate_network\x18\b \x01(\bR\x0eprivateNetwork\"\xa9\x02\n" +
 	"\aProcess\x12\x12\n" +
 	"\x04args\x18\x01 \x03(\tR\x04args\x125\n" +
 	"\x03env\x18\x02 \x03(\v2#.vagabond.agent.v1.Process.EnvEntryR\x03env\x12\x1f\n" +
@@ -355,7 +364,8 @@ const file_internal_agentrpc_executor_proto_rawDesc = "" +
 	"workingDir\x12\x10\n" +
 	"\x03uid\x18\x04 \x01(\rR\x03uid\x12\x10\n" +
 	"\x03gid\x18\x05 \x01(\rR\x03gid\x12'\n" +
-	"\x0fadditional_gids\x18\x06 \x03(\rR\x0eadditionalGids\x1a6\n" +
+	"\x0fadditional_gids\x18\x06 \x03(\rR\x0eadditionalGids\x12-\n" +
+	"\x05files\x18\a \x03(\v2\x17.vagabond.agent.v1.FileR\x05files\x1a6\n" +
 	"\bEnvEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"J\n" +
@@ -396,42 +406,44 @@ var file_internal_agentrpc_executor_proto_goTypes = []any{
 	nil,                           // 4: vagabond.agent.v1.Process.EnvEntry
 	(*Resources)(nil),             // 5: vagabond.agent.v1.Resources
 	(*durationpb.Duration)(nil),   // 6: google.protobuf.Duration
-	(*Held)(nil),                  // 7: vagabond.agent.v1.Held
-	(*ExecutionRequest)(nil),      // 8: vagabond.agent.v1.ExecutionRequest
-	(*LogsRequest)(nil),           // 9: vagabond.agent.v1.LogsRequest
-	(*Empty)(nil),                 // 10: vagabond.agent.v1.Empty
-	(*Submission)(nil),            // 11: vagabond.agent.v1.Submission
-	(*ExecutionStatus)(nil),       // 12: vagabond.agent.v1.ExecutionStatus
-	(*ExecutionResult)(nil),       // 13: vagabond.agent.v1.ExecutionResult
-	(*NodeExecutor)(nil),          // 14: vagabond.agent.v1.NodeExecutor
+	(*File)(nil),                  // 7: vagabond.agent.v1.File
+	(*Held)(nil),                  // 8: vagabond.agent.v1.Held
+	(*ExecutionRequest)(nil),      // 9: vagabond.agent.v1.ExecutionRequest
+	(*LogsRequest)(nil),           // 10: vagabond.agent.v1.LogsRequest
+	(*Empty)(nil),                 // 11: vagabond.agent.v1.Empty
+	(*Submission)(nil),            // 12: vagabond.agent.v1.Submission
+	(*ExecutionStatus)(nil),       // 13: vagabond.agent.v1.ExecutionStatus
+	(*ExecutionResult)(nil),       // 14: vagabond.agent.v1.ExecutionResult
+	(*NodeExecutor)(nil),          // 15: vagabond.agent.v1.NodeExecutor
 }
 var file_internal_agentrpc_executor_proto_depIdxs = []int32{
 	1,  // 0: vagabond.agent.v1.ExecutorSubmitRequest.process:type_name -> vagabond.agent.v1.Process
 	5,  // 1: vagabond.agent.v1.ExecutorSubmitRequest.resources:type_name -> vagabond.agent.v1.Resources
 	6,  // 2: vagabond.agent.v1.ExecutorSubmitRequest.timeout:type_name -> google.protobuf.Duration
 	4,  // 3: vagabond.agent.v1.Process.env:type_name -> vagabond.agent.v1.Process.EnvEntry
-	7,  // 4: vagabond.agent.v1.HeldList.held:type_name -> vagabond.agent.v1.Held
-	0,  // 5: vagabond.agent.v1.Executor.Submit:input_type -> vagabond.agent.v1.ExecutorSubmitRequest
-	8,  // 6: vagabond.agent.v1.Executor.Status:input_type -> vagabond.agent.v1.ExecutionRequest
-	8,  // 7: vagabond.agent.v1.Executor.Result:input_type -> vagabond.agent.v1.ExecutionRequest
-	8,  // 8: vagabond.agent.v1.Executor.Cancel:input_type -> vagabond.agent.v1.ExecutionRequest
-	8,  // 9: vagabond.agent.v1.Executor.Release:input_type -> vagabond.agent.v1.ExecutionRequest
-	9,  // 10: vagabond.agent.v1.Executor.ReadLogs:input_type -> vagabond.agent.v1.LogsRequest
-	10, // 11: vagabond.agent.v1.Executor.Held:input_type -> vagabond.agent.v1.Empty
-	10, // 12: vagabond.agent.v1.Executor.Info:input_type -> vagabond.agent.v1.Empty
-	11, // 13: vagabond.agent.v1.Executor.Submit:output_type -> vagabond.agent.v1.Submission
-	12, // 14: vagabond.agent.v1.Executor.Status:output_type -> vagabond.agent.v1.ExecutionStatus
-	13, // 15: vagabond.agent.v1.Executor.Result:output_type -> vagabond.agent.v1.ExecutionResult
-	10, // 16: vagabond.agent.v1.Executor.Cancel:output_type -> vagabond.agent.v1.Empty
-	10, // 17: vagabond.agent.v1.Executor.Release:output_type -> vagabond.agent.v1.Empty
-	2,  // 18: vagabond.agent.v1.Executor.ReadLogs:output_type -> vagabond.agent.v1.Output
-	3,  // 19: vagabond.agent.v1.Executor.Held:output_type -> vagabond.agent.v1.HeldList
-	14, // 20: vagabond.agent.v1.Executor.Info:output_type -> vagabond.agent.v1.NodeExecutor
-	13, // [13:21] is the sub-list for method output_type
-	5,  // [5:13] is the sub-list for method input_type
-	5,  // [5:5] is the sub-list for extension type_name
-	5,  // [5:5] is the sub-list for extension extendee
-	0,  // [0:5] is the sub-list for field type_name
+	7,  // 4: vagabond.agent.v1.Process.files:type_name -> vagabond.agent.v1.File
+	8,  // 5: vagabond.agent.v1.HeldList.held:type_name -> vagabond.agent.v1.Held
+	0,  // 6: vagabond.agent.v1.Executor.Submit:input_type -> vagabond.agent.v1.ExecutorSubmitRequest
+	9,  // 7: vagabond.agent.v1.Executor.Status:input_type -> vagabond.agent.v1.ExecutionRequest
+	9,  // 8: vagabond.agent.v1.Executor.Result:input_type -> vagabond.agent.v1.ExecutionRequest
+	9,  // 9: vagabond.agent.v1.Executor.Cancel:input_type -> vagabond.agent.v1.ExecutionRequest
+	9,  // 10: vagabond.agent.v1.Executor.Release:input_type -> vagabond.agent.v1.ExecutionRequest
+	10, // 11: vagabond.agent.v1.Executor.ReadLogs:input_type -> vagabond.agent.v1.LogsRequest
+	11, // 12: vagabond.agent.v1.Executor.Held:input_type -> vagabond.agent.v1.Empty
+	11, // 13: vagabond.agent.v1.Executor.Info:input_type -> vagabond.agent.v1.Empty
+	12, // 14: vagabond.agent.v1.Executor.Submit:output_type -> vagabond.agent.v1.Submission
+	13, // 15: vagabond.agent.v1.Executor.Status:output_type -> vagabond.agent.v1.ExecutionStatus
+	14, // 16: vagabond.agent.v1.Executor.Result:output_type -> vagabond.agent.v1.ExecutionResult
+	11, // 17: vagabond.agent.v1.Executor.Cancel:output_type -> vagabond.agent.v1.Empty
+	11, // 18: vagabond.agent.v1.Executor.Release:output_type -> vagabond.agent.v1.Empty
+	2,  // 19: vagabond.agent.v1.Executor.ReadLogs:output_type -> vagabond.agent.v1.Output
+	3,  // 20: vagabond.agent.v1.Executor.Held:output_type -> vagabond.agent.v1.HeldList
+	15, // 21: vagabond.agent.v1.Executor.Info:output_type -> vagabond.agent.v1.NodeExecutor
+	14, // [14:22] is the sub-list for method output_type
+	6,  // [6:14] is the sub-list for method input_type
+	6,  // [6:6] is the sub-list for extension type_name
+	6,  // [6:6] is the sub-list for extension extendee
+	0,  // [0:6] is the sub-list for field type_name
 }
 
 func init() { file_internal_agentrpc_executor_proto_init() }

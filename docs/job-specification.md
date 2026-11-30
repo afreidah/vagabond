@@ -538,6 +538,7 @@ Published attributes:
 | `provider.private_network` | bool | Always | `true` when the provider offers private network access |
 | `provider.arbitrary_images` | bool | Always | `true` when any container image may be run |
 | `provider.vault` | bool | Always | `true` when the operator set `vault = true` on the provider, so it takes tasks with a `vault` block |
+| `provider.files` | bool | Always | `true` when the provider places the files a task's templates write: the `containerd` and `firecracker` pools |
 | `provider.isolation` | string | When the provider states it | How a workload is kept from others on the same machine: `vm` for its own virtual machine (`firecracker`, Cloud Run jobs, Lambda), `container` for a container on a shared kernel (`containerd`, Code Engine) |
 | `provider.estimated_cost` | integer | Always, including `0` | Estimated cost per execution |
 | `provider.free_quota_percent` | integer | Always | Tightest remaining allowance, 0-100, see below |
@@ -840,13 +841,15 @@ vault {
 
 ### `template` block
 
-Text rendered at each submission and read into the task's environment as
-`KEY=value` lines. Repeatable; templates are numbered from 1 in declaration
-order, the number errors name them by.
+Text rendered at each submission, either into the task's environment as
+`KEY=value` lines or into a file under the task directory. Repeatable;
+templates are numbered from 1 in declaration order, the number errors name
+them by.
 
 ```hcl
 vault {}
 
+# Into the environment
 template {
   data = <<-EOT
     {{ with secret "secret/data/vagabond-jobs/ci/build/registry" }}
@@ -856,21 +859,29 @@ template {
   EOT
   env  = true
 }
+
+# Into a file the task reads at /secrets/ca.pem
+template {
+  data        = "{{ with secret \"pki_int/cert/ca\" }}{{ .Data.certificate }}{{ end }}"
+  destination = "secrets/ca.pem"
+}
 ```
 
 | Name | Type | Required | Default | Description |
 |---|---|---|---|---|
-| `data` | string | yes | - | A Go `text/template`, rendered into `KEY=value` lines |
-| `env` | bool | yes | - | Must be `true`: a template renders into the environment and writes no file |
+| `data` | string | yes | - | A Go `text/template` |
+| `env` | bool | `env` or `destination` | `false` | Render into the task's environment as `KEY=value` lines |
+| `destination` | string | `env` or `destination` | - | Render into this file: a path under `local/` or `secrets/` |
+| `perms` | string | no | `"0644"` | The file's permission bits in octal, at most `"0777"`; only with `destination` |
 
-**Functions:** `secret` is the one function beyond Go's built-in template
-functions (`printf`, `index`, `eq`, ...). Any other name, such as
-consul-template's `env`, `key` or `toJSON`, fails validation as
-`Invalid template`.
+**Functions:** two beyond Go's built-in template functions (`printf`,
+`index`, `eq`, ...). Any other name, such as consul-template's `key` or
+`toJSON`, fails validation as `Invalid template`.
 
 | Call | Returns |
 |---|---|
 | `secret "<path>"` | The Vault response at `<path>`, read as the task's login: `.Data` is what Vault returned, with `.LeaseDuration`, `.Warnings` and the rest of the response beside it |
+| `env "<NAME>"` | The task's environment variable `<NAME>` as it stands before any template renders: its `VAGABOND_META_<KEY>` variables, then its `env` block. Empty for a name the task lacks |
 
 - The path is read as written. A KV v2 secret is read at `<mount>/data/<path>`
   and its keys are under `.Data.data`: `{{ with secret "secret/data/x" }}KEY={{ .Data.data.key }}{{ end }}`.
@@ -880,10 +891,34 @@ consul-template's `env`, `key` or `toJSON`, fails validation as
 - A key the secret lacks fails the render. Go's default would write
   `<no value>` into the environment; templates render with
   `missingkey=error`.
-- A template that calls `secret` needs a `vault` block. One that calls
-  nothing from Vault needs none, and renders on any provider.
+- `secret` reads with the task's login, so in a task with no `vault` block
+  the render fails: `template 1, line 1: the task has no vault block, so its
+  templates cannot read Vault`. A template that calls nothing from Vault
+  renders on any provider.
+- `env` never reads the server's own environment, and sees nothing a
+  template rendered, an earlier one included.
+- `env` picks a secret by dispatch, still only within what the task's Vault
+  policy lets it read:
+  `{{ with secret (printf "secret/data/vagabond-jobs/ci/runner/%s" (env "VAGABOND_META_REPO")) }}`.
 
-**Output** is read as an env file, by
+**Files:**
+
+- The task directory has two parts, `local/` and `secrets/`, which the task
+  sees at `/local` and `/secrets`, as in Nomad. A destination is a path under
+  either, cleaned: `secrets/./ca.pem` is `secrets/ca.pem`.
+- What a file template renders is written whole, not read as `KEY=value`.
+- Each part holding a file is mounted read-only. A file belongs to root inside
+  the task: at the default `0644` any process reads it, at `0600` only root.
+- Only the `containerd` and `firecracker` pools place files. Admission
+  rejects every other provider with `files-unsupported`
+  ([Scheduling](scheduling.md)).
+- Files travel inside the message the server sends the agent, which carries
+  at most 4 MiB, so they are for certificates and configuration, not data.
+- On containerd they are written under the agent's data directory, at
+  `files/<execution>/`, and deleted with the execution. In a microVM they are
+  written into its root, the execution's own snapshot, deleted with it.
+
+**Output** of an `env` template is read as an env file, by
 [go-envparse](https://github.com/hashicorp/go-envparse):
 
 - One `KEY=value` per line. Blank lines and lines starting with `#` are
@@ -921,11 +956,15 @@ renders `GREETING=hello ${USER}` and the supplied `version`. Go's `{{` and
 
 | Diagnostic | Cause |
 |---|---|
-| `Template without env in "<job>" task "<task>"` | `env` unset or `false` |
-| `Invalid template in "<job>" task "<task>"` | `data` does not parse, or calls a function other than `secret` and Go's own: `Template 1 does not parse: template: 1:1: function "env" not defined.`, the second number the line within `data` |
-| `Template needs a vault block in "<job>" task "<task>"` | A template calls `secret` in a task with no `vault` block |
+| `Template without output in "<job>" task "<task>"` | Neither `env = true` nor `destination` |
+| `Template with two outputs in "<job>" task "<task>"` | Both `env = true` and `destination` |
+| `Template perms without a file in "<job>" task "<task>"` | `perms` on an `env` template |
+| `Invalid template destination in "<job>" task "<task>"` | A destination outside `local/` and `secrets/`: absolute, climbing out with `..`, elsewhere, or naming the directory itself |
+| `Duplicate template destination in "<job>" task "<task>"` | Two templates writing the same file, once cleaned |
+| `Invalid template perms in "<job>" task "<task>"` | `perms` not octal, or past `0777` |
+| `Invalid template in "<job>" task "<task>"` | `data` does not parse, or calls a function other than `secret`, `env` and Go's own: `Template 1 does not parse: template: 1:1: function "key" not defined.`, the second number the line within `data` |
 | `Missing required argument` | No `data` |
-| `Unsupported argument` | Any other attribute, such as Nomad's `destination`, `change_mode`, `splay` or `perms`, at its line |
+| `Unsupported argument` | Any other attribute, such as Nomad's `change_mode`, `splay`, `uid` or `gid`, at its line |
 
 Validation reads the job file alone. Paths, policies and what a secret holds
 are known only at submit, where a failure fails the run without rerouting it

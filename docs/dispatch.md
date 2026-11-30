@@ -154,10 +154,13 @@ For each submission of a task with templates:
    at `auth/<auth_path>/login`, as the task's `role`, else the server's, else
    the auth method's `default_role`.
 2. Render each template in declaration order, `secret` reading Vault as that
-   login, and read its output as `KEY=value` lines.
+   login and `env` reading the task's environment as it stood before any
+   template rendered. An `env` template's output is read as `KEY=value`
+   lines; a file template's is kept whole.
 3. Revoke the Vault token, whether the render succeeded or not.
 4. Hand the provider a copy of the task whose environment has the rendered
-   values over its `env` block and `VAGABOND_META_<KEY>` variables.
+   values over its `env` block and `VAGABOND_META_<KEY>` variables, and which
+   carries the rendered files.
 
 - Rendering happens once per submission, outside the
   [credential retry](#failure-classes-and-rerouting): a `Submit` made again on
@@ -170,8 +173,9 @@ For each submission of a task with templates:
   errors and log lines never do; a provider's `Submit` error is scrubbed of
   them ([Provider errors](#provider-errors)). What the task prints is its
   [output](#output), stored and shown as any other.
-- A task with templates and no `vault` block renders without a login. A task
-  without templates renders nothing.
+- A task with templates and no `vault` block renders without a login, and a
+  `secret` call in it fails the render. A task without templates renders
+  nothing.
 - `job plan` renders nothing, and a [restored](#resuming) runner never submits
   again, so it renders nothing either.
 
@@ -192,6 +196,7 @@ status, and never a rendered value. `n` is the template's number, from 1:
 | Login answered without a token | `logging in at auth/jwt-vagabond/login: Vault issued no token` |
 | Read refused | `template <n>, line <l>: reading secret/data/x: Vault answered 403: <Vault's messages>` |
 | Nothing at the path | `template <n>, line <l>: reading secret/data/x: Vault holds nothing there` |
+| `secret` in a task with no `vault` block | `template <n>, line <l>: the task has no vault block, so its templates cannot read Vault` |
 | Vault unreachable, or 30s gone by | The login or read error above with the connection's error in place of Vault's answer |
 | A key the secret lacks, or another execution error | `template <n>, line <l> could not be rendered` |
 | Output that is not `KEY=value` lines | `template <n> renders line <l>, which is not KEY=value` |
@@ -210,9 +215,11 @@ Job "build" did not run: task "build": internal failure: template 1, line 1: rea
 
 A platform that refuses a submission may quote the request in its error,
 environment and all. Before a provider's `Submit` error is recorded or
-logged, every rendered value of at least four bytes in its text is replaced
-with `[rendered]`. Shorter values are left as they are, since they would
-garble any message they happen to appear in. The error keeps its class, so it
+logged, every rendered value of at least four bytes in its text, a file's
+contents included, is replaced with `[rendered]`, longest first, so a value
+inside a longer one never leaves the rest of it behind. Shorter values are
+left as they are, since they would garble any message they happen to appear
+in. The error keeps its class, so it
 reroutes or stops as it would have. Only `Submit` errors are scrubbed.
 
 ### Revoking the Vault token
@@ -240,8 +247,8 @@ the request. `vault = true` on a provider
 | Cloud Build | The build's `steps[0].env` | Cloud Build has no method to delete a build, so for as long as Google keeps the build |
 | Code Engine | The job run's `run_env_variables` | Until `Release`, or a cancel, deletes the run. IBM's activity tracking events include request bodies |
 | Lambda, OCI Functions | The invocation event's `env`, not the function's configuration | Sent with the invocation only. The function reads its secrets from the event, not its process environment, and what it logs of them is in the platform's logs |
-| `containerd` | The container's spec, in containerd's metadata on the node, readable by root | Until `Release` deletes the container |
-| `firecracker` | The same containerd record. vagabond-firecracker's own state does not hold the environment | Until `Release` deletes the container |
+| `containerd` | The container's spec, in containerd's metadata on the node, readable by root. Files under the agent's data directory at `files/<execution>/`, readable by root | Until `Release` deletes the container and the files |
+| `firecracker` | The same containerd record. vagabond-firecracker's own state holds neither the environment nor the files; the files are in the microVM's root snapshot | Until `Release` deletes the container and its snapshot |
 
 ## Recording
 

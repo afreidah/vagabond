@@ -100,15 +100,13 @@ func (d *Dispatcher) submit(
 		return plugin.Submission{}, plugin.Internal(err)
 	}
 
-	if rendered != nil {
-		task = task.WithRendered(rendered)
-	}
+	task = task.WithRendered(rendered)
 
 	sub, err := authorized(ctx, d, provider, func() (plugin.Submission, error) {
 		return provider.Submit(ctx, rec.ID, task)
 	})
 
-	return sub, scrub(err, rendered)
+	return sub, scrub(err, rendered.Values())
 }
 
 // minScrubbed is the shortest rendered value scrubbed from a provider's error.
@@ -118,14 +116,14 @@ const minScrubbed = 4
 // render them.
 var errNoRenderer = errors.New("this dispatcher renders no templates")
 
-// render is what the task's templates render for rec, nil when it has none. A
-// dispatcher with no renderer refuses a task with templates.
-func (d *Dispatcher) render(ctx context.Context, rec *execution.Record, task *job.Task) (map[string]string, error) {
+// render is what the task's templates render for rec, nothing when it has
+// none. A dispatcher with no renderer refuses a task with templates.
+func (d *Dispatcher) render(ctx context.Context, rec *execution.Record, task *job.Task) (job.Rendered, error) {
 	switch {
 	case len(task.Templates) == 0:
-		return nil, nil
+		return job.Rendered{}, nil
 	case d.renderer == nil:
-		return nil, errNoRenderer
+		return job.Rendered{}, errNoRenderer
 	}
 
 	return d.renderer.Render(ctx, rec, task)
@@ -145,9 +143,10 @@ func (s *scrubbed) Error() string { return s.text }
 func (s *scrubbed) Unwrap() error { return s.err }
 
 // scrub replaces each rendered value of at least minScrubbed characters in
-// err's text, since a platform may quote a request it refused, values and all.
-// Shorter values would garble any message they happen to appear in.
-func scrub(err error, rendered map[string]string) error {
+// err's text, in the order given, since a platform may quote a request it
+// refused, values and all. Shorter values would garble any message they happen
+// to appear in.
+func scrub(err error, rendered []string) error {
 	if err == nil || len(rendered) == 0 {
 		return err
 	}

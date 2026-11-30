@@ -28,16 +28,22 @@ import (
 
 // stubRenderer renders values, or fails with err, counting its calls.
 type stubRenderer struct {
-	values map[string]string
+	values job.Rendered
 	err    error
 	calls  int
 }
 
 // Render returns the stub's values or its error.
-func (r *stubRenderer) Render(context.Context, *execution.Record, *job.Task) (map[string]string, error) {
+func (r *stubRenderer) Render(context.Context, *execution.Record, *job.Task) (job.Rendered, error) {
 	r.calls++
 
 	return r.values, r.err
+}
+
+// token is a render of one secret variable and a file holding it.
+var token = job.Rendered{
+	Env:   map[string]string{"TOKEN": "s3cret"},
+	Files: []job.RenderedFile{{Path: "secrets/token", Content: "BEGIN s3cret END", Mode: 0o600}},
 }
 
 // templated is a container task with one template, which may reroute, so a
@@ -64,18 +70,18 @@ func TestSubmit_RendersIntoThatSubmissionOnly(t *testing.T) {
 	reg := newRegistry(p)
 	task := templated(t)
 
-	d := over(reg, WithSleeper(noWait), WithRenderer(&stubRenderer{values: map[string]string{"TOKEN": "s3cret"}}))
+	d := over(reg, WithSleeper(noWait), WithRenderer(&stubRenderer{values: token}))
 
 	if _, err := d.runTaskIn(t, task, nil, nil); err != nil {
 		t.Fatalf("RunTask() = %v", err)
 	}
 
-	if env, _ := p.submitted.Environment(); env["TOKEN"] != "s3cret" {
-		t.Errorf("the provider saw TOKEN = %q, want the rendered value", env["TOKEN"])
+	if env, _ := p.submitted.Environment(); env["TOKEN"] != "s3cret" || len(p.submitted.Files()) != 1 {
+		t.Errorf("the provider saw TOKEN = %q and %d files, want the rendered value and file", env["TOKEN"], len(p.submitted.Files()))
 	}
 
-	if env, _ := task.Environment(); env["TOKEN"] != "" {
-		t.Error("the shared task kept the rendered value")
+	if env, _ := task.Environment(); env["TOKEN"] != "" || len(task.Files()) != 0 {
+		t.Error("the shared task kept the rendered values")
 	}
 }
 
@@ -119,7 +125,7 @@ func TestSubmit_RendersOnceThroughACredentialRetry(t *testing.T) {
 	reg := newRegistry(&p.scriptedProvider)
 	reg.providers["a"] = p
 
-	renderer := &stubRenderer{values: map[string]string{"TOKEN": "s3cret"}}
+	renderer := &stubRenderer{values: token}
 
 	if _, err := over(reg, WithSleeper(noWait), WithRenderer(renderer)).runTaskIn(t, templated(t), nil, nil); err != nil {
 		t.Fatalf("RunTask() = %v", err)
@@ -134,19 +140,21 @@ func TestSubmit_RendersOnceThroughACredentialRetry(t *testing.T) {
 // SCRUBBING
 // -------------------------------------------------------------------------
 
-// A provider error quoting a rendered value has it replaced, and still
-// matches what the provider returned.
+// A provider error quoting rendered values has them replaced, a file holding
+// a variable's value whole rather than around it, and still matches what the
+// provider returned.
 func TestSubmit_ScrubsRenderedValuesFromAProviderError(t *testing.T) {
 	t.Parallel()
 
-	refused := plugin.Internal(errors.New(`400: env TOKEN="s3cret" is too long`))
+	refused := plugin.Internal(errors.New(`400: file "BEGIN s3cret END" and env TOKEN="s3cret" are too long`))
 	p := &scriptedProvider{name: "a", submitErr: refused}
 
-	d := over(newRegistry(p), WithSleeper(noWait), WithRenderer(&stubRenderer{values: map[string]string{"TOKEN": "s3cret"}}))
+	d := over(newRegistry(p), WithSleeper(noWait), WithRenderer(&stubRenderer{values: token}))
 
 	_, err := d.runTaskIn(t, templated(t), nil, nil)
-	if err == nil || strings.Contains(err.Error(), "s3cret") || !strings.Contains(err.Error(), "[rendered]") {
-		t.Fatalf("RunTask() = %v, want the value replaced", err)
+	if err == nil || strings.Contains(err.Error(), "s3cret") || strings.Contains(err.Error(), "BEGIN") ||
+		!strings.Contains(err.Error(), "[rendered]") {
+		t.Fatalf("RunTask() = %v, want the values replaced whole", err)
 	}
 
 	if !errors.Is(err, refused) {
@@ -161,11 +169,11 @@ func TestScrub(t *testing.T) {
 
 	original := errors.New("status 400 on run 1")
 
-	if got := scrub(original, map[string]string{"N": "1", "TOKEN": "s3cret"}); !errors.Is(got, original) || got.Error() != original.Error() {
+	if got := scrub(original, []string{"s3cret", "1"}); !errors.Is(got, original) || got.Error() != original.Error() {
 		t.Errorf("scrub() = %v, want the error untouched", got)
 	}
 
-	if got := scrub(nil, map[string]string{"TOKEN": "s3cret"}); got != nil {
+	if got := scrub(nil, []string{"s3cret"}); got != nil {
 		t.Errorf("scrub(nil) = %v", got)
 	}
 }

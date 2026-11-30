@@ -27,7 +27,7 @@ var defaultResources = plugin.Resources{CPU: 1000, Memory: 1024}
 // image, or an unreadable environment or timeout, is an admission failure, not
 // the node's. No timeout is no timeout: the agent only stops a workload that
 // set one. Only a task that sets network.private reaches the node's private
-// networks.
+// networks. Its rendered files go with it.
 func workloadOf(task *job.Task) (*agentrpc.Workload, error) {
 	c, err := plugin.ContainerOf(task, defaultResources)
 	if err != nil {
@@ -42,6 +42,10 @@ func workloadOf(task *job.Task) (*agentrpc.Workload, error) {
 		WorkingDir:     c.WorkingDir,
 		Resources:      &agentrpc.Resources{Cpu: int64(c.CPU), Memory: int64(c.Memory)},
 		PrivateNetwork: task.Network.NeedsPrivate(),
+	}
+
+	for _, f := range c.Files {
+		w.Files = append(w.Files, &agentrpc.File{Path: f.Path, Content: []byte(f.Content), Mode: uint32(f.Mode)})
 	}
 
 	if c.Timeout > 0 {

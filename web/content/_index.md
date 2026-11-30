@@ -86,7 +86,7 @@ job "go-test" {
 
 ## Admission
 
-14 checks across policy, availability, capability and quota decide which
+15 checks across policy, availability, capability and quota decide which
 backends can run a task. `job plan` lists each backend with its score, or the
 check that rejected it and why. Planning reserves and runs nothing.
 

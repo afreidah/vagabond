@@ -257,6 +257,66 @@ func TestContainerd_AFailedStartLeavesNothing(t *testing.T) {
 	}
 }
 
+// A workload sees its files under /secrets and /local as rendered, owned by its
+// own root at their mode and read-only; released, they are gone.
+func TestContainerd_PlacesFiles(t *testing.T) {
+	c := newTestExecutor(t)
+	id := "exec-files-" + time.Now().Format("150405.000")
+
+	w := workload(0, "sh", "-c", "cat /secrets/ca.pem /local/conf/app.conf; stat -c '%u %a' /secrets/ca.pem; "+
+		"touch /secrets/x 2>/dev/null && echo writable || echo read-only")
+	w.Files = []*agentrpc.File{
+		{Path: "secrets/ca.pem", Content: []byte("pem\n"), Mode: 0o600},
+		{Path: "local/conf/app.conf", Content: []byte("conf\n"), Mode: 0o644},
+	}
+
+	if err := c.Submit(t.Context(), id, w); err != nil {
+		t.Fatalf("Submit() = %v", err)
+	}
+
+	t.Cleanup(func() { _ = c.Release(context.Background(), id) })
+
+	if state := ended(t, c.Status, id); state != execution.StateSucceeded {
+		t.Fatalf("state = %s, want succeeded", state)
+	}
+
+	var logs strings.Builder
+
+	if err := c.Logs(t.Context(), id, 0, &execution.PlacedWriter{Writer: &logs}); err != nil || logs.String() != "pem\nconf\n0 600\nread-only\n" {
+		t.Errorf("Logs() = %q, %v; want both files, root's at 0600, read-only", logs.String(), err)
+	}
+
+	if err := c.Release(t.Context(), id); err != nil {
+		t.Fatalf("Release() = %v", err)
+	}
+
+	if _, err := os.Stat(c.filePath(id)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the files outlived the release: %v", err)
+	}
+}
+
+// A file outside the task directory is refused as invalid, leaving nothing.
+func TestContainerd_RefusesAFileOutsideTheTaskDirectory(t *testing.T) {
+	c := newTestExecutor(t)
+	id := "exec-bad-file-" + time.Now().Format("150405.000")
+
+	w := workload(0, "true")
+	w.Files = []*agentrpc.File{{Path: "secrets/../../escape", Content: []byte("x"), Mode: 0o644}}
+
+	if err := c.Submit(t.Context(), id, w); !errors.Is(err, ErrInvalid) {
+		_ = c.Release(context.Background(), id)
+		t.Fatalf("Submit() = %v, want ErrInvalid", err)
+	}
+
+	if _, err := c.Status(t.Context(), id); !errors.Is(err, ErrUnknown) {
+		t.Errorf("Status() after a refused file = %v, want ErrUnknown", err)
+	}
+
+	if _, err := os.Stat(c.filePath(id)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a refused file left %s behind: %v", c.filePath(id), err)
+	}
+}
+
 // unstarted turns a running workload into the container an agent leaves when
 // it stops after creating it and before its task: no task, never started.
 func unstarted(t *testing.T, c *Containerd, id string) client.Container {

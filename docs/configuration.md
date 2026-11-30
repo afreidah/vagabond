@@ -210,7 +210,8 @@ provider "homelab" {
 - Admission rejects a task with a `vault` block on every provider without
   `vault = true` as `vault-unsupported`
   ([Scheduling](scheduling.md#checkers)). A task with templates and no
-  `vault` block reads nothing from Vault and runs anywhere.
+  `vault` block reads nothing from Vault and runs anywhere, unless a template
+  writes a file, which only the `containerd` and `firecracker` pools place.
 - The provider publishes `provider.vault`, `true` or `false`. On a
   `containerd` or `firecracker` provider every node publishes it too, since
   admission judges each node.

@@ -8,7 +8,11 @@
 // guest protocol to vagabond-firecracker over vsock until told to shut down.
 // -------------------------------------------------------------------------------
 
+use std::ffi::OsStr;
+use std::io::Write;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -24,7 +28,7 @@ use tokio::net::unix::pipe;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::watch;
 use ttrpc::r#async::{Server, TtrpcContext};
-use vagabond_firecracker::proto::agent::Empty;
+use vagabond_firecracker::proto::agent::{Empty, File};
 use vagabond_firecracker::proto::executor::{Output, Process};
 use vagabond_firecracker::proto::guest::{Exit, ReadRequest, SignalRequest};
 use vagabond_firecracker::proto::guest_ttrpc::{Guest, create_guest};
@@ -113,14 +117,68 @@ fn switch_root() -> std::io::Result<()> {
 }
 
 // write_resolv_conf gives the workload the nameservers the daemon set in ip=,
-// which the kernel publishes in /proc/net/pnp as lines a resolver reads.
+// which the kernel publishes in /proc/net/pnp as lines a resolver reads. It
+// replaces the image's own resolv.conf even when that is a symlink into /run.
 fn write_resolv_conf() -> std::io::Result<()> {
     let nameservers = std::fs::read("/proc/net/pnp").map_err(context("reading /proc/net/pnp"))?;
-    std::fs::create_dir_all("/etc")?;
-    // Renaming replaces the image's own resolv.conf even when it is a symlink
-    // into /run, which writing through would follow.
-    std::fs::write("/etc/resolv.conf.vagabond", nameservers)?;
-    std::fs::rename("/etc/resolv.conf.vagabond", "/etc/resolv.conf")
+    replace(Path::new("/etc/resolv.conf"), &nameservers, 0o644)
+}
+
+// replace writes data to path with the permission bits mode, making its
+// directory first, through a file beside it renamed into place: a reader never
+// sees it half written, a symlink at path is replaced rather than followed,
+// and the file is never more open than mode.
+fn replace(path: &Path, data: &[u8], mode: u32) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut beside = path.as_os_str().to_owned();
+    beside.push(".vagabond");
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(mode)
+        .open(&beside)?;
+    file.write_all(data)?;
+    // Given exactly, since the umask may have taken bits mode asked for.
+    file.set_permissions(std::fs::Permissions::from_mode(mode))?;
+    std::fs::rename(&beside, path)
+}
+
+// TASK_DIRS are the parts of the task directory a file may be written under,
+// which the workload sees at /local and /secrets.
+const TASK_DIRS: [&str; 2] = ["local", "secrets"];
+
+// task_path is where a file under the task directory lands in the image's
+// filesystem, or an InvalidInput error for a path outside local/ or secrets/.
+fn task_path(path: &str) -> std::io::Result<PathBuf> {
+    let parts: Vec<Component> = Path::new(path).components().collect();
+    let inside = parts.len() > 1
+        && parts
+            .iter()
+            .all(|part| matches!(part, Component::Normal(_)))
+        && TASK_DIRS
+            .iter()
+            .any(|dir| parts[0] == Component::Normal(OsStr::new(dir)));
+    if !inside {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("file {path} is not under local/ or secrets/"),
+        ));
+    }
+    Ok(Path::new("/").join(path))
+}
+
+// write_files writes the workload's rendered files where it sees them, under
+// /local and /secrets, owned by root as init is.
+fn write_files(files: &[File]) -> std::io::Result<()> {
+    for file in files {
+        let path = task_path(&file.path)?;
+        replace(&path, &file.content, file.mode & 0o777)
+            .map_err(context(format!("writing {}", path.display())))?;
+    }
+    Ok(())
 }
 
 // GuestService serves the guest protocol for the one workload a microVM runs.
@@ -178,15 +236,17 @@ impl GuestService {
     }
 }
 
-// spawn starts the workload with only its own environment, stdout and stderr
-// sharing one pipe, as the image's user, leading a process group of its own,
-// and returns its pid and the pipe's read end. The groups are set before the
-// group, and the group before the user, as each needs the root the next gives
-// up.
+// spawn writes the workload's files, then starts it with only its own
+// environment, stdout and stderr sharing one pipe, as the image's user,
+// leading a process group of its own, and returns its pid and the pipe's read
+// end. The groups are set before the group, and the group before the user, as
+// each needs the root the next gives up.
 fn spawn(process: &Process) -> std::io::Result<(Pid, pipe::Receiver)> {
     let (program, args) = process.args.split_first().ok_or_else(|| {
         std::io::Error::new(std::io::ErrorKind::InvalidInput, "no program to run")
     })?;
+    // In place before the workload starts, which runs this only once.
+    write_files(&process.files)?;
     let (sender, receiver) = pipe::pipe()?;
     let output = sender.into_blocking_fd()?;
     let mut command = Command::new(program);
@@ -476,6 +536,54 @@ mod tests {
         assert_eq!(err.to_string(), "no root= on the kernel command line");
     }
 
+    // task_path puts a file under local/ or secrets/ where the workload sees
+    // it, and refuses as the request's fault one naming a directory, climbing
+    // out, absolute, elsewhere, or empty.
+    #[test]
+    fn task_path_stays_in_the_task_directory() {
+        assert_eq!(
+            task_path("secrets/ca.pem").unwrap(),
+            PathBuf::from("/secrets/ca.pem")
+        );
+        assert_eq!(
+            task_path("local/conf/app.yml").unwrap(),
+            PathBuf::from("/local/conf/app.yml")
+        );
+        for path in [
+            "secrets",
+            "secrets/../etc/passwd",
+            "/secrets/a",
+            "etc/passwd",
+            "",
+        ] {
+            let err = task_path(path).unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput, "{path}");
+        }
+    }
+
+    // replace puts a file in place of a symlink rather than writing through
+    // it, makes a missing directory, and gives the file exactly its mode,
+    // whatever the umask takes.
+    #[test]
+    fn replace_writes_in_place_at_its_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target");
+        std::fs::write(&target, "kept").unwrap();
+        let linked = dir.path().join("resolv.conf");
+        std::os::unix::fs::symlink(&target, &linked).unwrap();
+        replace(&linked, b"nameserver", 0o644).unwrap();
+        assert_eq!(std::fs::read(&linked).unwrap(), b"nameserver");
+        assert_eq!(std::fs::read(&target).unwrap(), b"kept");
+
+        let made = dir.path().join("local/conf/app.conf");
+        replace(&made, b"conf", 0o666).unwrap();
+        let mode = std::fs::symlink_metadata(&made)
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o666);
+    }
+
     // A started workload's output reads back until it ends, and Wait returns
     // the code the program exited with.
     #[tokio::test]
@@ -546,8 +654,8 @@ mod tests {
         assert_eq!(code(client.signal(context(), &term).await), precondition);
     }
 
-    // A number that is no signal, and a Start with nothing to run, are refused
-    // as the request's fault.
+    // A number that is no signal, a Start with nothing to run, and one with a
+    // file outside the task directory, are refused as the request's fault.
     #[tokio::test]
     async fn bad_requests_are_invalid_arguments() {
         let served = serve().await;
@@ -562,5 +670,14 @@ mod tests {
             code(client.start(context(), &Process::new()).await),
             invalid
         );
+        let escaping = Process {
+            args: vec!["/bin/true".into()],
+            files: vec![File {
+                path: "secrets/../../etc/passwd".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert_eq!(code(client.start(context(), &escaping).await), invalid);
     }
 }

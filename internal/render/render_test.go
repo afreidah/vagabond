@@ -4,9 +4,9 @@
 // Author: Alex Freidah
 //
 // Templates that read nothing from Vault, rendered with no Vault at all: how
-// their lines become the environment, and that every failure says where it
-// happened without quoting what was rendered. Reading Vault is tested against
-// a real one in the integration suite.
+// their lines become the environment or a file, what env reads, and that every
+// failure says where it happened without quoting what was rendered. Reading
+// Vault is tested against a real one in the integration suite.
 // -------------------------------------------------------------------------------
 
 package render
@@ -16,6 +16,8 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 
 	"github.com/afreidah/vagabond/internal/execution"
 	"github.com/afreidah/vagabond/internal/job"
@@ -56,11 +58,11 @@ var rec = &execution.Record{Namespace: "ci", Job: "build", Task: "compile"}
 func TestRender_Lines(t *testing.T) {
 	t.Parallel()
 
-	if env, err := noVault.Render(t.Context(), rec, &job.Task{}); env != nil || err != nil {
-		t.Errorf("Render() with no templates = %v, %v; want nothing", env, err)
+	if got, err := noVault.Render(t.Context(), rec, &job.Task{}); len(got.Env) != 0 || len(got.Files) != 0 || err != nil {
+		t.Errorf("Render() with no templates = %v, %v; want nothing", got, err)
 	}
 
-	env, err := noVault.Render(t.Context(), rec, taskWith(false,
+	got, err := noVault.Render(t.Context(), rec, taskWith(false,
 		"MODE=release\n# a comment\n\nREGION={{ \"us\" }}-east\n",
 		"MODE=debug",
 	))
@@ -68,8 +70,52 @@ func TestRender_Lines(t *testing.T) {
 		t.Fatalf("Render() = %v", err)
 	}
 
-	if env["MODE"] != "debug" || env["REGION"] != "us-east" || len(env) != 2 {
-		t.Errorf("Render() = %v, want MODE from the later template and REGION rendered", env)
+	if got.Env["MODE"] != "debug" || got.Env["REGION"] != "us-east" || len(got.Env) != 2 {
+		t.Errorf("Render() = %v, want MODE from the later template and REGION rendered", got.Env)
+	}
+}
+
+// A file template keeps what it renders whole, at its cleaned path and its
+// permission bits, the default when it sets none, beside an env template.
+func TestRender_Files(t *testing.T) {
+	t.Parallel()
+
+	task := taskWith(false, "MODE=debug")
+	task.Templates = append(task.Templates,
+		job.Template{Data: "not = KEY=value\n{{ \"ca\" }}\n", Destination: new("secrets/./ca.pem"), Perms: new("0600")},
+		job.Template{Data: "plain", Destination: new("local/app.conf")},
+	)
+
+	got, err := noVault.Render(t.Context(), rec, task)
+	if err != nil {
+		t.Fatalf("Render() = %v", err)
+	}
+
+	want := []job.RenderedFile{
+		{Path: "secrets/ca.pem", Content: "not = KEY=value\nca\n", Mode: 0o600},
+		{Path: "local/app.conf", Content: "plain", Mode: 0o644},
+	}
+
+	if diff := cmp.Diff(want, got.Files); diff != "" || got.Env["MODE"] != "debug" {
+		t.Errorf("Render() files (-want +got):\n%s\nenv %v", diff, got.Env)
+	}
+}
+
+// env reads the task's metadata, renders a name it lacks empty, never reads
+// the server's own environment, and sees nothing an earlier template rendered.
+func TestRender_Env(t *testing.T) {
+	t.Parallel()
+
+	task := taskWith(false, "A=one", `B={{ env "A" }}x{{ env "VAGABOND_META_REPO" }}x{{ env "MISSING" }}x{{ env "PATH" }}`)
+	task.Meta = map[string]string{"repo": "munchbox"}
+
+	got, err := noVault.Render(t.Context(), rec, task)
+	if err != nil {
+		t.Fatalf("Render() = %v", err)
+	}
+
+	if got.Env["B"] != "xmunchboxxx" {
+		t.Errorf("Render() B = %q, want only the metadata", got.Env["B"])
 	}
 }
 
@@ -108,7 +154,7 @@ func TestRender_FailuresQuoteNothing(t *testing.T) {
 		},
 		"secret without a vault block": {
 			task: taskWith(false, `{{ with secret "secret/data/x" }}A=1{{ end }}`),
-			want: "template 1, line 1 could not be rendered",
+			want: "template 1, line 1: " + ErrNoVaultBlock.Error(),
 		},
 	}
 

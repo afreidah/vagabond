@@ -298,43 +298,81 @@ func validateTask(jobName string, task *job.Task) hcl.Diagnostics {
 
 // stubFuncs names every function a template may call, each rendering nothing,
 // so validation parses a template exactly as rendering will.
-var stubFuncs = template.FuncMap{job.SecretFunc: func(string) (any, error) { return nil, nil }}
+var stubFuncs = template.FuncMap{
+	job.SecretFunc: func(string) (any, error) { return nil, nil },
+	job.EnvFunc:    func(string) string { return "" },
+}
 
-// validateTemplates checks that each template writes the environment and
-// parses, and that one calling secret is in a task with a vault block. A
+// validateTemplates checks that each template parses and has one output. A
 // vault block naming an empty role is refused too.
 func validateTemplates(jobName string, task *job.Task) hcl.Diagnostics {
 	var diags hcl.Diagnostics
 
 	if task.Vault != nil && task.Vault.Role != nil && strings.TrimSpace(*task.Vault.Role) == "" {
-		diags = append(diags, hclx.Error(fmt.Sprintf("Empty Vault role in %q task %q", jobName, task.Name),
+		diags = append(diags, taskError(jobName, task, "Empty Vault role",
 			"The vault block sets role to an empty string. Name a role, or leave role out to log in "+
 				"as the auth method's default role."))
 	}
 
+	// The template that first wrote each file
+	written := make(map[string]int)
+
 	for i := range task.Templates {
-		tmpl := &task.Templates[i]
 		n := i + 1
 
-		if !tmpl.Env {
-			diags = append(diags, hclx.Error(fmt.Sprintf("Template without env in %q task %q", jobName, task.Name),
-				fmt.Sprintf("Template %d does not set env = true. A template renders into the task's "+
-					"environment and writes no file, so env must be true.", n)))
-		}
-
-		// Parsed with every function first, so a syntax error reads as one
-		if _, err := tmpl.Parse(n, stubFuncs); err != nil {
-			diags = append(diags, hclx.Error(fmt.Sprintf("Invalid template in %q task %q", jobName, task.Name),
+		if _, err := task.Templates[i].Parse(n, stubFuncs); err != nil {
+			diags = append(diags, taskError(jobName, task, "Invalid template",
 				fmt.Sprintf("Template %d does not parse: %s.", n, err)))
-
-			continue
 		}
 
-		// Without a vault block, one that parses only with secret calls it
-		if _, err := tmpl.Parse(n, nil); task.Vault == nil && err != nil {
-			diags = append(diags, hclx.Error(fmt.Sprintf("Template needs a vault block in %q task %q", jobName, task.Name),
-				fmt.Sprintf("Template %d calls %s, which reads from Vault, so the task needs a vault block.", n, job.SecretFunc)))
-		}
+		diags = append(diags, validateOutput(jobName, task, n, written)...)
+	}
+
+	return diags
+}
+
+// validateOutput checks where template n renders: into the environment, or
+// into a file under local/ or secrets/ that no earlier template in written
+// writes, with octal permission bits within 0777.
+func validateOutput(jobName string, task *job.Task, n int, written map[string]int) hcl.Diagnostics {
+	tmpl := &task.Templates[n-1]
+
+	switch {
+	case tmpl.Env && tmpl.Destination != nil:
+		return hcl.Diagnostics{taskError(jobName, task, "Template with two outputs",
+			fmt.Sprintf("Template %d sets both env = true and destination. A template renders into "+
+				"the environment or into a file, so set one.", n))}
+	case tmpl.Env && tmpl.Perms != nil:
+		return hcl.Diagnostics{taskError(jobName, task, "Template perms without a file",
+			fmt.Sprintf("Template %d sets perms but renders into the environment, so it writes no file.", n))}
+	case tmpl.Env:
+		return nil
+	case tmpl.Destination == nil:
+		return hcl.Diagnostics{taskError(jobName, task, "Template without output",
+			fmt.Sprintf("Template %d sets neither env = true nor destination, so it renders nowhere.", n))}
+	}
+
+	var diags hcl.Diagnostics
+
+	file, ok := tmpl.Path()
+	first, taken := written[file]
+
+	switch {
+	case !ok:
+		diags = append(diags, taskError(jobName, task, "Invalid template destination",
+			fmt.Sprintf("Template %d writes %q. A destination is a file under local/ or secrets/, "+
+				"as secrets/app.conf, which the task sees at /secrets/app.conf.", n, *tmpl.Destination)))
+	case taken:
+		diags = append(diags, taskError(jobName, task, "Duplicate template destination",
+			fmt.Sprintf("Templates %d and %d both write %s.", first, n, file)))
+	default:
+		written[file] = n
+	}
+
+	if _, ok := tmpl.Mode(); !ok {
+		diags = append(diags, taskError(jobName, task, "Invalid template perms",
+			fmt.Sprintf("Template %d sets perms %q. Write permission bits in octal, at most \"0777\", "+
+				"as \"0600\".", n, *tmpl.Perms)))
 	}
 
 	return diags
@@ -347,8 +385,7 @@ func validateDriver(jobName string, task *job.Task) hcl.Diagnostics {
 		return nil
 	}
 
-	return hcl.Diagnostics{hclx.Error(
-		fmt.Sprintf("Unknown driver in %q task %q", jobName, task.Name),
+	return hcl.Diagnostics{taskError(jobName, task, "Unknown driver",
 		fmt.Sprintf("Driver %q is not an execution contract Vagabond implements. "+
 			"Valid drivers are %s.", task.Driver, hclx.Join(job.Drivers())))}
 }
@@ -363,8 +400,7 @@ func validateConfig(jobName string, task *job.Task) hcl.Diagnostics {
 		return nil
 	}
 
-	missing := hcl.Diagnostics{hclx.Error(
-		fmt.Sprintf("Missing image in %q task %q", jobName, task.Name),
+	missing := hcl.Diagnostics{taskError(jobName, task, "Missing image",
 		"A container task runs an image, so its config block must set one.")}
 
 	if task.Config == nil || task.Config.Body == nil {
@@ -392,8 +428,7 @@ func validateConfig(jobName string, task *job.Task) hcl.Diagnostics {
 	}
 
 	if _, err := reference.ParseDockerRef(image); err != nil {
-		return hcl.Diagnostics{hclx.Error(
-			fmt.Sprintf("Invalid image in %q task %q", jobName, task.Name),
+		return hcl.Diagnostics{taskError(jobName, task, "Invalid image",
 			fmt.Sprintf("%q is not an image reference: %s.", image, err))}
 	}
 
@@ -411,8 +446,7 @@ func validateExecution(jobName string, task *job.Task) hcl.Diagnostics {
 		return nil
 	}
 
-	return hcl.Diagnostics{hclx.Error(
-		fmt.Sprintf("Unknown architecture in %q task %q", jobName, task.Name),
+	return hcl.Diagnostics{taskError(jobName, task, "Unknown architecture",
 		fmt.Sprintf("Architecture %q is not one Vagabond schedules against. "+
 			"Valid architectures are %s.", arch, hclx.Join(job.Arches())))}
 }
@@ -427,16 +461,14 @@ func validateResources(jobName string, task *job.Task) hcl.Diagnostics {
 	var diags hcl.Diagnostics
 
 	if task.Resources.CPU != nil && ptr.Deref(task.Resources.CPU) <= 0 {
-		diags = append(diags, hclx.Error(
-			fmt.Sprintf("Invalid CPU request in %q task %q", jobName, task.Name),
+		diags = append(diags, taskError(jobName, task, "Invalid CPU request",
 			fmt.Sprintf("CPU is %d. Request a positive number of millicores, "+
 				"where 1000 is one vCPU, or omit it to state no requirement.",
 				ptr.Deref(task.Resources.CPU))))
 	}
 
 	if task.Resources.Memory != nil && ptr.Deref(task.Resources.Memory) <= 0 {
-		diags = append(diags, hclx.Error(
-			fmt.Sprintf("Invalid memory request in %q task %q", jobName, task.Name),
+		diags = append(diags, taskError(jobName, task, "Invalid memory request",
 			fmt.Sprintf("Memory is %d. Request a positive number of MiB, or omit it "+
 				"to state no requirement.", ptr.Deref(task.Resources.Memory))))
 	}
@@ -455,13 +487,11 @@ func validateTimeout(jobName string, task *job.Task) hcl.Diagnostics {
 
 	parsed, err := timeout.Std()
 	if err != nil {
-		return hcl.Diagnostics{hclx.Error(
-			fmt.Sprintf("Invalid timeout in %q task %q", jobName, task.Name), durationDetail("Timeout", timeout))}
+		return hcl.Diagnostics{taskError(jobName, task, "Invalid timeout", durationDetail("Timeout", timeout))}
 	}
 
 	if parsed == 0 {
-		return hcl.Diagnostics{hclx.Error(
-			fmt.Sprintf("Invalid timeout in %q task %q", jobName, task.Name),
+		return hcl.Diagnostics{taskError(jobName, task, "Invalid timeout",
 			"A timeout of zero bounds nothing. Give the task a duration, or omit "+
 				"the attribute to leave it unbounded.")}
 	}
@@ -482,8 +512,7 @@ func validateRetry(jobName string, task *job.Task) hcl.Diagnostics {
 	var diags hcl.Diagnostics
 
 	if task.Retry.Attempts != nil && ptr.Deref(task.Retry.Attempts) < 0 {
-		diags = append(diags, hclx.Error(
-			fmt.Sprintf("Invalid retry attempts in %q task %q", jobName, task.Name),
+		diags = append(diags, taskError(jobName, task, "Invalid retry attempts",
 			fmt.Sprintf("Attempts is %d. Use zero to forbid retrying, or a positive "+
 				"number to allow it.", ptr.Deref(task.Retry.Attempts))))
 	}
@@ -505,8 +534,7 @@ func validateBackoff(jobName string, task *job.Task) hcl.Diagnostics {
 
 	// A maximum below the initial delay is never reached
 	if initialOK && maxOK && maximum < initial {
-		diags = append(diags, hclx.Error(
-			fmt.Sprintf("Invalid backoff in %q task %q", jobName, task.Name),
+		diags = append(diags, taskError(jobName, task, "Invalid backoff",
 			fmt.Sprintf("Backoff max %q is below initial %q, so the maximum is "+
 				"never reached.", ptr.Deref(backoff.Max), ptr.Deref(backoff.Initial))))
 	}
@@ -533,13 +561,18 @@ func checkDuration(
 
 	duration, err := ptr.Deref(value).Std()
 	if err != nil {
-		*diags = append(*diags, hclx.Error(
-			fmt.Sprintf("Invalid %s in %q task %q", field, jobName, task.Name), durationDetail("Value", ptr.Deref(value))))
+		*diags = append(*diags, taskError(jobName, task, "Invalid "+field, durationDetail("Value", ptr.Deref(value))))
 
 		return 0, false
 	}
 
 	return int64(duration), true
+}
+
+// taskError is an error diagnostic about the named task of the named job, its
+// summary saying which.
+func taskError(jobName string, task *job.Task, summary, detail string) *hcl.Diagnostic {
+	return hclx.Error(fmt.Sprintf("%s in %q task %q", summary, jobName, task.Name), detail)
 }
 
 // durationDetail says what is wrong with a duration that did not pass, named

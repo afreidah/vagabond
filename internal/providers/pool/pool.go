@@ -182,8 +182,10 @@ func (p *Provider) member(conn *nodes.Conn) plugin.Member {
 				Memory: new(int(max(memory, 0))),
 			},
 			DefaultResources: defaultResources,
-			// Workloads share the node's network, so both are reachable.
-			Features:   plugin.FeatureInternetEgress | plugin.FeaturePrivateNetwork | plugin.FeatureArbitraryImages,
+			// Workloads share the node's network, so both are reachable, and
+			// both executors place rendered files.
+			Features: plugin.FeatureInternetEgress | plugin.FeaturePrivateNetwork |
+				plugin.FeatureArbitraryImages | plugin.FeatureFiles,
 			Isolation:  isolation[p.executor],
 			ObservedAt: p.now(),
 		},

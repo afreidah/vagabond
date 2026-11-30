@@ -1,11 +1,11 @@
 ---
 title: "Admission and Ranking"
 linkTitle: "Admission and Ranking"
-description: "Interactive diagram of how one task is admitted against every provider through 14 checks in four tiers, then scored, ordered by tier mode and selected."
+description: "Interactive diagram of how one task is admitted against every provider through 15 checks in four tiers, then scored, ordered by tier mode and selected."
 weight: 3
 ---
 
-How one task is placed: every provider, or each node of a `containerd` or `firecracker` provider, runs 14 checks in four tiers, the candidates that pass every check are scored and ordered by the tier mode, and the first in the ranking is selected. `job plan` and dispatch run the same two steps. **Hover over any component** for implementation details.
+How one task is placed: every provider, or each node of a `containerd` or `firecracker` provider, runs 15 checks in four tiers, the candidates that pass every check are scored and ordered by the tier mode, and the first in the ranking is selected. `job plan` and dispatch run the same two steps. **Hover over any component** for implementation details.
 
 {{< diagram >}}
 
@@ -32,7 +32,8 @@ window.vagabondDiagram = {
     '        CK_ARCH --> CK_IMAGE["image<br>image-unsupported"]:::check',
     '        CK_IMAGE --> CK_NETWORK["network<br>network-unsupported"]:::check',
     '        CK_NETWORK --> CK_VAULT["vault<br>vault-unsupported"]:::check',
-    '        CK_VAULT --> CK_RESOURCES["resources<br>resources-exceeded"]:::check',
+    '        CK_VAULT --> CK_FILES["files<br>files-unsupported"]:::check',
+    '        CK_FILES --> CK_RESOURCES["resources<br>resources-exceeded"]:::check',
     '        CK_RESOURCES --> CK_DURATION["duration<br>duration-exceeded"]:::check',
     '        CK_DURATION --> CK_ATTRIBUTE["attribute<br>attribute-unknown"]:::check',
     '        CK_ATTRIBUTE --> CK_CONSTRAINT["constraint<br>constraint-unmet"]:::check',
@@ -78,12 +79,12 @@ window.vagabondDiagram = {
     ADMIT: {
       title: 'Admit',
       badge: 'process', badgeText: 'pure function',
-      body: '<p><code>scheduler.Admit</code> runs all 14 checkers against every provider, in a fixed order, without stopping at the first rejection. The first failure sets the rejection&rsquo;s reason and detail; each later failure is recorded as a code alone in <code>Also</code>.</p><p>It calls no provider, reads no clock and reserves nothing. <code>job plan</code>, <code>POST /v1/jobs/plan</code> and dispatch call the same function.</p><p>A <code>containerd</code> or <code>firecracker</code> provider with connected nodes is judged node by node. Every other provider, including a <code>containerd</code> or <code>firecracker</code> provider with no nodes, is judged once.</p><p><a href="../../docs/scheduling/#checkers">Checkers &rarr;</a></p>'
+      body: '<p><code>scheduler.Admit</code> runs all 15 checkers against every provider, in a fixed order, without stopping at the first rejection. The first failure sets the rejection&rsquo;s reason and detail; each later failure is recorded as a code alone in <code>Also</code>.</p><p>It calls no provider, reads no clock and reserves nothing. <code>job plan</code>, <code>POST /v1/jobs/plan</code> and dispatch call the same function.</p><p>A <code>containerd</code> or <code>firecracker</code> provider with connected nodes is judged node by node. Every other provider, including a <code>containerd</code> or <code>firecracker</code> provider with no nodes, is judged once.</p><p><a href="../../docs/scheduling/#checkers">Checkers &rarr;</a></p>'
     },
     MEMBER: {
       title: 'Agent Node',
       badge: 'process', badgeText: 'per node',
-      body: '<p>Each connected node of a <code>containerd</code> or <code>firecracker</code> provider runs all 14 checks as if it were the whole provider: its own capability snapshot and <code>node.label.*</code> attributes, with the provider&rsquo;s allowlist, <code>enabled</code>, health, tags and quota. A node&rsquo;s maximums are its free room, so a busy node fails <code>resources</code> for a task that fits it idle.</p><p>Every node that passes is a candidate of its own (<code>scheduler.Candidate.Node</code>), ranked with its own labels, so a <code>node.label.*</code> affinity can put one node ahead of another. A plan lists each as <code>&lt;provider&gt;/&lt;node&gt;</code>.</p><p>When no node passes, the provider takes the rejection of the node with the fewest failed checks, the first on a tie, its detail prefixed <code>closest node &lt;name&gt;: </code>.</p><p><a href="../agents/">Agents and pools diagram &rarr;</a></p>'
+      body: '<p>Each connected node of a <code>containerd</code> or <code>firecracker</code> provider runs all 15 checks as if it were the whole provider: its own capability snapshot and <code>node.label.*</code> attributes, with the provider&rsquo;s allowlist, <code>enabled</code>, health, tags and quota. A node&rsquo;s maximums are its free room, so a busy node fails <code>resources</code> for a task that fits it idle.</p><p>Every node that passes is a candidate of its own (<code>scheduler.Candidate.Node</code>), ranked with its own labels, so a <code>node.label.*</code> affinity can put one node ahead of another. A plan lists each as <code>&lt;provider&gt;/&lt;node&gt;</code>.</p><p>When no node passes, the provider takes the rejection of the node with the fewest failed checks, the first on a tie, its detail prefixed <code>closest node &lt;name&gt;: </code>.</p><p><a href="../agents/">Agents and pools diagram &rarr;</a></p>'
     },
     CK_ALLOW: {
       title: 'allowlist',
@@ -118,7 +119,7 @@ window.vagabondDiagram = {
     CK_IMAGE: {
       title: 'image',
       badge: 'check', badgeText: 'mismatch, check 7',
-      body: '<p>Rejects with <code>image-unsupported</code> when the task names an image and the provider lacks <code>plugin.FeatureArbitraryImages</code>. A task with no image passes everywhere.</p><p>Separate from <code>driver</code>: a provider can offer the task&rsquo;s driver and still run only its own images. One shared check, <code>lacks</code>, runs this, <code>network</code> and <code>vault</code>, each over its own feature bits.</p><p>Detail: <code>The task runs &lt;image&gt; and this provider runs only its own images.</code></p>'
+      body: '<p>Rejects with <code>image-unsupported</code> when the task names an image and the provider lacks <code>plugin.FeatureArbitraryImages</code>. A task with no image passes everywhere.</p><p>Separate from <code>driver</code>: a provider can offer the task&rsquo;s driver and still run only its own images. One shared check, <code>lacks</code>, runs this, <code>network</code>, <code>vault</code> and <code>files</code>, each over its own feature bits.</p><p>Detail: <code>The task runs &lt;image&gt; and this provider runs only its own images.</code></p>'
     },
     CK_NETWORK: {
       title: 'network',
@@ -130,35 +131,40 @@ window.vagabondDiagram = {
       badge: 'check', badgeText: 'mismatch, check 9',
       body: '<p>Rejects with <code>vault-unsupported</code> when the task has a <code>vault</code> block and the provider lacks <code>plugin.FeatureVault</code>. A task with no <code>vault</code> block passes everywhere.</p><p>No plugin sets the bit. The registry adds it to the provider, and to each node of a <code>containerd</code> or <code>firecracker</code> provider, when the provider block sets <code>vault = true</code>.</p><p>Detail: <code>The task reads secrets from Vault, and this provider is not set to take them.</code></p>'
     },
+    CK_FILES: {
+      title: 'files',
+      badge: 'check', badgeText: 'mismatch, check 10',
+      body: '<p>Rejects with <code>files-unsupported</code> when a template sets <code>destination</code> and the provider lacks <code>plugin.FeatureFiles</code>. A task whose templates write no file passes everywhere.</p><p>The pool sets the bit on every node of a <code>containerd</code> or <code>firecracker</code> provider, whose executor writes the files under the task&rsquo;s <code>/local</code> and <code>/secrets</code>. No cloud provider sets it.</p><p>Detail: <code>The task&rsquo;s templates write files, and this provider places none.</code></p>'
+    },
     CK_RESOURCES: {
       title: 'resources',
-      badge: 'check', badgeText: 'mismatch, check 10',
+      badge: 'check', badgeText: 'mismatch, check 11',
       body: '<p>Rejects with <code>resources-exceeded</code> when <code>resources.cpu</code> or <code>resources.memory</code> exceeds the provider&rsquo;s maximum. CPU is checked first and the detail names the first that fails.</p><p>A task that declares no CPU or memory is checked at the provider&rsquo;s default size where it publishes one (agent nodes, Cloud Run and Code Engine do), otherwise at 0. No advertised maximum admits any size; a maximum of 0 admits nothing.</p><p>Detail: <code>The task asks for &lt;n&gt; millicores and this provider allows &lt;max&gt;.</code>, or <code>declares none and is sized at</code> for a default size.</p>'
     },
     CK_DURATION: {
       title: 'duration',
-      badge: 'check', badgeText: 'mismatch, check 11',
+      badge: 'check', badgeText: 'mismatch, check 12',
       body: '<p>Rejects with <code>duration-exceeded</code> when the task&rsquo;s <code>timeout</code> exceeds the provider&rsquo;s maximum duration, so a provider never kills a task before its own timeout.</p><p>Skipped when the provider publishes no maximum, the task sets no timeout, or the timeout does not parse; job validation reports that.</p><p>Detail: <code>The task\'s 20m0s timeout exceeds the 15m0s this provider allows.</code></p>'
     },
     CK_ATTRIBUTE: {
       title: 'attribute',
-      badge: 'check', badgeText: 'mismatch, check 12',
+      badge: 'check', badgeText: 'mismatch, check 13',
       body: '<p>Rejects with <code>attribute-unknown</code> when a constraint or affinity names an attribute Vagabond does not publish. The verdict is the same on every provider, so a misspelling reads as a job file to fix rather than as a capacity problem.</p><p>Exempt: <code>provider.meta.*</code>, the provider&rsquo;s <code>meta</code> block, and <code>node.label.*</code>, a node&rsquo;s labels from the agent&rsquo;s <code>-label</code> flags.</p><p>Runs before <code>constraint</code>, since an attribute that does not exist cannot fail to match. Job validation already refuses the same names as <code>Unknown constraint attribute</code> or <code>Unknown affinity attribute</code>, so this check is the backstop.</p>'
     },
     CK_CONSTRAINT: {
       title: 'constraint',
-      badge: 'check', badgeText: 'mismatch, check 13',
+      badge: 'check', badgeText: 'mismatch, check 14',
       body: '<p>Rejects with <code>constraint-unmet</code> when a constraint evaluates false against the provider&rsquo;s attributes: the capability snapshot, <code>provider.free_quota_percent</code> for this task, <code>provider.tier</code>, <code>provider.meta.*</code> and, on a node of a <code>containerd</code> or <code>firecracker</code> provider, <code>node.label.*</code>.</p><p>Constraints are evaluated in declaration order and the first that fails is reported. An absent attribute satisfies only <code>!=</code> and <code>is_not_set</code>.</p><p><a href="../../docs/job-specification/#operators">Operators &rarr;</a></p>'
     },
     CK_QUOTA: {
       title: 'quota',
-      badge: 'check', badgeText: 'capacity, check 14',
+      badge: 'check', badgeText: 'capacity, check 15',
       body: '<p>Rejects with <code>quota-exhausted</code> when the task&rsquo;s charge does not fit a pool it charges, <code>used + charge &gt; limit</code>: the provider&rsquo;s pools first, then the namespace&rsquo;s share. Transient: a period reset can admit the same job.</p><p>Applies only when <code>max_cost_usd</code> is unset or 0; a job that will pay passes at any usage. A provider with no pools, or a task that charges none of them, passes.</p><p>Capacity runs last, so a provider that cannot run the task at all reports why rather than its remaining allowance.</p><p><a href="../quotas/">Quota accounting diagram &rarr;</a></p>'
     },
     CAND: {
       title: 'Candidates',
       badge: 'success', badgeText: 'admitted',
-      body: '<p>Every provider that passed all 14 checks, and every node of a <code>containerd</code> or <code>firecracker</code> provider that did, sorted by provider name, a provider&rsquo;s nodes kept in its <code>placement</code> order, so a plan of the same inputs is byte-identical and can be diffed in CI.</p><p>A candidate embeds the input it was admitted from, with the capability snapshot cloned, so scoring reads the same quota usage, tags, tier and node labels. It carries the estimated cost and, for a node, its name (<code>Candidate.Node</code>).</p>'
+      body: '<p>Every provider that passed all 15 checks, and every node of a <code>containerd</code> or <code>firecracker</code> provider that did, sorted by provider name, a provider&rsquo;s nodes kept in its <code>placement</code> order, so a plan of the same inputs is byte-identical and can be diffed in CI.</p><p>A candidate embeds the input it was admitted from, with the capability snapshot cloned, so scoring reads the same quota usage, tags, tier and node labels. It carries the estimated cost and, for a node, its name (<code>Candidate.Node</code>).</p>'
     },
     REJ: {
       title: 'Rejections',

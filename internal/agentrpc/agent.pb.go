@@ -360,7 +360,8 @@ func (x *NodeRegisterResponse) GetRelease() []string {
 // Workload is a task already translated to what a node runs: the server
 // decodes the job, the agent only runs it, with the executor it names.
 // private_network is set when the task asks to reach the node's private
-// networks, which a workload cannot reach otherwise. Field 8 named a runtime.
+// networks, which a workload cannot reach otherwise. files are what its
+// templates rendered. Field 8 named a runtime.
 type Workload struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
 	Image          string                 `protobuf:"bytes,1,opt,name=image,proto3" json:"image,omitempty"`
@@ -372,6 +373,7 @@ type Workload struct {
 	Timeout        *durationpb.Duration   `protobuf:"bytes,7,opt,name=timeout,proto3" json:"timeout,omitempty"`
 	Executor       string                 `protobuf:"bytes,9,opt,name=executor,proto3" json:"executor,omitempty"`
 	PrivateNetwork bool                   `protobuf:"varint,10,opt,name=private_network,json=privateNetwork,proto3" json:"private_network,omitempty"`
+	Files          []*File                `protobuf:"bytes,11,rep,name=files,proto3" json:"files,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -469,6 +471,76 @@ func (x *Workload) GetPrivateNetwork() bool {
 	return false
 }
 
+func (x *Workload) GetFiles() []*File {
+	if x != nil {
+		return x.Files
+	}
+	return nil
+}
+
+// File is one rendered file: its path under the task directory, local/ or
+// secrets/ first, which the workload sees at /local or /secrets, its contents,
+// and its permission bits. It belongs to root inside the workload.
+type File struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Path          string                 `protobuf:"bytes,1,opt,name=path,proto3" json:"path,omitempty"`
+	Content       []byte                 `protobuf:"bytes,2,opt,name=content,proto3" json:"content,omitempty"`
+	Mode          uint32                 `protobuf:"varint,3,opt,name=mode,proto3" json:"mode,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *File) Reset() {
+	*x = File{}
+	mi := &file_internal_agentrpc_agent_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *File) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*File) ProtoMessage() {}
+
+func (x *File) ProtoReflect() protoreflect.Message {
+	mi := &file_internal_agentrpc_agent_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use File.ProtoReflect.Descriptor instead.
+func (*File) Descriptor() ([]byte, []int) {
+	return file_internal_agentrpc_agent_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *File) GetPath() string {
+	if x != nil {
+		return x.Path
+	}
+	return ""
+}
+
+func (x *File) GetContent() []byte {
+	if x != nil {
+		return x.Content
+	}
+	return nil
+}
+
+func (x *File) GetMode() uint32 {
+	if x != nil {
+		return x.Mode
+	}
+	return 0
+}
+
 type SubmitRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	ExecutionId   string                 `protobuf:"bytes,1,opt,name=execution_id,json=executionId,proto3" json:"execution_id,omitempty"`
@@ -479,7 +551,7 @@ type SubmitRequest struct {
 
 func (x *SubmitRequest) Reset() {
 	*x = SubmitRequest{}
-	mi := &file_internal_agentrpc_agent_proto_msgTypes[6]
+	mi := &file_internal_agentrpc_agent_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -491,7 +563,7 @@ func (x *SubmitRequest) String() string {
 func (*SubmitRequest) ProtoMessage() {}
 
 func (x *SubmitRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_agentrpc_agent_proto_msgTypes[6]
+	mi := &file_internal_agentrpc_agent_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -504,7 +576,7 @@ func (x *SubmitRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SubmitRequest.ProtoReflect.Descriptor instead.
 func (*SubmitRequest) Descriptor() ([]byte, []int) {
-	return file_internal_agentrpc_agent_proto_rawDescGZIP(), []int{6}
+	return file_internal_agentrpc_agent_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *SubmitRequest) GetExecutionId() string {
@@ -533,7 +605,7 @@ type Submission struct {
 
 func (x *Submission) Reset() {
 	*x = Submission{}
-	mi := &file_internal_agentrpc_agent_proto_msgTypes[7]
+	mi := &file_internal_agentrpc_agent_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -545,7 +617,7 @@ func (x *Submission) String() string {
 func (*Submission) ProtoMessage() {}
 
 func (x *Submission) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_agentrpc_agent_proto_msgTypes[7]
+	mi := &file_internal_agentrpc_agent_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -558,7 +630,7 @@ func (x *Submission) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Submission.ProtoReflect.Descriptor instead.
 func (*Submission) Descriptor() ([]byte, []int) {
-	return file_internal_agentrpc_agent_proto_rawDescGZIP(), []int{7}
+	return file_internal_agentrpc_agent_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *Submission) GetState() string {
@@ -584,7 +656,7 @@ type ExecutionRequest struct {
 
 func (x *ExecutionRequest) Reset() {
 	*x = ExecutionRequest{}
-	mi := &file_internal_agentrpc_agent_proto_msgTypes[8]
+	mi := &file_internal_agentrpc_agent_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -596,7 +668,7 @@ func (x *ExecutionRequest) String() string {
 func (*ExecutionRequest) ProtoMessage() {}
 
 func (x *ExecutionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_agentrpc_agent_proto_msgTypes[8]
+	mi := &file_internal_agentrpc_agent_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -609,7 +681,7 @@ func (x *ExecutionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExecutionRequest.ProtoReflect.Descriptor instead.
 func (*ExecutionRequest) Descriptor() ([]byte, []int) {
-	return file_internal_agentrpc_agent_proto_rawDescGZIP(), []int{8}
+	return file_internal_agentrpc_agent_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *ExecutionRequest) GetExecutionId() string {
@@ -631,7 +703,7 @@ type ExecutionStatus struct {
 
 func (x *ExecutionStatus) Reset() {
 	*x = ExecutionStatus{}
-	mi := &file_internal_agentrpc_agent_proto_msgTypes[9]
+	mi := &file_internal_agentrpc_agent_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -643,7 +715,7 @@ func (x *ExecutionStatus) String() string {
 func (*ExecutionStatus) ProtoMessage() {}
 
 func (x *ExecutionStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_agentrpc_agent_proto_msgTypes[9]
+	mi := &file_internal_agentrpc_agent_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -656,7 +728,7 @@ func (x *ExecutionStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExecutionStatus.ProtoReflect.Descriptor instead.
 func (*ExecutionStatus) Descriptor() ([]byte, []int) {
-	return file_internal_agentrpc_agent_proto_rawDescGZIP(), []int{9}
+	return file_internal_agentrpc_agent_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *ExecutionStatus) GetState() string {
@@ -699,7 +771,7 @@ type ExecutionResult struct {
 
 func (x *ExecutionResult) Reset() {
 	*x = ExecutionResult{}
-	mi := &file_internal_agentrpc_agent_proto_msgTypes[10]
+	mi := &file_internal_agentrpc_agent_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -711,7 +783,7 @@ func (x *ExecutionResult) String() string {
 func (*ExecutionResult) ProtoMessage() {}
 
 func (x *ExecutionResult) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_agentrpc_agent_proto_msgTypes[10]
+	mi := &file_internal_agentrpc_agent_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -724,7 +796,7 @@ func (x *ExecutionResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExecutionResult.ProtoReflect.Descriptor instead.
 func (*ExecutionResult) Descriptor() ([]byte, []int) {
-	return file_internal_agentrpc_agent_proto_rawDescGZIP(), []int{10}
+	return file_internal_agentrpc_agent_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *ExecutionResult) GetExitCode() int32 {
@@ -754,7 +826,7 @@ type LogsRequest struct {
 
 func (x *LogsRequest) Reset() {
 	*x = LogsRequest{}
-	mi := &file_internal_agentrpc_agent_proto_msgTypes[11]
+	mi := &file_internal_agentrpc_agent_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -766,7 +838,7 @@ func (x *LogsRequest) String() string {
 func (*LogsRequest) ProtoMessage() {}
 
 func (x *LogsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_agentrpc_agent_proto_msgTypes[11]
+	mi := &file_internal_agentrpc_agent_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -779,7 +851,7 @@ func (x *LogsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LogsRequest.ProtoReflect.Descriptor instead.
 func (*LogsRequest) Descriptor() ([]byte, []int) {
-	return file_internal_agentrpc_agent_proto_rawDescGZIP(), []int{11}
+	return file_internal_agentrpc_agent_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *LogsRequest) GetExecutionId() string {
@@ -808,7 +880,7 @@ type LogChunk struct {
 
 func (x *LogChunk) Reset() {
 	*x = LogChunk{}
-	mi := &file_internal_agentrpc_agent_proto_msgTypes[12]
+	mi := &file_internal_agentrpc_agent_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -820,7 +892,7 @@ func (x *LogChunk) String() string {
 func (*LogChunk) ProtoMessage() {}
 
 func (x *LogChunk) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_agentrpc_agent_proto_msgTypes[12]
+	mi := &file_internal_agentrpc_agent_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -833,7 +905,7 @@ func (x *LogChunk) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LogChunk.ProtoReflect.Descriptor instead.
 func (*LogChunk) Descriptor() ([]byte, []int) {
-	return file_internal_agentrpc_agent_proto_rawDescGZIP(), []int{12}
+	return file_internal_agentrpc_agent_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *LogChunk) GetData() []byte {
@@ -858,7 +930,7 @@ type Empty struct {
 
 func (x *Empty) Reset() {
 	*x = Empty{}
-	mi := &file_internal_agentrpc_agent_proto_msgTypes[13]
+	mi := &file_internal_agentrpc_agent_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -870,7 +942,7 @@ func (x *Empty) String() string {
 func (*Empty) ProtoMessage() {}
 
 func (x *Empty) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_agentrpc_agent_proto_msgTypes[13]
+	mi := &file_internal_agentrpc_agent_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -883,7 +955,7 @@ func (x *Empty) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Empty.ProtoReflect.Descriptor instead.
 func (*Empty) Descriptor() ([]byte, []int) {
-	return file_internal_agentrpc_agent_proto_rawDescGZIP(), []int{13}
+	return file_internal_agentrpc_agent_proto_rawDescGZIP(), []int{14}
 }
 
 var File_internal_agentrpc_agent_proto protoreflect.FileDescriptor
@@ -914,7 +986,7 @@ const file_internal_agentrpc_agent_proto_rawDesc = "" +
 	"\x03cpu\x18\x01 \x01(\x03R\x03cpu\x12\x16\n" +
 	"\x06memory\x18\x02 \x01(\x03R\x06memory\"0\n" +
 	"\x14NodeRegisterResponse\x12\x18\n" +
-	"\arelease\x18\x01 \x03(\tR\arelease\"\xa4\x03\n" +
+	"\arelease\x18\x01 \x03(\tR\arelease\"\xd3\x03\n" +
 	"\bWorkload\x12\x14\n" +
 	"\x05image\x18\x01 \x01(\tR\x05image\x12\x18\n" +
 	"\acommand\x18\x02 \x03(\tR\acommand\x12\x12\n" +
@@ -926,10 +998,15 @@ const file_internal_agentrpc_agent_proto_rawDesc = "" +
 	"\atimeout\x18\a \x01(\v2\x19.google.protobuf.DurationR\atimeout\x12\x1a\n" +
 	"\bexecutor\x18\t \x01(\tR\bexecutor\x12'\n" +
 	"\x0fprivate_network\x18\n" +
-	" \x01(\bR\x0eprivateNetwork\x1a6\n" +
+	" \x01(\bR\x0eprivateNetwork\x12-\n" +
+	"\x05files\x18\v \x03(\v2\x17.vagabond.agent.v1.FileR\x05files\x1a6\n" +
 	"\bEnvEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01J\x04\b\b\x10\tR\aruntime\"k\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01J\x04\b\b\x10\tR\aruntime\"H\n" +
+	"\x04File\x12\x12\n" +
+	"\x04path\x18\x01 \x01(\tR\x04path\x12\x18\n" +
+	"\acontent\x18\x02 \x01(\fR\acontent\x12\x12\n" +
+	"\x04mode\x18\x03 \x01(\rR\x04mode\"k\n" +
 	"\rSubmitRequest\x12!\n" +
 	"\fexecution_id\x18\x01 \x01(\tR\vexecutionId\x127\n" +
 	"\bworkload\x18\x02 \x01(\v2\x1b.vagabond.agent.v1.WorkloadR\bworkload\"C\n" +
@@ -982,7 +1059,7 @@ func file_internal_agentrpc_agent_proto_rawDescGZIP() []byte {
 	return file_internal_agentrpc_agent_proto_rawDescData
 }
 
-var file_internal_agentrpc_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 16)
+var file_internal_agentrpc_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 17)
 var file_internal_agentrpc_agent_proto_goTypes = []any{
 	(*NodeRegisterRequest)(nil),   // 0: vagabond.agent.v1.NodeRegisterRequest
 	(*NodeExecutor)(nil),          // 1: vagabond.agent.v1.NodeExecutor
@@ -990,52 +1067,54 @@ var file_internal_agentrpc_agent_proto_goTypes = []any{
 	(*Resources)(nil),             // 3: vagabond.agent.v1.Resources
 	(*NodeRegisterResponse)(nil),  // 4: vagabond.agent.v1.NodeRegisterResponse
 	(*Workload)(nil),              // 5: vagabond.agent.v1.Workload
-	(*SubmitRequest)(nil),         // 6: vagabond.agent.v1.SubmitRequest
-	(*Submission)(nil),            // 7: vagabond.agent.v1.Submission
-	(*ExecutionRequest)(nil),      // 8: vagabond.agent.v1.ExecutionRequest
-	(*ExecutionStatus)(nil),       // 9: vagabond.agent.v1.ExecutionStatus
-	(*ExecutionResult)(nil),       // 10: vagabond.agent.v1.ExecutionResult
-	(*LogsRequest)(nil),           // 11: vagabond.agent.v1.LogsRequest
-	(*LogChunk)(nil),              // 12: vagabond.agent.v1.LogChunk
-	(*Empty)(nil),                 // 13: vagabond.agent.v1.Empty
-	nil,                           // 14: vagabond.agent.v1.NodeRegisterRequest.LabelsEntry
-	nil,                           // 15: vagabond.agent.v1.Workload.EnvEntry
-	(*durationpb.Duration)(nil),   // 16: google.protobuf.Duration
-	(*timestamppb.Timestamp)(nil), // 17: google.protobuf.Timestamp
+	(*File)(nil),                  // 6: vagabond.agent.v1.File
+	(*SubmitRequest)(nil),         // 7: vagabond.agent.v1.SubmitRequest
+	(*Submission)(nil),            // 8: vagabond.agent.v1.Submission
+	(*ExecutionRequest)(nil),      // 9: vagabond.agent.v1.ExecutionRequest
+	(*ExecutionStatus)(nil),       // 10: vagabond.agent.v1.ExecutionStatus
+	(*ExecutionResult)(nil),       // 11: vagabond.agent.v1.ExecutionResult
+	(*LogsRequest)(nil),           // 12: vagabond.agent.v1.LogsRequest
+	(*LogChunk)(nil),              // 13: vagabond.agent.v1.LogChunk
+	(*Empty)(nil),                 // 14: vagabond.agent.v1.Empty
+	nil,                           // 15: vagabond.agent.v1.NodeRegisterRequest.LabelsEntry
+	nil,                           // 16: vagabond.agent.v1.Workload.EnvEntry
+	(*durationpb.Duration)(nil),   // 17: google.protobuf.Duration
+	(*timestamppb.Timestamp)(nil), // 18: google.protobuf.Timestamp
 }
 var file_internal_agentrpc_agent_proto_depIdxs = []int32{
-	14, // 0: vagabond.agent.v1.NodeRegisterRequest.labels:type_name -> vagabond.agent.v1.NodeRegisterRequest.LabelsEntry
+	15, // 0: vagabond.agent.v1.NodeRegisterRequest.labels:type_name -> vagabond.agent.v1.NodeRegisterRequest.LabelsEntry
 	3,  // 1: vagabond.agent.v1.NodeRegisterRequest.capacity:type_name -> vagabond.agent.v1.Resources
 	2,  // 2: vagabond.agent.v1.NodeRegisterRequest.held:type_name -> vagabond.agent.v1.Held
 	1,  // 3: vagabond.agent.v1.NodeRegisterRequest.executors:type_name -> vagabond.agent.v1.NodeExecutor
 	3,  // 4: vagabond.agent.v1.NodeExecutor.overhead:type_name -> vagabond.agent.v1.Resources
 	3,  // 5: vagabond.agent.v1.Held.resources:type_name -> vagabond.agent.v1.Resources
-	15, // 6: vagabond.agent.v1.Workload.env:type_name -> vagabond.agent.v1.Workload.EnvEntry
+	16, // 6: vagabond.agent.v1.Workload.env:type_name -> vagabond.agent.v1.Workload.EnvEntry
 	3,  // 7: vagabond.agent.v1.Workload.resources:type_name -> vagabond.agent.v1.Resources
-	16, // 8: vagabond.agent.v1.Workload.timeout:type_name -> google.protobuf.Duration
-	5,  // 9: vagabond.agent.v1.SubmitRequest.workload:type_name -> vagabond.agent.v1.Workload
-	17, // 10: vagabond.agent.v1.ExecutionStatus.started_at:type_name -> google.protobuf.Timestamp
-	17, // 11: vagabond.agent.v1.ExecutionStatus.ended_at:type_name -> google.protobuf.Timestamp
-	16, // 12: vagabond.agent.v1.ExecutionResult.duration:type_name -> google.protobuf.Duration
-	0,  // 13: vagabond.agent.v1.Node.Register:input_type -> vagabond.agent.v1.NodeRegisterRequest
-	6,  // 14: vagabond.agent.v1.AgentExecutions.Submit:input_type -> vagabond.agent.v1.SubmitRequest
-	8,  // 15: vagabond.agent.v1.AgentExecutions.Status:input_type -> vagabond.agent.v1.ExecutionRequest
-	8,  // 16: vagabond.agent.v1.AgentExecutions.Result:input_type -> vagabond.agent.v1.ExecutionRequest
-	8,  // 17: vagabond.agent.v1.AgentExecutions.Cancel:input_type -> vagabond.agent.v1.ExecutionRequest
-	8,  // 18: vagabond.agent.v1.AgentExecutions.Release:input_type -> vagabond.agent.v1.ExecutionRequest
-	11, // 19: vagabond.agent.v1.AgentExecutions.StreamLogs:input_type -> vagabond.agent.v1.LogsRequest
-	4,  // 20: vagabond.agent.v1.Node.Register:output_type -> vagabond.agent.v1.NodeRegisterResponse
-	7,  // 21: vagabond.agent.v1.AgentExecutions.Submit:output_type -> vagabond.agent.v1.Submission
-	9,  // 22: vagabond.agent.v1.AgentExecutions.Status:output_type -> vagabond.agent.v1.ExecutionStatus
-	10, // 23: vagabond.agent.v1.AgentExecutions.Result:output_type -> vagabond.agent.v1.ExecutionResult
-	13, // 24: vagabond.agent.v1.AgentExecutions.Cancel:output_type -> vagabond.agent.v1.Empty
-	13, // 25: vagabond.agent.v1.AgentExecutions.Release:output_type -> vagabond.agent.v1.Empty
-	12, // 26: vagabond.agent.v1.AgentExecutions.StreamLogs:output_type -> vagabond.agent.v1.LogChunk
-	20, // [20:27] is the sub-list for method output_type
-	13, // [13:20] is the sub-list for method input_type
-	13, // [13:13] is the sub-list for extension type_name
-	13, // [13:13] is the sub-list for extension extendee
-	0,  // [0:13] is the sub-list for field type_name
+	17, // 8: vagabond.agent.v1.Workload.timeout:type_name -> google.protobuf.Duration
+	6,  // 9: vagabond.agent.v1.Workload.files:type_name -> vagabond.agent.v1.File
+	5,  // 10: vagabond.agent.v1.SubmitRequest.workload:type_name -> vagabond.agent.v1.Workload
+	18, // 11: vagabond.agent.v1.ExecutionStatus.started_at:type_name -> google.protobuf.Timestamp
+	18, // 12: vagabond.agent.v1.ExecutionStatus.ended_at:type_name -> google.protobuf.Timestamp
+	17, // 13: vagabond.agent.v1.ExecutionResult.duration:type_name -> google.protobuf.Duration
+	0,  // 14: vagabond.agent.v1.Node.Register:input_type -> vagabond.agent.v1.NodeRegisterRequest
+	7,  // 15: vagabond.agent.v1.AgentExecutions.Submit:input_type -> vagabond.agent.v1.SubmitRequest
+	9,  // 16: vagabond.agent.v1.AgentExecutions.Status:input_type -> vagabond.agent.v1.ExecutionRequest
+	9,  // 17: vagabond.agent.v1.AgentExecutions.Result:input_type -> vagabond.agent.v1.ExecutionRequest
+	9,  // 18: vagabond.agent.v1.AgentExecutions.Cancel:input_type -> vagabond.agent.v1.ExecutionRequest
+	9,  // 19: vagabond.agent.v1.AgentExecutions.Release:input_type -> vagabond.agent.v1.ExecutionRequest
+	12, // 20: vagabond.agent.v1.AgentExecutions.StreamLogs:input_type -> vagabond.agent.v1.LogsRequest
+	4,  // 21: vagabond.agent.v1.Node.Register:output_type -> vagabond.agent.v1.NodeRegisterResponse
+	8,  // 22: vagabond.agent.v1.AgentExecutions.Submit:output_type -> vagabond.agent.v1.Submission
+	10, // 23: vagabond.agent.v1.AgentExecutions.Status:output_type -> vagabond.agent.v1.ExecutionStatus
+	11, // 24: vagabond.agent.v1.AgentExecutions.Result:output_type -> vagabond.agent.v1.ExecutionResult
+	14, // 25: vagabond.agent.v1.AgentExecutions.Cancel:output_type -> vagabond.agent.v1.Empty
+	14, // 26: vagabond.agent.v1.AgentExecutions.Release:output_type -> vagabond.agent.v1.Empty
+	13, // 27: vagabond.agent.v1.AgentExecutions.StreamLogs:output_type -> vagabond.agent.v1.LogChunk
+	21, // [21:28] is the sub-list for method output_type
+	14, // [14:21] is the sub-list for method input_type
+	14, // [14:14] is the sub-list for extension type_name
+	14, // [14:14] is the sub-list for extension extendee
+	0,  // [0:14] is the sub-list for field type_name
 }
 
 func init() { file_internal_agentrpc_agent_proto_init() }
@@ -1043,14 +1122,14 @@ func file_internal_agentrpc_agent_proto_init() {
 	if File_internal_agentrpc_agent_proto != nil {
 		return
 	}
-	file_internal_agentrpc_agent_proto_msgTypes[10].OneofWrappers = []any{}
+	file_internal_agentrpc_agent_proto_msgTypes[11].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_internal_agentrpc_agent_proto_rawDesc), len(file_internal_agentrpc_agent_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   16,
+			NumMessages:   17,
 			NumExtensions: 0,
 			NumServices:   2,
 		},

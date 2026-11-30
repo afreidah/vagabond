@@ -138,6 +138,7 @@ Returned from constants; no API call is made on refresh.
 | `provider.private_network` | `false` | `Features`, `FeaturePrivateNetwork` |
 | `provider.arbitrary_images` | `false` | `Features`, `FeatureArbitraryImages` |
 | `provider.vault` | `true` when the provider block sets `vault = true` | `Features`, `FeatureVault` |
+| `provider.files` | `false` | `Features`, `FeatureFiles` |
 | `provider.estimated_cost` | `0` | `EstimatedCost` |
 
 - Lambda allocates CPU in proportion to memory and offers no CPU setting.
