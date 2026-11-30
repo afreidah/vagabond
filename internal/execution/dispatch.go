@@ -9,7 +9,11 @@
 
 package execution
 
-import "time"
+import (
+	"errors"
+	"slices"
+	"time"
+)
 
 // DispatchState is where a run of a job stands.
 type DispatchState string
@@ -22,8 +26,27 @@ const (
 	DispatchUnanswered DispatchState = "unanswered" // no answer: refused, unreachable or interrupted
 )
 
+// dispatchStates are the states a run records, in the order it reaches them.
+var dispatchStates = []DispatchState{DispatchRunning, DispatchSucceeded, DispatchFailed, DispatchUnanswered}
+
+// ErrUnknownDispatchState is the sentinel behind every unrecognized dispatch
+// state name.
+var ErrUnknownDispatchState = errors.New("unknown dispatch state")
+
+// ParseDispatchState converts in into a DispatchState, or reports that it is
+// not one, listing those that are.
+func ParseDispatchState(in string) (DispatchState, error) {
+	s := DispatchState(in)
+	if !slices.Contains(dispatchStates, s) {
+		return "", unknownName(ErrUnknownDispatchState, in, dispatchStates)
+	}
+
+	return s, nil
+}
+
 // Dispatch is one run of a job. Error says why an unanswered run got no
 // answer; Ended is zero while it runs. Tasks is how many the job declares.
+// Meta is the metadata it was given, nil for none.
 //
 // The owner renews LeaseUntil until the dispatch is done; a lapsed lease is
 // claimed by another server. Epoch counts claims. Ended is the verdict, Done
@@ -35,6 +58,7 @@ type Dispatch struct {
 	Job        string
 	JobVersion int64
 	Tasks      int
+	Meta       map[string]string
 	State      DispatchState
 	Error      string
 	Owner      string
@@ -45,6 +69,23 @@ type Dispatch struct {
 
 	CancelRequested time.Time
 	Done            time.Time
+}
+
+// DispatchFilter picks the dispatches a listing returns: those in Namespace,
+// narrowed by each of Job and State that is set, newest first and at most
+// Limit of them.
+type DispatchFilter struct {
+	Namespace string
+	Job       string
+	State     DispatchState
+	Limit     int
+}
+
+// Matches reports whether d is a dispatch the filter picks, its limit aside.
+func (f *DispatchFilter) Matches(d *Dispatch) bool {
+	return d.Namespace == f.Namespace &&
+		(f.Job == "" || d.Job == f.Job) &&
+		(f.State == "" || d.State == f.State)
 }
 
 // Lease is the process holding a dispatch and the claim it holds it under.

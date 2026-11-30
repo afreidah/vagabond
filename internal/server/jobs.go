@@ -17,9 +17,6 @@ import (
 	"github.com/afreidah/vagabond/internal/jobs"
 )
 
-// recentExecutions is how many executions a job's status or a listing carries.
-const recentExecutions = 20
-
 // registerJob stores a job's source as a new version when it changed, and
 // answers with the version it is at and, for a periodic job, when it next
 // launches.
@@ -85,7 +82,7 @@ func (s *Server) listJobs(_ http.ResponseWriter, r *http.Request) (any, error) {
 }
 
 // jobStatus answers with a job, its versions newest first, and its most recent
-// executions.
+// dispatches, without their metadata, and executions.
 func (s *Server) jobStatus(_ http.ResponseWriter, r *http.Request) (any, error) {
 	ns, err := s.namespace(r, nil)
 	if err != nil {
@@ -104,7 +101,12 @@ func (s *Server) jobStatus(_ http.ResponseWriter, r *http.Request) (any, error) 
 		return nil, err
 	}
 
-	runs, err := s.executions.ListExecutions(r.Context(), execution.Filter{Namespace: ns, Job: name, Limit: recentExecutions})
+	dispatches, err := s.executions.ListDispatches(r.Context(), execution.DispatchFilter{Namespace: ns, Job: name, Limit: defaultListed})
+	if err != nil {
+		return nil, err
+	}
+
+	runs, err := s.executions.ListExecutions(r.Context(), execution.Filter{Namespace: ns, Job: name, Limit: defaultListed})
 	if err != nil {
 		return nil, err
 	}
@@ -112,6 +114,7 @@ func (s *Server) jobStatus(_ http.ResponseWriter, r *http.Request) (any, error) 
 	status := api.JobStatus{
 		Job:        jobOf(j),
 		Versions:   make([]api.JobVersion, 0, len(versions)),
+		Dispatches: listedOf(dispatches, false),
 		Executions: executionsOf(runs),
 	}
 

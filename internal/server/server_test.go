@@ -372,6 +372,12 @@ func TestDispatch_RunsAndIsReadable(t *testing.T) {
 	if status := h.call(t, http.MethodGet, "/v1/execution/"+exec.ID, nil, &byID); status != http.StatusOK || byID.ID != exec.ID {
 		t.Errorf("GET execution = %d, %+v", status, byID)
 	}
+
+	var d api.Dispatch
+
+	if status := h.call(t, http.MethodGet, "/v1/dispatch/"+started.DispatchID, nil, &d); status != http.StatusOK || d.Meta["version"] != "1" {
+		t.Errorf("GET dispatch = %d, %+v; want the metadata it was given", status, d)
+	}
 }
 
 // Metadata the job does not declare is refused before anything runs.
@@ -672,8 +678,9 @@ func TestExecutions_List(t *testing.T) {
 	}
 }
 
-// A job's status carries its recent executions, read from the execution store.
-func TestJobStatus_CarriesExecutions(t *testing.T) {
+// A job's status carries its recent dispatches, without their metadata, and
+// its recent executions, read from the execution store.
+func TestJobStatus_CarriesDispatchesAndExecutions(t *testing.T) {
 	h := newHarness(t)
 	registerAt(t, h.jobs, helloJob, time.Now())
 
@@ -688,6 +695,69 @@ func TestJobStatus_CarriesExecutions(t *testing.T) {
 	if len(status.Executions) != 1 || status.Executions[0].ID != run.ID || len(status.Versions) != 1 {
 		t.Errorf("status = %+v, want version 1 and execution %s", status, run.ID)
 	}
+
+	if len(status.Dispatches) != 1 || status.Dispatches[0].DispatchID != run.DispatchID || status.Dispatches[0].Meta != nil {
+		t.Errorf("dispatches = %+v, want %s without its metadata", status.Dispatches, run.DispatchID)
+	}
+}
+
+// The listing is the namespace's newest first, cut at the limit and narrowed
+// by job and state, each entry without executions and with its metadata only
+// when asked for; a bad state or limit is a 400.
+func TestDispatches_List(t *testing.T) {
+	h := newHarness(t)
+
+	first, second := h.ran(t).DispatchID, h.ran(t).DispatchID
+
+	cases := map[string][]string{
+		"":                 {second, first},
+		"?limit=1":         {second},
+		"?job=hello":       {second, first},
+		"?job=other":       {},
+		"?state=failed":    {},
+		"?meta=true&job=x": {},
+	}
+
+	for query, want := range cases {
+		got := h.dispatches(t, query)
+
+		ids := make([]string, 0, len(got))
+		for i := range got {
+			ids = append(ids, got[i].DispatchID)
+		}
+
+		if strings.Join(ids, ",") != strings.Join(want, ",") {
+			t.Errorf("GET /v1/dispatches%s = %v, want %v", query, ids, want)
+		}
+	}
+
+	if plain := h.dispatches(t, ""); plain[0].Meta != nil || plain[0].Executions != nil {
+		t.Errorf("an entry without ?meta=true = %+v, want neither metadata nor executions", plain[0])
+	}
+
+	if with := h.dispatches(t, "?meta=true"); with[0].Meta["version"] != "1" {
+		t.Errorf("an entry with ?meta=true = %+v, want its metadata", with[0])
+	}
+
+	for _, query := range []string{"?state=done", "?limit=-1", "?limit=many"} {
+		if status := h.call(t, http.MethodGet, "/v1/dispatches"+query, nil, nil); status != http.StatusBadRequest {
+			t.Errorf("GET /v1/dispatches%s = %d, want 400", query, status)
+		}
+	}
+}
+
+// dispatches lists the dispatches query picks, failing the test on anything
+// but a 200.
+func (h *harness) dispatches(t *testing.T, query string) []api.Dispatch {
+	t.Helper()
+
+	var got []api.Dispatch
+
+	if status := h.call(t, http.MethodGet, "/v1/dispatches"+query, nil, &got); status != http.StatusOK {
+		t.Fatalf("GET /v1/dispatches%s = %d", query, status)
+	}
+
+	return got
 }
 
 // An execution ID nothing recorded is a 404, and one that is not an ID a 400.

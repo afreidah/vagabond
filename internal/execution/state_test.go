@@ -256,6 +256,22 @@ func TestParseState_Invalid(t *testing.T) {
 	}
 }
 
+// Every state a dispatch records parses, and anything else is refused, naming
+// the states there are.
+func TestParseDispatchState(t *testing.T) {
+	for _, want := range dispatchStates {
+		if got, err := ParseDispatchState(string(want)); got != want || err != nil {
+			t.Errorf("ParseDispatchState(%q) = %q, %v", want, got, err)
+		}
+	}
+
+	_, err := ParseDispatchState("done")
+	if !errors.Is(err, ErrUnknownDispatchState) ||
+		err.Error() != `unknown dispatch state "done": valid states are running, succeeded, failed, unanswered` {
+		t.Errorf("ParseDispatchState(done) = %v, want it refused, naming each state", err)
+	}
+}
+
 // Mutating the returned slice leaves the vocabulary untouched.
 func TestStates_ReturnsCopy(t *testing.T) {
 	first := States()

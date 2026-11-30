@@ -210,6 +210,23 @@ func (c *Client) CancelDispatch(ctx context.Context, id string) (*Dispatch, erro
 	return call[Dispatch](ctx, c, http.MethodDelete, "/v1/dispatch/"+url.PathEscape(id), nil, nil)
 }
 
+// ListDispatches lists namespace's most recent dispatches, newest first, as f
+// narrows them, each without its executions.
+func (c *Client) ListDispatches(ctx context.Context, namespace string, f DispatchFilter) ([]Dispatch, error) {
+	query := listQuery(namespace, map[string]string{"job": f.Job, "state": f.State}, f.Limit)
+
+	if f.Meta {
+		query.Set("meta", "true")
+	}
+
+	list, err := call[[]Dispatch](ctx, c, http.MethodGet, "/v1/dispatches", query, nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return *list, nil
+}
+
 // -------------------------------------------------------------------------
 // EXECUTIONS
 // -------------------------------------------------------------------------
@@ -217,17 +234,7 @@ func (c *Client) CancelDispatch(ctx context.Context, id string) (*Dispatch, erro
 // ListExecutions lists namespace's most recent executions, newest first, as f
 // narrows them.
 func (c *Client) ListExecutions(ctx context.Context, namespace string, f ExecutionFilter) ([]Execution, error) {
-	query := inNamespace(namespace)
-
-	for key, value := range map[string]string{"job": f.Job, "state": f.State, "provider": f.Provider} {
-		if value != "" {
-			query.Set(key, value)
-		}
-	}
-
-	if f.Limit > 0 {
-		query.Set("limit", strconv.Itoa(f.Limit))
-	}
+	query := listQuery(namespace, map[string]string{"job": f.Job, "state": f.State, "provider": f.Provider}, f.Limit)
 
 	list, err := call[[]Execution](ctx, c, http.MethodGet, "/v1/executions", query, nil)
 	if err != nil {
@@ -235,6 +242,24 @@ func (c *Client) ListExecutions(ctx context.Context, namespace string, f Executi
 	}
 
 	return *list, nil
+}
+
+// listQuery is a listing's query in namespace: each filter that is set, and
+// limit when it is above 0, the server's default otherwise.
+func listQuery(namespace string, filters map[string]string, limit int) url.Values {
+	query := inNamespace(namespace)
+
+	for key, value := range filters {
+		if value != "" {
+			query.Set(key, value)
+		}
+	}
+
+	if limit > 0 {
+		query.Set("limit", strconv.Itoa(limit))
+	}
+
+	return query
 }
 
 // Execution reads one attempt.

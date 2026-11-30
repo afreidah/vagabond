@@ -52,6 +52,17 @@ type Job struct {
 	Tasks         []Task         `hcl:"task,block"`
 }
 
+// Metadata is what every task of the job sees as its metadata: the meta block
+// overridden by what was supplied, which parsing gives each task. Nil for a
+// job with no tasks.
+func (j *Job) Metadata() map[string]string {
+	if len(j.Tasks) == 0 {
+		return nil
+	}
+
+	return j.Tasks[0].Meta
+}
+
 // -------------------------------------------------------------------------
 // JOB TYPE
 // -------------------------------------------------------------------------

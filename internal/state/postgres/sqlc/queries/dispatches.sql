@@ -8,10 +8,10 @@
 -- name: CreateDispatch :exec
 INSERT INTO dispatches (
     dispatch_id, namespace, job, job_version, state, error, created_at, ended_at,
-    tasks, owner, lease_until, epoch
+    tasks, owner, lease_until, epoch, meta
 ) VALUES (
     @dispatch_id, @namespace, @job, @job_version, @state, '', @created_at, NULL,
-    @tasks, @owner, @lease_until, @epoch
+    @tasks, @owner, @lease_until, @epoch, @meta
 );
 
 -- name: FinishDispatch :execrows
@@ -45,6 +45,16 @@ RETURNING *;
 
 -- name: GetDispatch :one
 SELECT * FROM dispatches WHERE dispatch_id = @dispatch_id;
+
+-- name: ListDispatches :many
+-- A namespace's most recent dispatches, newest first, narrowed by each of job
+-- and state that is not empty.
+SELECT * FROM dispatches
+WHERE namespace = @namespace
+  AND (@job::text = '' OR job = @job::text)
+  AND (@state::text = '' OR state = @state::text)
+ORDER BY created_at DESC, dispatch_id DESC
+LIMIT @max_rows;
 
 -- name: RunningDispatch :one
 -- Whether any dispatch of a job has no verdict yet.

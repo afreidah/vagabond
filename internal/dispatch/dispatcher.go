@@ -203,9 +203,10 @@ func New(registry Registry, ledger Ledger, executions Executions, opts ...Option
 // RUNNING A JOB
 // -------------------------------------------------------------------------
 
-// Begin records a run of j as running, leased to this dispatcher's owner under
-// its first epoch, and returns origin with its dispatch ID, minting one when
-// it has none. A run that cannot be recorded must not start.
+// Begin records a run of j as running, with its metadata, leased to this
+// dispatcher's owner under its first epoch, and returns origin with its
+// dispatch ID, minting one when it has none. A run that cannot be recorded
+// must not start.
 func (d *Dispatcher) Begin(ctx context.Context, origin Origin, j *job.Job) (Origin, error) {
 	origin.Job = j.Name
 
@@ -226,6 +227,7 @@ func (d *Dispatcher) Begin(ctx context.Context, origin Origin, j *job.Job) (Orig
 		Job:        j.Name,
 		JobVersion: origin.JobVersion,
 		Tasks:      len(j.Tasks),
+		Meta:       j.Metadata(),
 		State:      execution.DispatchRunning,
 		Owner:      d.owner,
 		Epoch:      1,

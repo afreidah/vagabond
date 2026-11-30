@@ -70,6 +70,7 @@ type serverExecutions interface {
 	dispatch.Executions
 	GetDispatch(ctx context.Context, id execution.ID) (*execution.Dispatch, error)
 	RunningDispatch(ctx context.Context, namespace, job string) (bool, error)
+	ListDispatches(ctx context.Context, f execution.DispatchFilter) ([]*execution.Dispatch, error)
 	ListExecutions(ctx context.Context, f execution.Filter) ([]*execution.Record, error)
 	ClaimDispatches(
 		ctx context.Context, owner string, now, until time.Time, skip []execution.ID,
@@ -265,6 +266,7 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("GET /v1/job/{name}", s.route(Read, s.jobStatus))
 	mux.HandleFunc("DELETE /v1/job/{name}", s.route(Write, s.stopJob))
 	mux.HandleFunc("POST /v1/job/{name}/dispatch", s.route(Write, s.dispatchJob))
+	mux.HandleFunc("GET /v1/dispatches", s.route(Read, s.listDispatches))
 	mux.HandleFunc("GET /v1/dispatch/{id}", s.route(Read, s.dispatchStatus))
 	mux.HandleFunc("DELETE /v1/dispatch/{id}", s.route(Write, s.cancelDispatch))
 	mux.HandleFunc("GET /v1/executions", s.route(Read, s.listExecutions))

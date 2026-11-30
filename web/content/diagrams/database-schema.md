@@ -49,6 +49,7 @@ window.vagabondDiagram = {
     '    dispatches -->|dispatch_id| executions',
     '    executions -->|previous_id| executions',
     '    executions -->|execution_id| execution_logs',
+    '    jobs -.->|namespace, job| dispatches',
     '    jobs -.->|namespace, job| executions',
     '    executions -->|execution_id| quota_reservations',
     '    quota_reservations -->|namespace, provider, pool, period| quota_usage'
@@ -117,11 +118,12 @@ window.vagabondDiagram = {
         '<tr><td>lease_until</td><td>TIMESTAMPTZ</td><td>Lease expiry, renewed every 20s to 60s ahead. DEFAULT <code>1970-01-01 00:00:00+00</code>, so a row left running before migration 6 is claimed at once</td></tr>' +
         '<tr><td>epoch</td><td>BIGINT</td><td>Claims of the row, 1 at insert; each claim adds one, so every write under an earlier lease is refused. DEFAULT 1</td></tr>' +
         '<tr><td>cancel_requested_at</td><td>TIMESTAMPTZ</td><td>Nullable; when a cancel was first requested by a server not holding the lease, for the owner to act on</td></tr>' +
-        '<tr><td>done_at</td><td>TIMESTAMPTZ</td><td>Nullable; when every execution finished through release, which ends the lease. Migration 10 backfilled it for ended dispatches whose executions were all released</td></tr></table>' +
-        '<div class="dg-idx"><b>Indexes:</b> PK on dispatch_id &bull; dispatches_lease (lease_until) WHERE done_at IS NULL, a partial index holding only the rows a claim can take &bull; dispatches_running (namespace, job) WHERE state = \'running\', which RunningDispatch reads for a schedule with <code>prohibit_overlap</code></div>' +
+        '<tr><td>done_at</td><td>TIMESTAMPTZ</td><td>Nullable; when every execution finished through release, which ends the lease. Migration 10 backfilled it for ended dispatches whose executions were all released</td></tr>' +
+        '<tr><td>meta</td><td>JSONB</td><td>The metadata the run&rsquo;s tasks saw, an object of strings: the job&rsquo;s <code>meta</code> block overridden by what the run supplied. DEFAULT <code>\'{}\'</code>, the value for none and on rows from before migration 15</td></tr></table>' +
+        '<div class="dg-idx"><b>Indexes:</b> PK on dispatch_id &bull; dispatches_lease (lease_until) WHERE done_at IS NULL, a partial index holding only the rows a claim can take &bull; dispatches_running (namespace, job) WHERE state = \'running\', which RunningDispatch reads for a schedule with <code>prohibit_overlap</code> &bull; dispatches_job (namespace, job, created_at), which ListDispatches reads newest first</div>' +
         '<p>Every write under the lease matches the caller&rsquo;s owner and epoch: finishing also requires <code>state = \'running\'</code>, renewing and closing <code>done_at IS NULL</code>. Zero rows is <code>ErrStale</code>, so a server whose lease was taken over cannot overwrite how the run ended.</p>' +
-        '<p>Used by: the dispatcher (CreateDispatch as a run starts, FinishDispatch as it ends, CloseDispatch once every execution is released; <a href="../task-path/">task path</a>) &bull; <a href="../background-services/">lease renewal</a> (RenewDispatch every 20s, returning <code>cancel_requested_at</code>; stale marks the lease lost and every runner under it stops) &bull; <a href="../background-services/">dispatch claim</a> (ClaimDispatches at startup and every 30s: one <code>UPDATE ... RETURNING</code> takes every row with no <code>done_at</code> whose <code>lease_until</code> is past, except the ones this server runs, under <code>epoch + 1</code>, so two servers never claim the same row) &bull; the API (RequestCancel for <code>DELETE /v1/execution/{id}</code> on a dispatch held elsewhere, keeping the first request&rsquo;s time; GetDispatch for <code>GET /v1/dispatch/{id}</code>). See <a href="../../docs/database/#dispatches">Database</a> and <a href="../../docs/dispatch/#leases">leases</a>.</p>' +
-        '<p class="dg-metric">Key queries: CreateDispatch, FinishDispatch, CloseDispatch, RenewDispatch, RequestCancel, ClaimDispatches, GetDispatch, RunningDispatch</p>'
+        '<p>Used by: the dispatcher (CreateDispatch as a run starts, FinishDispatch as it ends, CloseDispatch once every execution is released; <a href="../task-path/">task path</a>) &bull; <a href="../background-services/">lease renewal</a> (RenewDispatch every 20s, returning <code>cancel_requested_at</code>; stale marks the lease lost and every runner under it stops) &bull; <a href="../background-services/">dispatch claim</a> (ClaimDispatches at startup and every 30s: one <code>UPDATE ... RETURNING</code> takes every row with no <code>done_at</code> whose <code>lease_until</code> is past, except the ones this server runs, under <code>epoch + 1</code>, so two servers never claim the same row) &bull; the API (RequestCancel for <code>DELETE /v1/execution/{id}</code> on a dispatch held elsewhere, keeping the first request&rsquo;s time; GetDispatch for <code>GET /v1/dispatch/{id}</code>; ListDispatches for <code>GET /v1/dispatches</code> and a job&rsquo;s status). See <a href="../../docs/database/#dispatches">Database</a> and <a href="../../docs/dispatch/#leases">leases</a>.</p>' +
+        '<p class="dg-metric">Key queries: CreateDispatch, FinishDispatch, CloseDispatch, RenewDispatch, RequestCancel, ClaimDispatches, GetDispatch, ListDispatches, RunningDispatch</p>'
     },
     executions: {
       title: 'executions',
@@ -257,7 +259,7 @@ window.vagabondDiagram = {
 | <span class="dg-swatch dg-process"></span> | Workload identity |
 | <span class="dg-swatch dg-background"></span> | Migrations |
 
-An arrow joins two tables on the columns in its label, from the table that holds the key to the one that carries it. The schema has no foreign keys, so nothing enforces these joins. The dotted arrow is the job status read, which goes from a job to its executions without its dispatches. The arrow from `quota_reservations` to `quota_usage` is settlement, which moves a reservation's amounts into the counter with the same key. In a table's hover panel, every column is `NOT NULL` unless its notes say nullable, and a column holding another table's key has no constraint behind it.
+An arrow joins two tables on the columns in its label, from the table that holds the key to the one that carries it. The schema has no foreign keys, so nothing enforces these joins. The dotted arrows are the job status read, which goes from a job straight to its most recent dispatches and executions. The arrow from `quota_reservations` to `quota_usage` is settlement, which moves a reservation's amounts into the counter with the same key. In a table's hover panel, every column is `NOT NULL` unless its notes say nullable, and a column holding another table's key has no constraint behind it.
 
 ### Table Summary
 
@@ -293,3 +295,4 @@ An arrow joins two tables on the columns in its label, from the table that holds
 | `00012_disabled_providers` | `disabled_providers`, empty. Outside a transaction |
 | `00013_periodic_jobs` | `jobs.crons` (`'{}'` for existing rows), `time_zone` and `prohibit_overlap`; `periodic_launches`, empty; partial index `dispatches_running`. Outside a transaction |
 | `00014_signing_keys` | `signing_keys`, empty. Outside a transaction |
+| `00015_dispatch_meta` | `dispatches.meta` (`'{}'` for existing rows); index `dispatches_job`. Outside a transaction |

@@ -57,10 +57,11 @@ type JobVersion struct {
 }
 
 // JobStatus is GET /v1/job/{name}: the job, its versions newest first, and its
-// most recent executions.
+// most recent dispatches and executions, the dispatches as a listing has them.
 type JobStatus struct {
 	Job
 	Versions   []JobVersion
+	Dispatches []Dispatch
 	Executions []Execution
 }
 
@@ -89,14 +90,17 @@ type DispatchResponse struct {
 	DispatchID string
 }
 
-// Dispatch is GET /v1/dispatch/{id}: one run and every execution it created,
-// oldest first. State is running, succeeded, failed, or unanswered, and Error
-// says why an unanswered run got no answer.
+// Dispatch is GET /v1/dispatch/{id}: one run, the metadata it was given, and
+// every execution it created, oldest first. State is running, succeeded,
+// failed, or unanswered, and Error says why an unanswered run got no answer.
+// In GET /v1/dispatches an entry has no executions, and its metadata only
+// when the listing asks for it.
 type Dispatch struct {
 	DispatchID string
 	Namespace  string
 	Job        string
 	JobVersion int64
+	Meta       map[string]string
 	State      string
 	Error      string
 	Created    time.Time
@@ -218,6 +222,16 @@ type ExecutionFilter struct {
 	State    string
 	Provider string
 	Limit    int
+}
+
+// DispatchFilter is what GET /v1/dispatches narrows a listing by: each of Job
+// and State that is set, and at most Limit, the server's default when 0. Meta
+// asks for each entry's metadata.
+type DispatchFilter struct {
+	Job   string
+	State string
+	Limit int
+	Meta  bool
 }
 
 // Billed is what the platform reported it charged.

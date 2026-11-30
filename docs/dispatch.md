@@ -32,6 +32,7 @@ record saying why.
 |---|---|
 | `DispatchID` | UUIDv7, minted by the server |
 | `Namespace`, `Job`, `JobVersion` | What ran. `JobVersion` is `0` for a job file run without registering |
+| `Meta` | The metadata the run's tasks saw: the job's `meta` block, overridden by what the run supplied. A periodic launch supplies none. Kept with the record and returned by the API to anyone who can read the namespace, so a secret belongs in a [template](job-specification.md#template-block), not in metadata |
 | `State` | See below |
 | `Error` | Why an `unanswered` run got no answer. Empty otherwise |
 | `Created`, `Ended` | `Ended` is unset while running |

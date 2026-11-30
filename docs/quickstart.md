@@ -345,7 +345,8 @@ NAME   VERSION  STATUS      UPDATED
 hello  1        registered  2026-09-28 14:05:02Z
 ```
 
-With a name, it shows the job's versions and its 20 most recent executions:
+With a name, it shows the job's versions and its 20 most recent dispatches
+and executions:
 
 ```bash
 ./vagabond job status hello
@@ -360,6 +361,10 @@ Status    = registered
 Versions
 VERSION  REGISTERED
 1        2026-09-28 14:05:02Z
+
+Recent dispatches
+ID                                    VERSION  STATE      CREATED               ENDED
+01a0c3f3-0b9e-7d12-9c41-3e8a7b6f5d4c  1        succeeded  2026-09-28 14:05:18Z  2026-09-28 14:05:20Z
 
 Recent executions
 ID                                    TASK   PROVIDER    NODE  ATTEMPT  STATE      CREATED

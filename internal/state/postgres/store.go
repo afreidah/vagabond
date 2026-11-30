@@ -45,7 +45,7 @@ var migrationFS embed.FS
 
 // SchemaVersion is the migration version this binary expects. Raised with every
 // migration added.
-const SchemaVersion = 14
+const SchemaVersion = 15
 
 // connectTimeout bounds opening a connection when the DSN sets none, so an
 // unreachable database fails a request quickly rather than holding it.

@@ -4,14 +4,18 @@
 // Author: Alex Freidah
 //
 // One run's record: its job, the state it reached and why when it got no
-// answer, and every execution it created.
+// answer, the metadata it was given, and every execution it created.
 // -------------------------------------------------------------------------------
 
 package cli
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"io"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/afreidah/vagabond/internal/api"
@@ -38,7 +42,8 @@ Usage: vagabond dispatch status [options] <id>
 
   Shows one dispatch, the run of a job that job run and job dispatch start and
   name first: its job and version, the state it reached and why when it got
-  no answer, and every execution it created, oldest first.
+  no answer, the metadata it was given, and every execution it created,
+  oldest first.
 `
 
 	return clientHelp(text)
@@ -65,7 +70,8 @@ func (c *DispatchStatusCommand) Run(args []string) int {
 // RENDERING
 // -------------------------------------------------------------------------
 
-// dispatchRecord renders a dispatch as aligned fields, then its executions.
+// dispatchRecord renders a dispatch as aligned fields, then any metadata it
+// was given, sorted by key, then its executions.
 func dispatchRecord(d *api.Dispatch) string {
 	var b strings.Builder
 
@@ -79,8 +85,36 @@ func dispatchRecord(d *api.Dispatch) string {
 		{"Ended", optionalStamp(d.Ended)},
 	}))
 
+	if len(d.Meta) > 0 {
+		meta := make([][2]string, 0, len(d.Meta))
+		for _, key := range slices.Sorted(maps.Keys(d.Meta)) {
+			meta = append(meta, [2]string{key, d.Meta[key]})
+		}
+
+		b.WriteString("\n\nMetadata\n")
+		b.WriteString(fields(meta))
+	}
+
 	b.WriteString("\n\nExecutions\n")
 	b.WriteString(executionTable(d.Executions, false))
 
 	return b.String()
+}
+
+// dispatchTable renders dispatches one per row, in their order, or says there
+// are none. One still running has no end.
+func dispatchTable(dispatches []api.Dispatch) string {
+	if len(dispatches) == 0 {
+		return "None."
+	}
+
+	return columns(func(w io.Writer) {
+		_, _ = fmt.Fprintln(w, "ID\tVERSION\tSTATE\tCREATED\tENDED")
+
+		for i := range dispatches {
+			d := &dispatches[i]
+			_, _ = fmt.Fprintf(w, "%s\t%d\t%s\t%s\t%s\n",
+				d.DispatchID, d.JobVersion, d.State, stamp(d.Created), cmp.Or(optionalStamp(d.Ended), "-"))
+		}
+	})
 }

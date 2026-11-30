@@ -146,6 +146,7 @@ func TestAuth_EveryRouteChecksItsNamespace(t *testing.T) {
 		{http.MethodDelete, "/v1/job/hello", nil},
 		{http.MethodPost, "/v1/job/hello/dispatch", api.DispatchRequest{}},
 		{http.MethodGet, "/v1/dispatch/" + dispatch, nil},
+		{http.MethodGet, "/v1/dispatches", nil},
 		{http.MethodGet, "/v1/executions", nil},
 		{http.MethodGet, "/v1/execution/" + exec, nil},
 		{http.MethodGet, "/v1/execution/" + exec + "/logs", nil},
@@ -181,7 +182,7 @@ func TestAuth_Policies(t *testing.T) {
 	reader, writer, admin := h.as(readerSecret), h.as(writerSecret), h.as(adminSecret)
 
 	for _, sender := range []*harness{reader, writer, admin} {
-		for _, path := range []string{exec, exec + "/logs", dispatch, "/v1/executions"} {
+		for _, path := range []string{exec, exec + "/logs", dispatch, "/v1/dispatches", "/v1/executions"} {
 			if status := sender.call(t, http.MethodGet, path, nil, nil); status != http.StatusOK {
 				t.Errorf("token %s: GET %s = %d, want 200", sender.token, path, status)
 			}
