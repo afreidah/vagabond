@@ -15,7 +15,6 @@ import (
 	"github.com/hashicorp/hcl/v2"
 
 	"github.com/afreidah/vagabond/internal/job"
-	"github.com/afreidah/vagabond/internal/plugin"
 	"github.com/afreidah/vagabond/internal/quota"
 )
 
@@ -166,28 +165,4 @@ func (r *Request) Architecture() (job.Arch, bool) {
 	}
 
 	return *r.Task.Execution.Architecture, true
-}
-
-// Needs returns the features the task needs of a provider: running an image
-// of its own choosing, the networks it asked for, and reading Vault secrets.
-func (r *Request) Needs() plugin.Features {
-	var needs plugin.Features
-
-	if r.Image != "" {
-		needs |= plugin.FeatureArbitraryImages
-	}
-
-	if r.Task.Network.NeedsInternet() {
-		needs |= plugin.FeatureInternetEgress
-	}
-
-	if r.Task.Network.NeedsPrivate() {
-		needs |= plugin.FeaturePrivateNetwork
-	}
-
-	if r.Task.Vault != nil {
-		needs |= plugin.FeatureVault
-	}
-
-	return needs
 }

@@ -22,7 +22,7 @@ window.vagabondDiagram = {
     '    BEGIN -->|dispatch ID returned| TASK{Next task}:::decision',
     '',
     '    TASK -->|lease taken| LEASELOST[ErrLeaseLost<br>no ending written]:::reject',
-    '    TASK -->|in declaration order| ADMIT[Admission<br>14 checks]:::filter',
+    '    TASK -->|in declaration order| ADMIT[Admission<br>15 checks]:::filter',
     '    ADMIT -->|no candidates| NOCAND[ErrNoCandidates]:::reject',
     '    ADMIT -->|candidates| RANK[Ranking<br>tier and score]:::process',
     '    RANK --> CAND{Next ranked<br>candidate?}:::decision',
@@ -109,7 +109,7 @@ window.vagabondDiagram = {
     ADMIT: {
       title: 'Admission',
       badge: 'filter', badgeText: 'scheduler',
-      body: '<p><code>RunTask</code> builds the request, evaluating the driver config&rsquo;s image against the metadata, re-reads quota usage from the store, then calls <code>scheduler.Admit</code>: 14 checks in 4 tiers (policy, availability, mismatch, capacity) against every configured provider. A failed usage read keeps the last snapshot; the reservation is what enforces the limit.</p><p>It is the same <code>Admit</code> and <code>Rank</code> that <code>job plan</code> calls, so a plan and a run cannot drift apart. Each task is admitted when it runs, against what earlier tasks charged.</p><p><a href="../admission/">Admission and ranking diagram &rarr;</a></p>'
+      body: '<p><code>RunTask</code> builds the request, evaluating the driver config&rsquo;s image against the metadata, re-reads quota usage from the store, then calls <code>scheduler.Admit</code>: 15 checks in 4 tiers (policy, availability, mismatch, capacity) against every configured provider. A failed usage read keeps the last snapshot; the reservation is what enforces the limit.</p><p>It is the same <code>Admit</code> and <code>Rank</code> that <code>job plan</code> calls, so a plan and a run cannot drift apart. Each task is admitted when it runs, against what earlier tasks charged.</p><p><a href="../admission/">Admission and ranking diagram &rarr;</a></p>'
     },
     NOCAND: {
       title: 'ErrNoCandidates',
@@ -149,7 +149,7 @@ window.vagabondDiagram = {
     RENDER: {
       title: 'Render Templates',
       badge: 'process', badgeText: 'render',
-      body: '<p>Before <code>Submit</code>, the runner renders the task&rsquo;s <code>template</code> blocks, once per submission and outside the credential retry, so a <code>Submit</code> made again on a refreshed credential sends the same values. A task without templates skips this.</p><p>With a <code>vault</code> block, the server signs the execution an RS256 identity token (<code>sub</code> <code>namespace:job:task</code>, audience <code>vault.io</code>, 15 minutes), logs in at the JWT auth method with it, reads each <code>secret</code> as that login, and revokes the Vault token however the render ends, on a context of its own with a 10s timeout. Each Vault call has 30s.</p><p>The output is read as <code>KEY=value</code> lines and laid over the <code>env</code> block and <code>VAGABOND_META_*</code> on this submission&rsquo;s copy of the task only; no record, error or log line holds a value.</p><p>A render that fails is <code>internal</code>: the provider is not called, the attempt is recorded <code>failed</code>, its reservation is dropped, and the task stops without rerouting, so a Vault outage fails the run. Errors name the template, its line, or the Vault path and status.</p><p class="dg-metric">Log (warn): revoking a task&rsquo;s Vault token failed; it lasts until it expires</p><p><a href="../../docs/dispatch/#templates-and-vault">Dispatch: templates and Vault &rarr;</a></p>'
+      body: '<p>Before <code>Submit</code>, the runner renders the task&rsquo;s <code>template</code> blocks, once per submission and outside the credential retry, so a <code>Submit</code> made again on a refreshed credential sends the same values. A task without templates skips this.</p><p>With a <code>vault</code> block, the server signs the execution an RS256 identity token (<code>sub</code> <code>namespace:job:task</code>, audience <code>vault.io</code>, 15 minutes), logs in at the JWT auth method with it, reads each <code>secret</code> as that login, and revokes the Vault token however the render ends, on a context of its own with a 10s timeout. Each Vault call has 30s.</p><p>An <code>env</code> template&rsquo;s output is read as <code>KEY=value</code> lines and laid over the <code>env</code> block and <code>VAGABOND_META_*</code>; a file template&rsquo;s is kept whole and goes to the node, which writes it under <code>/local</code> or <code>/secrets</code>. Both are on this submission&rsquo;s copy of the task only; no record, error or log line holds a value.</p><p>A render that fails is <code>internal</code>: the provider is not called, the attempt is recorded <code>failed</code>, its reservation is dropped, and the task stops without rerouting, so a Vault outage fails the run. Errors name the template, its line, or the Vault path and status.</p><p class="dg-metric">Log (warn): revoking a task&rsquo;s Vault token failed; it lasts until it expires</p><p><a href="../../docs/dispatch/#templates-and-vault">Dispatch: templates and Vault &rarr;</a></p>'
     },
     SUBMIT: {
       title: 'Submit',

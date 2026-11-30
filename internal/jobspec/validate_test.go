@@ -762,8 +762,9 @@ func withTask(body string) string {
 	return strings.Replace(minimalJob, `driver = "container"`, `driver = "container"`+"\n"+body, 1)
 }
 
-// A template must write the environment and parse, and one calling secret
-// needs a vault block; one calling nothing from Vault does not.
+// A template must parse and render into the environment or one file under
+// local/ or secrets/, no two the same, with octal perms. No template needs a
+// vault block: one calling secret without it fails at render.
 func TestValidate_Templates(t *testing.T) {
 	tests := map[string]struct {
 		body string
@@ -776,24 +777,92 @@ func TestValidate_Templates(t *testing.T) {
       data = "{{ with secret \"secret/data/x\" }}A={{ .Data.data.a }}{{ end }}"
     }`,
 		},
-		"static text without a vault block": {
-			body: `template {
-      env  = true
-      data = "A=1"
-    }`,
-		},
 		"secret without a vault block": {
 			body: `template {
       env  = true
       data = "{{ with secret \"secret/data/x\" }}A={{ .Data.data.a }}{{ end }}"
     }`,
-			want: []string{"Template needs a vault block", "Template 1 calls secret"},
 		},
-		"no env": {
+		"files reading env": {
+			body: `template {
+      destination = "secrets/ca.pem"
+      perms       = "0600"
+      data        = "{{ env \"VAGABOND_META_REPO\" }}"
+    }
+    template {
+      destination = "local/app.conf"
+      data        = "plain"
+    }`,
+		},
+		"no output": {
 			body: `template {
       data = "A=1"
     }`,
-			want: []string{"Template without env", "Template 1 does not set env = true"},
+			want: []string{"Template without output", "Template 1 sets neither env = true nor destination"},
+		},
+		"two outputs": {
+			body: `template {
+      env         = true
+      destination = "secrets/a.env"
+      data        = "A=1"
+    }`,
+			want: []string{"Template with two outputs", "Template 1 sets both"},
+		},
+		"perms without a file": {
+			body: `template {
+      env   = true
+      perms = "0600"
+      data  = "A=1"
+    }`,
+			want: []string{"Template perms without a file", "Template 1 sets perms"},
+		},
+		"outside the task directory": {
+			body: `template {
+      destination = "secrets/../etc/passwd"
+      data        = "x"
+    }`,
+			want: []string{"Invalid template destination", `"secrets/../etc/passwd"`},
+		},
+		"absolute": {
+			body: `template {
+      destination = "/secrets/a"
+      data        = "x"
+    }`,
+			want: []string{"Invalid template destination", "under local/ or secrets/"},
+		},
+		"a directory": {
+			body: `template {
+      destination = "secrets/"
+      data        = "x"
+    }`,
+			want: []string{"Invalid template destination"},
+		},
+		"same file twice": {
+			body: `template {
+      destination = "secrets/a"
+      data        = "x"
+    }
+    template {
+      destination = "secrets/./a"
+      data        = "y"
+    }`,
+			want: []string{"Duplicate template destination", "Templates 1 and 2 both write secrets/a"},
+		},
+		"perms not octal": {
+			body: `template {
+      destination = "secrets/a"
+      perms       = "0999"
+      data        = "x"
+    }`,
+			want: []string{"Invalid template perms", `"0999"`},
+		},
+		"perms past 0777": {
+			body: `template {
+      destination = "secrets/a"
+      perms       = "4755"
+      data        = "x"
+    }`,
+			want: []string{"Invalid template perms", "at most"},
 		},
 		"bad syntax": {
 			body: `template {
@@ -830,10 +899,10 @@ func TestParse_RefusesNomadOnlyTemplateFields(t *testing.T) {
 	_, diags := Parse(Config{Filename: "test.vagabond.hcl", Source: []byte(withTask(`template {
       env         = true
       data        = "A=1"
-      destination = "secrets/a.env"
+      change_mode = "restart"
     }`))})
 
-	if !diags.HasErrors() || !strings.Contains(diags.Error(), `"destination"`) || diags[0].Subject == nil {
-		t.Errorf("Parse() = %v, want destination refused with its line", diags)
+	if !diags.HasErrors() || !strings.Contains(diags.Error(), `"change_mode"`) || diags[0].Subject == nil {
+		t.Errorf("Parse() = %v, want change_mode refused with its line", diags)
 	}
 }

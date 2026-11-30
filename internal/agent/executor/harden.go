@@ -185,9 +185,19 @@ func snapshotFor(n int) []snapshots.Opt {
 		return nil
 	}
 
-	host := idMapping(n)[0].HostID
+	host := rootID(n)
 
 	return []snapshots.Opt{client.WithRemapperLabels(0, host, 0, host, idsPerRange)}
+}
+
+// rootID is the node's user ID for root in user ID range n, which owns what
+// the workload's root owns, or root's own when n is -1.
+func rootID(n int) uint32 {
+	if n < 0 {
+		return 0
+	}
+
+	return idMapping(n)[0].HostID
 }
 
 // withNodeSys bind-mounts the node's /sys, read-only, in place of the sysfs a
@@ -196,13 +206,17 @@ func snapshotFor(n int) []snapshots.Opt {
 func withNodeSys(_ context.Context, _ oci.Client, _ *containers.Container, s *oci.Spec) error {
 	for i, m := range s.Mounts {
 		if m.Destination == "/sys" {
-			s.Mounts[i] = specs.Mount{
-				Destination: "/sys", Type: "bind", Source: "/sys", Options: []string{"rbind", "nosuid", "noexec", "nodev", "ro"},
-			}
+			s.Mounts[i] = readOnlyBind("/sys", "/sys", "nosuid", "noexec", "nodev")
 		}
 	}
 
 	return nil
+}
+
+// readOnlyBind mounts the node's src at dst in a workload, read-only, with
+// any further options.
+func readOnlyBind(dst, src string, options ...string) specs.Mount {
+	return specs.Mount{Destination: dst, Type: "bind", Source: src, Options: append([]string{"rbind", "ro"}, options...)}
 }
 
 // withWritableTmp mounts an empty in-memory /tmp, the one place a workload on

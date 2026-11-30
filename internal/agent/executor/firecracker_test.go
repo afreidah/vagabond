@@ -137,6 +137,35 @@ func TestFirecracker_RunsAWorkload(t *testing.T) {
 	}
 }
 
+// A microVM's workload sees its files under /secrets and /local as rendered,
+// owned by root at their mode.
+func TestFirecracker_PlacesFiles(t *testing.T) {
+	f := newTestFirecracker(t)
+	id := testkit.NewID(t).String()
+
+	w := workload(0, "/bin/sh", "-c", "cat /secrets/ca.pem /local/app.conf; stat -c '%u %a' /secrets/ca.pem")
+	w.Files = []*agentrpc.File{
+		{Path: "secrets/ca.pem", Content: []byte("pem\n"), Mode: 0o600},
+		{Path: "local/app.conf", Content: []byte("conf\n"), Mode: 0o644},
+	}
+
+	if err := f.Submit(t.Context(), id, w); err != nil {
+		t.Fatalf("Submit() = %v", err)
+	}
+
+	t.Cleanup(func() { _ = f.Release(context.Background(), id) })
+
+	if state := ended(t, f.Status, id); state != execution.StateSucceeded {
+		t.Fatalf("state = %s, want succeeded", state)
+	}
+
+	var logs strings.Builder
+
+	if err := f.Logs(t.Context(), id, 0, &execution.PlacedWriter{Writer: &logs}); err != nil || !strings.Contains(logs.String(), "pem\nconf\n0 600\n") {
+		t.Errorf("Logs() = %q, %v; want both files, root's at 0600", logs.String(), err)
+	}
+}
+
 // A cancelled workload stops and reports cancelled.
 func TestFirecracker_Cancel(t *testing.T) {
 	f := newTestFirecracker(t)

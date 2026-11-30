@@ -75,10 +75,11 @@ type Executions interface {
 	ReadLog(ctx context.Context, id execution.ID, fromSeq int64, each func(seq int64, data []byte) error) error
 }
 
-// Renderer renders a task's templates for the execution rec records, the
-// values its environment gains for that submission only.
+// Renderer renders a task's templates for the execution rec records: the
+// variables its environment gains and the files it is given, for that
+// submission only.
 type Renderer interface {
-	Render(ctx context.Context, rec *execution.Record, task *job.Task) (map[string]string, error)
+	Render(ctx context.Context, rec *execution.Record, task *job.Task) (job.Rendered, error)
 }
 
 // Origin is what a task runs for: the job, the namespace it runs in, and the

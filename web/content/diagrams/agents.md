@@ -232,7 +232,7 @@ window.vagabondDiagram = {
     ADMIT: {
       title: 'Admission per Node',
       badge: 'filter', badgeText: 'admission',
-      body: '<p><code>scheduler.admitProvider</code> runs all 14 checks against each member as if it were the whole provider: its own snapshot and labels, with the provider&rsquo;s quota, <code>meta</code> tags, health and the job&rsquo;s allowlist.</p><p>Every node that passes is a candidate of its own (<code>scheduler.Candidate.Node</code>). None passes: the provider is rejected with the closest node&rsquo;s rejection, the one with the fewest failed checks, its detail prefixed <code>closest node &lt;name&gt;: </code>.</p><p>A node&rsquo;s maximums are its free room, so a busy or full node is rejected with <code>resources-exceeded</code>.</p><p><a href="../admission/">Admission diagram &rarr;</a></p>'
+      body: '<p><code>scheduler.admitProvider</code> runs all 15 checks against each member as if it were the whole provider: its own snapshot and labels, with the provider&rsquo;s quota, <code>meta</code> tags, health and the job&rsquo;s allowlist.</p><p>Every node that passes is a candidate of its own (<code>scheduler.Candidate.Node</code>). None passes: the provider is rejected with the closest node&rsquo;s rejection, the one with the fewest failed checks, its detail prefixed <code>closest node &lt;name&gt;: </code>.</p><p>A node&rsquo;s maximums are its free room, so a busy or full node is rejected with <code>resources-exceeded</code>.</p><p><a href="../admission/">Admission diagram &rarr;</a></p>'
     },
     PLACE: {
       title: 'Ranked Candidates',

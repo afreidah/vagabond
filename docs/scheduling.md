@@ -5,7 +5,7 @@ description: "How admission decides which providers can run a task, how ranking 
 weight: 310
 ---
 
-Scheduling places one task at a time in two steps. Admission runs 14 checks
+Scheduling places one task at a time in two steps. Admission runs 15 checks
 against every configured provider and splits them into candidates and
 rejections. Ranking scores the candidates, orders them by provider tier and
 score, and selects the first. `job plan`,
@@ -38,7 +38,7 @@ seconds.
 **Task requirements** are read from the job file: `driver`, the `image` in the
 driver config, `resources.cpu` (millicores), `resources.memory` (MiB),
 `timeout`, `network`, `execution.architecture`, whether the task has a `vault`
-block, and the job's `routing` block.
+block, whether a template writes a file, and the job's `routing` block.
 
 ### Checkers
 
@@ -55,11 +55,12 @@ Every checker runs against every provider, in this order.
 | 7 | image | mismatch | `image-unsupported` | The task names an image and the provider cannot run arbitrary images |
 | 8 | network | mismatch | `network-unsupported` | `internet = true` without egress, or `private = true` without private networking |
 | 9 | vault | mismatch | `vault-unsupported` | The task has a `vault` block and the provider does not set `vault = true` |
-| 10 | resources | mismatch | `resources-exceeded` | CPU or memory exceeds the provider's maximum |
-| 11 | duration | mismatch | `duration-exceeded` | `timeout` exceeds the provider's maximum duration |
-| 12 | attribute | mismatch | `attribute-unknown` | A constraint or affinity names an attribute Vagabond does not publish |
-| 13 | constraint | mismatch | `constraint-unmet` | A constraint evaluates false |
-| 14 | quota | capacity | `quota-exhausted` | The task does not fit a quota pool and the job will not pay |
+| 10 | files | mismatch | `files-unsupported` | A template sets `destination` and the provider places no files |
+| 11 | resources | mismatch | `resources-exceeded` | CPU or memory exceeds the provider's maximum |
+| 12 | duration | mismatch | `duration-exceeded` | `timeout` exceeds the provider's maximum duration |
+| 13 | attribute | mismatch | `attribute-unknown` | A constraint or affinity names an attribute Vagabond does not publish |
+| 14 | constraint | mismatch | `constraint-unmet` | A constraint evaluates false |
+| 15 | quota | capacity | `quota-exhausted` | The task does not fit a quota pool and the job will not pay |
 
 The first failing check sets the rejection's reason and detail. Later failures
 are recorded as codes only (`Also` in the API) and printed by
@@ -76,11 +77,11 @@ Per-check behavior:
   its snapshot is empty. A `containerd` or `firecracker` provider with no
   connected nodes running its executor is unhealthy.
 - **arch**: a task with no `architecture` passes everywhere.
-- **image**, **network** and **vault** are one check over different features.
-  Each compares what the task needs with what the provider offers:
-  `provider.arbitrary_images`; `provider.internet` and
-  `provider.private_network`; `provider.vault`. The detail names the first
-  feature missing, internet before private networking.
+- **image**, **network**, **vault** and **files** are one check over
+  different features. Each compares what the task needs with what the
+  provider offers: `provider.arbitrary_images`; `provider.internet` and
+  `provider.private_network`; `provider.vault`; `provider.files`. The detail
+  names the first feature missing, internet before private networking.
 - **image**: a task with no image passes everywhere.
 - **network**: only an explicit `true` is a requirement. An absent value or
   `false` passes everywhere.
@@ -88,6 +89,9 @@ Per-check behavior:
   A provider takes one only when its block sets
   [`vault = true`](configuration.md#vault-secrets); no provider type sets it
   itself.
+- **files**: a task whose templates set no `destination` passes everywhere.
+  Only the `containerd` and `firecracker` pools place
+  [files](job-specification.md#template-block).
 - **resources**: a provider with no advertised maximum admits any size; a
   maximum of 0 admits nothing. A task that declares no CPU or memory is checked
   at the provider's default size where it publishes one (pools do), otherwise
@@ -115,6 +119,7 @@ placeholders filled from the task and the provider:
 | `image-unsupported` | `The task runs <image> and this provider runs only its own images.` |
 | `network-unsupported` | `The task requires internet egress and this provider offers none.` or `The task requires private networking and this provider offers none.` |
 | `vault-unsupported` | `The task reads secrets from Vault, and this provider is not set to take them.` |
+| `files-unsupported` | `The task's templates write files, and this provider places none.` |
 | `resources-exceeded` | `The task asks for <n> millicores and this provider allows <max>.` or `The task asks for <n> MiB and this provider allows <max>.` A size taken from the provider's default reads `The task declares none and is sized at <n> ...` |
 | `duration-exceeded` | `The task's <timeout> timeout exceeds the <max> this provider allows.` |
 | `attribute-unknown` | `Nothing publishes "<attribute>". Provider attributes are <every published attribute>, and an operator's own tags live under provider.meta.` |
@@ -156,7 +161,7 @@ other reason requires a change to the job or the configuration.
 ### Pools
 
 A [`containerd` or `firecracker`](agent.md#pools) provider is judged node by node. Each
-connected node in its pool runs all 14 checks as if it were the whole
+connected node in its pool runs all 15 checks as if it were the whole
 provider, with its own capability snapshot and `node.label.*` attributes, and
 the provider's allowlist, `enabled`, health, tags and quota.
 
@@ -473,6 +478,7 @@ despite its score of 15. Under `weighted` tiers `gcp-cloud-run` scores
 | `image-unsupported` | mismatch | no | The task names an image; the provider cannot run arbitrary images |
 | `network-unsupported` | mismatch | no | The provider cannot satisfy the `network` block |
 | `vault-unsupported` | mismatch | no | The task has a `vault` block; the provider does not set `vault = true` |
+| `files-unsupported` | mismatch | no | A template writes a file; the provider places none |
 | `resources-exceeded` | mismatch | no | The task asks for more CPU or memory than the provider offers |
 | `duration-exceeded` | mismatch | no | The task's `timeout` exceeds the provider's maximum |
 | `attribute-unknown` | mismatch | no | A constraint or affinity names an attribute Vagabond does not publish |

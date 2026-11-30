@@ -105,6 +105,7 @@ count.
 | `provider.private_network` | `false` | `Features`, `FeaturePrivateNetwork` |
 | `provider.arbitrary_images` | `true` | `Features`, `FeatureArbitraryImages` |
 | `provider.vault` | `true` when the provider block sets `vault = true` | `Features`, `FeatureVault` |
+| `provider.files` | `false` | `Features`, `FeatureFiles` |
 | `provider.isolation` | `container` | `Isolation` |
 | `provider.estimated_cost` | `0` | `EstimatedCost` |
 

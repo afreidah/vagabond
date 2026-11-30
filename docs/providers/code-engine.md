@@ -156,6 +156,7 @@ Returned from constants on every refresh. No API call is made, so a
 | `provider.private_network` | `false` | `Features`, `FeaturePrivateNetwork` |
 | `provider.arbitrary_images` | `true` | `Features`, `FeatureArbitraryImages` |
 | `provider.vault` | `true` when the provider block sets `vault = true` | `Features`, `FeatureVault` |
+| `provider.files` | `false` | `Features`, `FeatureFiles` |
 | `provider.estimated_cost` | `0` | `EstimatedCost` |
 
 Admission rejects a task above these limits before anything is submitted, with

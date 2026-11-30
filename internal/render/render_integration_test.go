@@ -29,6 +29,7 @@ import (
 
 	"github.com/afreidah/vagabond/internal/config"
 	"github.com/afreidah/vagabond/internal/identity"
+	"github.com/afreidah/vagabond/internal/job"
 	"github.com/afreidah/vagabond/internal/state/memory"
 	"github.com/afreidah/vagabond/internal/vault"
 )
@@ -166,20 +167,27 @@ func tokens(t *testing.T, root *api.Client) int {
 // READING VAULT
 // -------------------------------------------------------------------------
 
-// A task reads the secret its policy allows, and its token is gone once the
-// render returns.
+// A task reads the secret its policy allows, into its environment and into a
+// file at a path its metadata picks, and its token is gone once the render
+// returns.
 func TestRender_ReadsVault(t *testing.T) {
 	r, root := configured(t)
 	before := tokens(t, root)
 
-	env, err := r.Render(t.Context(), rec, taskWith(true,
-		`{{ with secret "`+registry+`" }}REGISTRY_TOKEN={{ .Data.data.token }}{{ end }}`))
+	task := taskWith(true, `{{ with secret "`+registry+`" }}REGISTRY_TOKEN={{ .Data.data.token }}{{ end }}`)
+	task.Meta = map[string]string{"secret": "registry"}
+	task.Templates = append(task.Templates, job.Template{
+		Data:        `{{ with secret (printf "secret/data/vagabond-jobs/ci/build/%s" (env "VAGABOND_META_SECRET")) }}{{ .Data.data.token }}{{ end }}`,
+		Destination: new("secrets/token"),
+	})
+
+	got, err := r.Render(t.Context(), rec, task)
 	if err != nil {
 		t.Fatalf("Render() = %v", err)
 	}
 
-	if env["REGISTRY_TOKEN"] != "s3cret" {
-		t.Errorf("Render() = %v, want the secret", env)
+	if got.Env["REGISTRY_TOKEN"] != "s3cret" || len(got.Files) != 1 || got.Files[0].Content != "s3cret" {
+		t.Errorf("Render() = %v, want the secret in the environment and the file", got)
 	}
 
 	if after := tokens(t, root); after != before {

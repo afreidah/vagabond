@@ -43,6 +43,7 @@ var checks = []struct {
 	{ReasonImageUnsupported, lacks(plugin.FeatureArbitraryImages)},
 	{ReasonNetworkUnsupported, lacks(plugin.FeatureInternetEgress | plugin.FeaturePrivateNetwork)},
 	{ReasonVaultUnsupported, lacks(plugin.FeatureVault)},
+	{ReasonFilesUnsupported, lacks(plugin.FeatureFiles)},
 	{ReasonResourcesExceeded, checkResources},
 	{ReasonDurationExceeded, checkDuration},
 	{ReasonAttributeUnknown, checkAttributes},

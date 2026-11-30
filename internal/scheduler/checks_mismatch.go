@@ -52,24 +52,43 @@ func checkArch(req *Request, in *Input) string {
 // FEATURES
 // -------------------------------------------------------------------------
 
-// featureDetails words each feature a task can need and a provider lack, in
-// the order a rejection looks for the first one missing.
-var featureDetails = []struct {
+// features is each feature a task can need and a provider lack, in the order
+// a rejection looks for the first one missing: when the task needs it, and how
+// its absence reads.
+var features = []struct {
 	feature plugin.Features
+	needed  func(req *Request) bool
 	detail  func(req *Request) string
 }{
-	{plugin.FeatureArbitraryImages, func(req *Request) string {
-		return fmt.Sprintf("The task runs %s and this provider runs only its own images.", req.Image)
-	}},
-	{plugin.FeatureInternetEgress, func(*Request) string {
-		return "The task requires internet egress and this provider offers none."
-	}},
-	{plugin.FeaturePrivateNetwork, func(*Request) string {
-		return "The task requires private networking and this provider offers none."
-	}},
-	{plugin.FeatureVault, func(*Request) string {
-		return "The task reads secrets from Vault, and this provider is not set to take them."
-	}},
+	{
+		plugin.FeatureArbitraryImages,
+		func(req *Request) bool { return req.Image != "" },
+		func(req *Request) string {
+			return fmt.Sprintf("The task runs %s and this provider runs only its own images.", req.Image)
+		},
+	},
+	{
+		plugin.FeatureInternetEgress,
+		func(req *Request) bool { return req.Task.Network.NeedsInternet() },
+		func(*Request) string { return "The task requires internet egress and this provider offers none." },
+	},
+	{
+		plugin.FeaturePrivateNetwork,
+		func(req *Request) bool { return req.Task.Network.NeedsPrivate() },
+		func(*Request) string { return "The task requires private networking and this provider offers none." },
+	},
+	{
+		plugin.FeatureVault,
+		func(req *Request) bool { return req.Task.Vault != nil },
+		func(*Request) string {
+			return "The task reads secrets from Vault, and this provider is not set to take them."
+		},
+	},
+	{
+		plugin.FeatureFiles,
+		func(req *Request) bool { return req.Task.WritesFiles() },
+		func(*Request) string { return "The task's templates write files, and this provider places none." },
+	},
 }
 
 // lacks returns a check rejecting a provider without a feature in mask that
@@ -77,10 +96,8 @@ var featureDetails = []struct {
 // features, as network-unsupported covers both networks.
 func lacks(mask plugin.Features) func(req *Request, in *Input) string {
 	return func(req *Request, in *Input) string {
-		missing := req.Needs() & mask &^ in.Capabilities.Features
-
-		for _, f := range featureDetails {
-			if missing.Has(f.feature) {
+		for _, f := range features {
+			if mask.Has(f.feature) && f.needed(req) && !in.Capabilities.Features.Has(f.feature) {
 				return f.detail(req)
 			}
 		}

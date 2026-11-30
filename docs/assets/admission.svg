@@ -41,7 +41,7 @@
       <text x="500" y="104" class="micro">2 · AVAILABILITY</text>
       <g class="small"><text x="500" y="148">enabled</text><text x="500" y="172">healthy</text></g>
       <text x="690" y="104" class="micro">3 · MISMATCH</text>
-      <g class="small"><text x="690" y="132">driver</text><text x="690" y="152">arch</text><text x="690" y="172">image</text><text x="690" y="192">network</text><text x="690" y="212">vault</text><text x="690" y="232">resources</text><text x="690" y="252">duration</text><text x="690" y="272">attribute</text><text x="690" y="292">constraint</text></g>
+      <g class="small"><text x="690" y="128">driver</text><text x="690" y="146">arch</text><text x="690" y="164">image</text><text x="690" y="182">network</text><text x="690" y="200">vault</text><text x="690" y="218">files</text><text x="690" y="236">resources</text><text x="690" y="254">duration</text><text x="690" y="272">attribute</text><text x="690" y="290">constraint</text></g>
       <text x="880" y="104" class="micro">4 · CAPACITY</text>
       <g class="small"><text x="880" y="148">quota</text></g>
     </g>

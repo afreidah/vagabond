@@ -4,25 +4,45 @@
 // Author: Alex Freidah
 //
 // How a task reads secrets: a vault block asks for a Vault login, and each
-// template renders text into the task's environment as KEY=value lines,
-// reading Vault through its secret function. Templates render at submit, so
-// the values never pass through a job file, a store or a plan.
+// template renders text either into the task's environment as KEY=value lines
+// or into a file under its task directory, reading Vault through its secret
+// function. Templates render at submit, so the values never pass through a job
+// file, a store or a plan.
 // -------------------------------------------------------------------------------
 
 package job
 
 import (
+	"cmp"
+	"io/fs"
+	"path"
+	"slices"
 	"strconv"
+	"strings"
 	"text/template"
+
+	"github.com/afreidah/vagabond/internal/ptr"
 )
 
 // -------------------------------------------------------------------------
 // CONSTANTS
 // -------------------------------------------------------------------------
 
-// SecretFunc is the template function that reads a path from Vault, which a
-// template may call only in a task with a vault block.
+// SecretFunc is the template function that reads a path from Vault. It reads
+// only in a task with a vault block, and fails the render in one without.
 const SecretFunc = "secret"
+
+// EnvFunc is the template function that reads one of the task's environment
+// variables as it stands before rendering, empty for one it lacks.
+const EnvFunc = "env"
+
+// DefaultPerms is a rendered file's permission bits when its template sets
+// none.
+const DefaultPerms = "0644"
+
+// TaskDirs are the parts of the task directory a template writes into, which
+// the task sees at /local and /secrets.
+var TaskDirs = []string{"local", "secrets"}
 
 // -------------------------------------------------------------------------
 // TYPES
@@ -34,11 +54,82 @@ type Vault struct {
 	Role *string `hcl:"role,optional"`
 }
 
-// Template is text rendered at submit into the task's environment, read as
-// KEY=value lines. Env must be true: a template writes no file.
+// Template is text rendered at submit, either into the task's environment,
+// read as KEY=value lines, when Env is true, or into a file at Destination
+// under the task directory with Perms, an octal string.
 type Template struct {
-	Data string `hcl:"data"`
-	Env  bool   `hcl:"env,optional"`
+	Data        string  `hcl:"data"`
+	Env         bool    `hcl:"env,optional"`
+	Destination *string `hcl:"destination,optional"`
+	Perms       *string `hcl:"perms,optional"`
+}
+
+// Rendered is what a task's templates produced for one submission: the
+// environment variables they set and the files they wrote.
+type Rendered struct {
+	Env   map[string]string
+	Files []RenderedFile
+}
+
+// RenderedFile is one template's file: its path under the task directory, its
+// contents, and its permission bits.
+type RenderedFile struct {
+	Path    string
+	Content string
+	Mode    fs.FileMode
+}
+
+// -------------------------------------------------------------------------
+// FILES
+// -------------------------------------------------------------------------
+
+// Path is the template's destination cleaned, and whether it names a file
+// under the task directory, as TaskPath judges it.
+func (t *Template) Path() (string, bool) {
+	if t.Destination == nil {
+		return "", false
+	}
+
+	return TaskPath(*t.Destination)
+}
+
+// TaskPath is p cleaned, and whether it names a file under local/ or
+// secrets/. Cleaning resolves every "..", so a path that still starts with
+// either directory cannot leave it.
+func TaskPath(p string) (string, bool) {
+	clean := path.Clean(p)
+	dir, name, _ := strings.Cut(clean, "/")
+
+	return clean, name != "" && slices.Contains(TaskDirs, dir)
+}
+
+// Mode is the template's file permission bits, DefaultPerms when it sets
+// none, and whether perms is octal and within 0777.
+func (t *Template) Mode() (fs.FileMode, bool) {
+	bits, err := strconv.ParseUint(ptr.DerefOr(t.Perms, DefaultPerms), 8, 32)
+	if err != nil || bits > 0o777 {
+		return 0, false
+	}
+
+	return fs.FileMode(bits), true
+}
+
+// Values is every value rendered, the files' contents included, longest
+// first, so replacing them in turn never leaves part of a longer one behind.
+func (r *Rendered) Values() []string {
+	values := make([]string, 0, len(r.Env)+len(r.Files))
+
+	for _, value := range r.Env {
+		values = append(values, value)
+	}
+
+	for _, file := range r.Files {
+		values = append(values, file.Content)
+	}
+
+	slices.SortFunc(values, func(a, b string) int { return cmp.Compare(len(b), len(a)) })
+
+	return values
 }
 
 // -------------------------------------------------------------------------

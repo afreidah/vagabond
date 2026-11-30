@@ -53,7 +53,7 @@ Interactive version, with notes on each stage:
 | Parse and validate | `jobspec` | Decode HCL, substitute `${meta.*}`, check rules, report diagnostics against source lines |
 | Load | `jobs` | Load a job for `run`, `register` or `dispatch`; check dispatch metadata against `parameterized`; store and version registered jobs |
 | Begin | `dispatch` | Record the dispatch as `running`, leased to this server |
-| Admission | `scheduler` | Run 14 checks in 4 tiers against every provider; each rejection carries a reason code |
+| Admission | `scheduler` | Run 15 checks in 4 tiers against every provider; each rejection carries a reason code |
 | Ranking | `scheduler` | Score each candidate with `headroom`, any affinities and, under `weighted` tiers, `tier`; the score is their mean. Under `strict` tiers candidates order by tier, then score |
 | Reserve | `dispatch`, `ledger` | Charge the task's declared worst case against every pool it meters, provider total and namespace share; a refusal moves to the next candidate without spending a retry |
 | Submit | `dispatch`, `render`, `providers/*` | Start an [execution runner](dispatch.md#execution-runners), which renders the task's templates, logging in to Vault for a task with a `vault` block, then hands the task to the plugin under a fresh execution ID |
@@ -113,7 +113,7 @@ Every package under `internal/`. `cmd/vagabond` only calls `cli.Run`.
 | `ptr` | Helpers for reading optional specification fields |
 | `quota` | Pool budgets, meters and periods, and arithmetic over usage |
 | `registry` | Builds providers from configuration and holds their capability snapshots, adding the Vault feature to a provider with `vault = true` and to each of its nodes; resolves a provider's credential again after a 401 or 403 |
-| `render` | Renders a task's templates at submit, logging in to Vault for a task with a `vault` block and revoking the login after; every error rebuilt so it quotes no value |
+| `render` | Renders a task's templates at submit, into its environment or its files, logging in to Vault for a task with a `vault` block and revoking the login after; every error rebuilt so it quotes no value |
 | `rest` | The one JSON-over-HTTP request path, for the API client, Cloud Run, Cloud Build, Code Engine and IBM IAM: a refusal kept with its status and body for the caller to classify, told apart from no answer |
 | `scheduler` | Admission and ranking |
 | `server` | HTTP routes, followed output read from the store, agent connections, dispatches in the background, upkeep timers, lifecycle |
@@ -355,6 +355,7 @@ is sent to Vault once, in the login, and is neither stored nor logged.
 | Providers disabled through the API | Store (`disabled_providers`), read into the registry every 5 seconds | Yes, except under `-dev` |
 | Identity signing keys | Store (`signing_keys`), read into the keyring at startup and every 10 minutes | Yes, except under `-dev`, where a restart makes a new key |
 | Rendered template values, a task's Vault token | Server memory, for one submission | No; never stored |
+| Rendered files | Sent to the agent with the workload; on containerd under the agent's data directory at `files/<execution>/`, in a microVM in its root snapshot | On the node until the execution is released |
 | Capability snapshots and health | Server memory (registry) | No; rebuilt by the startup refresh |
 | Signing keys last read | Server memory (keyring) | No; re-read from the store at startup |
 | Quota usage snapshot | Server memory (ledger) | No; re-read from the store at startup |

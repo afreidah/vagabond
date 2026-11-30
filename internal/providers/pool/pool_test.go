@@ -206,7 +206,8 @@ func TestPool_CapabilitiesFollowNodes(t *testing.T) {
 	}
 
 	member := &caps.Members[0].Capabilities
-	if !slices.Contains(member.Architectures, job.ArchAMD64) || *member.MaxResources.Memory != 4096 || member.Isolation != plugin.IsolationContainer {
+	if !slices.Contains(member.Architectures, job.ArchAMD64) || *member.MaxResources.Memory != 4096 ||
+		member.Isolation != plugin.IsolationContainer || !member.Features.Has(plugin.FeatureFiles) {
 		t.Errorf("member = %+v", member)
 	}
 
@@ -255,6 +256,33 @@ func TestPool_FirecrackerTakesItsNodesAndOverhead(t *testing.T) {
 
 	if got := vm.Workload(id.String()).GetExecutor(); got != TypeFirecracker {
 		t.Errorf("the node was sent a workload for %q, want %q", got, TypeFirecracker)
+	}
+}
+
+// A submission's rendered files reach the node with the workload, as they
+// were rendered.
+func TestPool_FilesReachTheNode(t *testing.T) {
+	h := newHarness(t, nil)
+	exec := &executortest.Fake{}
+	h.join(t, "box1", 4096, exec)
+
+	id := testkit.NewID(t)
+	on := h.pool.Target("box1")
+	rendered := task(t, 512).WithRendered(job.Rendered{
+		Files: []job.RenderedFile{{Path: "secrets/ca.pem", Content: "pem", Mode: 0o600}},
+	})
+
+	if err := on.(plugin.Reserver).Reserve(id, rendered); err != nil {
+		t.Fatalf("Reserve() = %v", err)
+	}
+
+	if _, err := on.Submit(t.Context(), id, rendered); err != nil {
+		t.Fatalf("Submit() = %v", err)
+	}
+
+	files := exec.Workload(id.String()).GetFiles()
+	if len(files) != 1 || files[0].GetPath() != "secrets/ca.pem" || string(files[0].GetContent()) != "pem" || files[0].GetMode() != 0o600 {
+		t.Errorf("the node was sent files %v, want secrets/ca.pem as rendered", files)
 	}
 }
 

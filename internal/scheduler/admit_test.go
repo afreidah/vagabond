@@ -50,7 +50,7 @@ func baseInput() Input {
 			Drivers:       []job.DriverName{job.DriverContainer},
 			Architectures: []job.Arch{job.ArchAMD64},
 			Features: plugin.FeatureInternetEgress | plugin.FeaturePrivateNetwork |
-				plugin.FeatureArbitraryImages | plugin.FeatureVault,
+				plugin.FeatureArbitraryImages | plugin.FeatureVault | plugin.FeatureFiles,
 			ObservedAt: observed,
 		},
 		Enabled: true,
@@ -170,6 +170,13 @@ var reasonCases = map[string]reasonCase{
 		request: func(r *Request) { r.Task.Vault = &job.Vault{} },
 		input:   func(in *Input) { in.Capabilities.Features &^= plugin.FeatureVault },
 		want:    ReasonVaultUnsupported,
+	},
+	"files the provider cannot place": {
+		request: func(r *Request) {
+			r.Task.Templates = []job.Template{{Data: "x", Destination: new("secrets/x")}}
+		},
+		input: func(in *Input) { in.Capabilities.Features &^= plugin.FeatureFiles },
+		want:  ReasonFilesUnsupported,
 	},
 	"more memory than the provider allows": {
 		request: func(r *Request) {
@@ -317,10 +324,12 @@ func TestAdmitNamesTheFirstMissingFeature(t *testing.T) {
 	req.Image = "golang:1.27"
 	req.Task.Network = &job.Network{Internet: new(true), Private: new(true)}
 	req.Task.Vault = &job.Vault{}
+	req.Task.Templates = []job.Template{{Data: "x", Destination: new("secrets/x")}}
 
 	images := plugin.FeatureArbitraryImages
 	internet := images | plugin.FeatureInternetEgress
 	networks := internet | plugin.FeaturePrivateNetwork
+	vault := networks | plugin.FeatureVault
 
 	for _, tc := range []struct {
 		features plugin.Features
@@ -331,6 +340,7 @@ func TestAdmitNamesTheFirstMissingFeature(t *testing.T) {
 		{images, ReasonNetworkUnsupported, "The task requires internet egress and this provider offers none."},
 		{internet, ReasonNetworkUnsupported, "The task requires private networking and this provider offers none."},
 		{networks, ReasonVaultUnsupported, "The task reads secrets from Vault, and this provider is not set to take them."},
+		{vault, ReasonFilesUnsupported, "The task's templates write files, and this provider places none."},
 	} {
 		in := baseInput()
 		in.Capabilities.Features = tc.features

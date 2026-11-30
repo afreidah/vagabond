@@ -15,6 +15,7 @@ package job
 import (
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 
 	"github.com/hashicorp/hcl/v2"
@@ -50,7 +51,7 @@ type Task struct {
 	Vars *hcl.EvalContext  // what config and env are evaluated against
 	Meta map[string]string // the job's metadata as this task sees it
 
-	rendered map[string]string // what the templates rendered for one submission
+	rendered Rendered // what the templates rendered for one submission
 }
 
 // MetaEnvPrefix names the environment variables every task receives for its
@@ -61,7 +62,7 @@ const MetaEnvPrefix = "VAGABOND_META_"
 // for each metadata key, then the env block evaluated against Vars, then what
 // its templates rendered for this submission.
 func (t *Task) Environment() (map[string]string, hcl.Diagnostics) {
-	env := make(map[string]string, len(t.Meta)+len(t.rendered))
+	env := make(map[string]string, len(t.Meta)+len(t.rendered.Env))
 
 	for key, value := range t.Meta {
 		env[MetaEnv(key)] = value
@@ -69,19 +70,32 @@ func (t *Task) Environment() (map[string]string, hcl.Diagnostics) {
 
 	block, diags := t.Env.Attributes(t.Vars)
 	maps.Copy(env, block)
-	maps.Copy(env, t.rendered)
+	maps.Copy(env, t.rendered.Env)
 
 	return env, diags
 }
 
-// WithRendered is a copy of the task whose environment adds rendered, what its
-// templates produced for one submission, over everything else. The task it
-// came from, shared by every attempt, never holds the values.
-func (t *Task) WithRendered(rendered map[string]string) *Task {
+// WithRendered is a copy of the task holding rendered, what its templates
+// produced for one submission: their variables over the rest of its
+// environment, and their files. The task it came from, shared by every
+// attempt, never holds the values.
+func (t *Task) WithRendered(rendered Rendered) *Task {
 	out := *t
 	out.rendered = rendered
 
 	return &out
+}
+
+// Files is what the task's templates wrote for this submission, none before
+// WithRendered.
+func (t *Task) Files() []RenderedFile {
+	return t.rendered.Files
+}
+
+// WritesFiles reports whether any of the task's templates writes a file, which
+// only a provider that places files can run.
+func (t *Task) WritesFiles() bool {
+	return slices.ContainsFunc(t.Templates, func(tmpl Template) bool { return tmpl.Destination != nil })
 }
 
 // MetaEnv is the variable a metadata key reaches a task as: MetaEnvPrefix and

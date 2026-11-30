@@ -379,9 +379,14 @@ decides without calling the provider.
 | `FeaturePrivateNetwork` | `provider.private_network` | `network-unsupported` | No private network |
 | `FeatureArbitraryImages` | `provider.arbitrary_images` | `image-unsupported` for a task naming `image` | Runs only its own images |
 | `FeatureVault` | `provider.vault` | `vault-unsupported` for a task with a `vault` block | Takes no task that reads Vault secrets |
+| `FeatureFiles` | `provider.files` | `files-unsupported` for a task whose templates write files | Takes no task with a file template |
 
 A plugin never sets `FeatureVault`. The registry adds it to the snapshot, and
 to each member's, when the provider block sets `vault = true`.
+
+A plugin sets `FeatureFiles` only when it places `plugin.Container.Files` in
+the task's `/local` and `/secrets`, as the pools do. A plugin without it is
+never given a task that has any.
 
 Reason codes are listed in [Scheduling](scheduling.md#reason-codes).
 

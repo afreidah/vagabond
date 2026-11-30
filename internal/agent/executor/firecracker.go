@@ -179,7 +179,8 @@ func (f *Firecracker) Submit(ctx context.Context, id string, w *agentrpc.Workloa
 }
 
 // boot hands the daemon the workload's process, as containerd resolved it
-// from the image, and the snapshot's block device as its root.
+// from the image, with the files its guest writes before starting it, and the
+// snapshot's block device as its root.
 func (f *Firecracker) boot(ctx context.Context, container client.Container, w *agentrpc.Workload) error {
 	spec, err := container.Spec(ctx)
 	if err != nil {
@@ -196,10 +197,13 @@ func (f *Firecracker) boot(ctx context.Context, container client.Container, w *a
 		return fmt.Errorf("the snapshot of %s has no root drive", container.ID())
 	}
 
+	process := processOf(spec.Process)
+	process.Files = w.GetFiles()
+
 	_, err = call(ctx, f, func(d agentrpc.ExecutorService) (*agentrpc.Submission, error) {
 		return d.Submit(ctx, &agentrpc.ExecutorSubmitRequest{
 			ExecutionId:    container.ID(),
-			Process:        processOf(spec.Process),
+			Process:        process,
 			Resources:      w.GetResources(),
 			Timeout:        w.GetTimeout(),
 			RootDrive:      mounts[0].Source,

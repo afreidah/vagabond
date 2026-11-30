@@ -40,7 +40,7 @@ does not use or require Nomad.
 ## Features
 
 - Nomad-style HCL job files, validated with line-and-column diagnostics.
-- Admission: 14 checks across policy, availability, capability and quota.
+- Admission: 15 checks across policy, availability, capability and quota.
   `max_cost_usd` defaults to 0; a job must raise it to run on a backend that
   bills.
 - Ranking: admitted providers are scored and one is selected. Tiers are
@@ -56,7 +56,8 @@ does not use or require Nomad.
 - Registered jobs: versioned on change, dispatched by name, parameterized with
   `meta_required` and `meta_optional`. Tasks receive `VAGABOND_META_<KEY>`.
 - Vault secrets: a task's `template` blocks read Vault with
-  `{{ with secret "..." }}` into its environment. The server signs the task an
+  `{{ with secret "..." }}` into its environment, or into files under
+  `/local` and `/secrets` on the agent pools. The server signs the task an
   identity token, logs in to Vault's JWT auth method with it at submit, and
   publishes its rotating signing keys at `/.well-known/jwks.json`. Only
   providers with `vault = true` take such tasks.

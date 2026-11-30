@@ -253,7 +253,7 @@ submission the server:
    claims into the login's alias metadata, and issues a token with the
    role's policies.
 3. Renders the templates as that token, revokes it, and submits the task with
-   the values in its environment
+   the values in its environment and its files
    ([Dispatch: Templates and Vault](dispatch.md#templates-and-vault)).
 
 The setup below gives every job read access to
