@@ -269,7 +269,7 @@ func TestRecord_PolledRunEndsWithItsResult(t *testing.T) {
 	p := &scriptedProvider{name: "a", pollsToFinish: 2, finalState: execution.StateSucceeded}
 	reg := newRegistry(p)
 
-	outcome, err := newDispatcher(t, reg).runTaskIn(t, containerTask(t, nil), nil, nil)
+	outcome, err := newDispatcher(t, reg).runTaskIn(t, containerTask(t, nil), nil)
 	if err != nil {
 		t.Fatalf("RunTask failed: %v", err)
 	}
@@ -300,7 +300,7 @@ func TestRecord_SynchronousRun(t *testing.T) {
 	p := &scriptedProvider{name: "a", synchronous: true}
 	reg := newRegistry(p)
 
-	outcome, err := newDispatcher(t, reg).runTaskIn(t, containerTask(t, nil), nil, nil)
+	outcome, err := newDispatcher(t, reg).runTaskIn(t, containerTask(t, nil), nil)
 	if err != nil {
 		t.Fatalf("RunTask failed: %v", err)
 	}
@@ -318,7 +318,7 @@ func TestRecord_FailedSubmission(t *testing.T) {
 	p := &scriptedProvider{name: "a", submitErr: plugin.Infrastructure(errors.New("503"))}
 	reg := newRegistry(p)
 
-	outcome, _ := newDispatcher(t, reg).runTaskIn(t, containerTask(t, nil), nil, nil)
+	outcome, _ := newDispatcher(t, reg).runTaskIn(t, containerTask(t, nil), nil)
 
 	r := record(t, reg, outcome.Attempts[0].ID)
 
@@ -341,7 +341,7 @@ func TestRecord_LostExecutionFailsAfterTheGracePeriod(t *testing.T) {
 	d := newDispatcher(t, reg)
 	d.now = stepping(time.Hour)
 
-	outcome, err := d.runTaskIn(t, containerTask(t, nil), nil, nil)
+	outcome, err := d.runTaskIn(t, containerTask(t, nil), nil)
 	if !plugin.Reroutable(err) {
 		t.Fatalf("RunTask() = %v, want a reroutable failure", err)
 	}
@@ -362,7 +362,7 @@ func TestRecord_SilenceAfterAReportedLossAnswers(t *testing.T) {
 		statusAnswer{err: plugin.Infrastructure(errors.New("503"))},
 	)
 
-	if _, err := newDispatcher(t, reg).runTaskIn(t, containerTask(t, nil), nil, nil); !plugin.Reroutable(err) {
+	if _, err := newDispatcher(t, reg).runTaskIn(t, containerTask(t, nil), nil); !plugin.Reroutable(err) {
 		t.Errorf("RunTask() = %v, want the reroutable failure", err)
 	}
 }
@@ -374,7 +374,7 @@ func TestRecord_LostExecutionThatAnswersIsCollected(t *testing.T) {
 
 	p, reg := answering(execution.StateSucceeded, statusAnswer{err: plugin.Infrastructure(errors.New("503"))})
 
-	outcome, err := newDispatcher(t, reg).runTaskIn(t, containerTask(t, nil), nil, nil)
+	outcome, err := newDispatcher(t, reg).runTaskIn(t, containerTask(t, nil), nil)
 	if !plugin.Reroutable(err) {
 		t.Fatalf("RunTask() = %v, want the reroutable failure", err)
 	}
@@ -404,7 +404,7 @@ func TestRecord_ForgottenExecutionFailsAtOnce(t *testing.T) {
 	d := newDispatcher(t, reg)
 	d.now = stepping(time.Minute)
 
-	outcome, err := d.runTaskIn(t, containerTask(t, nil), nil, nil)
+	outcome, err := d.runTaskIn(t, containerTask(t, nil), nil)
 	if err == nil {
 		t.Fatal("a forgotten execution reported success")
 	}
@@ -429,7 +429,7 @@ func TestRecord_PassingUnknownIsLost(t *testing.T) {
 		statusAnswer{err: plugin.Infrastructure(fmt.Errorf("%w: no execution yet", plugin.ErrUnknownExecution))},
 	)
 
-	outcome, err := newDispatcher(t, reg).runTaskIn(t, containerTask(t, nil), nil, nil)
+	outcome, err := newDispatcher(t, reg).runTaskIn(t, containerTask(t, nil), nil)
 	if !plugin.Reroutable(err) {
 		t.Fatalf("RunTask() = %v, want the reroutable failure", err)
 	}
@@ -448,7 +448,7 @@ func TestRecord_InvalidSubmission(t *testing.T) {
 	reg := newRegistry(&p.scriptedProvider)
 	reg.providers["a"] = p
 
-	outcome, err := newDispatcher(t, reg).runTaskIn(t, containerTask(t, nil), nil, nil)
+	outcome, err := newDispatcher(t, reg).runTaskIn(t, containerTask(t, nil), nil)
 	if err == nil || plugin.Reroutable(err) {
 		t.Fatalf("RunTask() = %v, want a failure that is not rerouted", err)
 	}
@@ -472,7 +472,7 @@ func TestRecord_UnreadableResult(t *testing.T) {
 	}
 	reg := newRegistry(p)
 
-	outcome, err := newDispatcher(t, reg).runTaskIn(t, containerTask(t, nil), nil, nil)
+	outcome, err := newDispatcher(t, reg).runTaskIn(t, containerTask(t, nil), nil)
 	if !plugin.Reroutable(err) {
 		t.Fatalf("RunTask() = %v, want the reroutable failure", err)
 	}
@@ -491,7 +491,7 @@ func TestRecord_CancelledByTheProvider(t *testing.T) {
 	p := &scriptedProvider{name: "a", pollsToFinish: 1, finalState: execution.StateCancelled}
 	reg := newRegistry(p)
 
-	outcome, err := newDispatcher(t, reg).runTaskIn(t, containerTask(t, nil), nil, nil)
+	outcome, err := newDispatcher(t, reg).runTaskIn(t, containerTask(t, nil), nil)
 	if !plugin.Reroutable(err) {
 		t.Fatalf("RunTask() = %v, want the reroutable failure", err)
 	}
@@ -512,7 +512,7 @@ func TestRecord_CallerGivesUp(t *testing.T) {
 	d := over(reg, cancelling(p, cancel))
 
 	o := begin(t, d)
-	outcome, err := d.RunTask(ctx, o, containerTask(t, nil), nil, nil)
+	outcome, err := d.RunTask(ctx, o, containerTask(t, nil), nil)
 	d.Finish(t.Context(), o, nil, err)
 
 	if r := record(t, reg, outcome.Attempts[0].ID); r.State != execution.StateCancelled || p.cancels != 1 {
@@ -528,7 +528,7 @@ func TestRecord_RerouteLinksAttempts(t *testing.T) {
 	second := &scriptedProvider{name: "b", pollsToFinish: 1, finalState: execution.StateSucceeded}
 	reg := newRegistry(first, second)
 
-	outcome, err := newDispatcher(t, reg).runTaskIn(t, containerTask(t, reroutingRetry(2)), nil, nil)
+	outcome, err := newDispatcher(t, reg).runTaskIn(t, containerTask(t, reroutingRetry(2)), nil)
 	if err != nil {
 		t.Fatalf("RunTask failed: %v", err)
 	}
@@ -581,7 +581,7 @@ func TestRecord_UnrecordableAttemptIsNotSubmitted(t *testing.T) {
 	d, store := flaky(reg)
 	store.failCreate = true
 
-	if _, err := d.runTaskIn(t, containerTask(t, nil), nil, nil); !errors.Is(err, state.ErrUnavailable) {
+	if _, err := d.runTaskIn(t, containerTask(t, nil), nil); !errors.Is(err, state.ErrUnavailable) {
 		t.Fatalf("RunTask() = %v, want the store's failure", err)
 	}
 
@@ -605,7 +605,7 @@ func TestRelease_AfterTheResult(t *testing.T) {
 
 	p, reg := releasing(execution.StateSucceeded, 1)
 
-	outcome, err := newDispatcher(t, reg).runTaskIn(t, containerTask(t, nil), nil, nil)
+	outcome, err := newDispatcher(t, reg).runTaskIn(t, containerTask(t, nil), nil)
 	if err != nil {
 		t.Fatalf("RunTask() = %v", err)
 	}
@@ -626,7 +626,7 @@ func TestRelease_OnAFailedWorkload(t *testing.T) {
 	p, reg := releasing(execution.StateFailed, 1)
 	p.exitCode = 1
 
-	if _, err := newDispatcher(t, reg).runTaskIn(t, containerTask(t, nil), nil, nil); err != nil {
+	if _, err := newDispatcher(t, reg).runTaskIn(t, containerTask(t, nil), nil); err != nil {
 		t.Fatalf("RunTask() = %v", err)
 	}
 
@@ -643,7 +643,7 @@ func TestRelease_RetriedUntilItSucceeds(t *testing.T) {
 	p, reg := releasing(execution.StateSucceeded, 1)
 	p.failures, p.releaseErr = 2, plugin.Infrastructure(errors.New("node offline"))
 
-	outcome, err := newDispatcher(t, reg).runTaskIn(t, containerTask(t, nil), nil, nil)
+	outcome, err := newDispatcher(t, reg).runTaskIn(t, containerTask(t, nil), nil)
 	if err != nil {
 		t.Fatalf("RunTask() = %v", err)
 	}
@@ -664,7 +664,7 @@ func TestRelease_UnknownCountsAsReleased(t *testing.T) {
 	p, reg := releasing(execution.StateSucceeded, 1)
 	p.failures, p.releaseErr = 10, plugin.Internal(fmt.Errorf("%w: gone", plugin.ErrUnknownExecution))
 
-	outcome, err := newDispatcher(t, reg).runTaskIn(t, containerTask(t, nil), nil, nil)
+	outcome, err := newDispatcher(t, reg).runTaskIn(t, containerTask(t, nil), nil)
 	if err != nil {
 		t.Fatalf("RunTask() = %v", err)
 	}
@@ -681,7 +681,7 @@ func TestRelease_NothingToRelease(t *testing.T) {
 	p := &scriptedProvider{name: "a", pollsToFinish: 1, finalState: execution.StateSucceeded}
 	reg := newRegistry(p)
 
-	outcome, err := newDispatcher(t, reg).runTaskIn(t, containerTask(t, nil), nil, nil)
+	outcome, err := newDispatcher(t, reg).runTaskIn(t, containerTask(t, nil), nil)
 	if err != nil {
 		t.Fatalf("RunTask() = %v", err)
 	}
@@ -744,7 +744,7 @@ func TestSave_TheEndIsWrittenWithTheOutput(t *testing.T) {
 			}
 
 			o := begin(t, d)
-			outcome, err := d.RunTask(ctx, o, containerTask(t, nil), nil, nil)
+			outcome, err := d.RunTask(ctx, o, containerTask(t, nil), nil)
 			d.Finish(t.Context(), o, &JobOutcome{Job: origin.Job, Dispatch: o.Dispatch, Tasks: []TaskOutcome{*outcome}}, err)
 
 			if n := early.Load(); n != 0 {
@@ -772,7 +772,7 @@ func TestSave_RetriedThroughAnOutage(t *testing.T) {
 	d, store := flaky(reg, WithLogger(logging.New(&out, logging.Options{})))
 	store.failSaves.Store(3)
 
-	outcome, err := d.runTaskIn(t, containerTask(t, nil), nil, nil)
+	outcome, err := d.runTaskIn(t, containerTask(t, nil), nil)
 	if err != nil {
 		t.Fatalf("RunTask() = %v", err)
 	}
@@ -831,7 +831,7 @@ func (c claimCase) run(t *testing.T) {
 		claimFrom(t, reg)
 	}
 
-	_, err := d.RunTask(ctx, o, containerTask(t, nil), nil, nil)
+	_, err := d.RunTask(ctx, o, containerTask(t, nil), nil)
 	d.Finish(t.Context(), o, &JobOutcome{Job: origin.Job, Dispatch: o.Dispatch}, err)
 
 	if c.answered == errors.Is(err, ErrLeaseLost) {
@@ -904,7 +904,7 @@ func TestLease_RenewalFindsTheClaim(t *testing.T) {
 	}))
 
 	o := begin(t, d)
-	_, err := d.RunTask(t.Context(), o, containerTask(t, nil), nil, nil)
+	_, err := d.RunTask(t.Context(), o, containerTask(t, nil), nil)
 	d.Finish(t.Context(), o, nil, err)
 
 	if !errors.Is(err, ErrLeaseLost) || p.cancels != 0 {
@@ -924,7 +924,7 @@ func TestLease_ClaimRefusesTheNextAttempt(t *testing.T) {
 	o := begin(t, d)
 	claimFrom(t, reg)
 
-	_, err := d.RunTask(t.Context(), o, containerTask(t, nil), nil, nil)
+	_, err := d.RunTask(t.Context(), o, containerTask(t, nil), nil)
 	d.Finish(t.Context(), o, nil, err)
 
 	if !errors.Is(err, execution.ErrStale) || p.submits != 0 || !o.lease.taken() {
@@ -950,7 +950,7 @@ func TestLease_CancelRequestStopsTheRun(t *testing.T) {
 		t.Fatalf("RequestCancel() = %v", err)
 	}
 
-	outcome, err := d.RunTask(t.Context(), o, containerTask(t, nil), nil, nil)
+	outcome, err := d.RunTask(t.Context(), o, containerTask(t, nil), nil)
 	d.Finish(t.Context(), o, nil, err)
 
 	if !errors.Is(err, ErrCancelRequested) {
@@ -1056,7 +1056,7 @@ func TestRun_NeedsBegin(t *testing.T) {
 
 	j := &job.Job{Name: "ci", Tasks: []job.Task{*containerTask(t, nil)}}
 
-	if _, err := newDispatcher(t, newRegistry()).Run(t.Context(), origin, j, nil); err == nil {
+	if _, err := newDispatcher(t, newRegistry()).Run(t.Context(), origin, j); err == nil {
 		t.Error("Run() started a dispatch that was never begun")
 	}
 }

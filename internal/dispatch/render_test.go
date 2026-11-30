@@ -72,7 +72,7 @@ func TestSubmit_RendersIntoThatSubmissionOnly(t *testing.T) {
 
 	d := over(reg, WithSleeper(noWait), WithRenderer(&stubRenderer{values: token}))
 
-	if _, err := d.runTaskIn(t, task, nil, nil); err != nil {
+	if _, err := d.runTaskIn(t, task, nil); err != nil {
 		t.Fatalf("RunTask() = %v", err)
 	}
 
@@ -95,7 +95,7 @@ func TestSubmit_RenderFailureIsInternal(t *testing.T) {
 
 	d := over(newRegistry(first, second), WithSleeper(noWait), WithRenderer(&stubRenderer{err: broken}))
 
-	_, err := d.runTaskIn(t, templated(t), nil, nil)
+	_, err := d.runTaskIn(t, templated(t), nil)
 	if !errors.Is(err, broken) || failureClass(err) != string(plugin.ClassInternal) {
 		t.Fatalf("RunTask() = %v, want the render's failure, classed internal", err)
 	}
@@ -111,7 +111,7 @@ func TestSubmit_TemplatesWithoutARenderer(t *testing.T) {
 
 	p := &scriptedProvider{name: "a"}
 
-	if _, err := newDispatcher(t, newRegistry(p)).runTaskIn(t, templated(t), nil, nil); !errors.Is(err, errNoRenderer) {
+	if _, err := newDispatcher(t, newRegistry(p)).runTaskIn(t, templated(t), nil); !errors.Is(err, errNoRenderer) {
 		t.Errorf("RunTask() = %v, want errNoRenderer", err)
 	}
 }
@@ -127,7 +127,7 @@ func TestSubmit_RendersOnceThroughACredentialRetry(t *testing.T) {
 
 	renderer := &stubRenderer{values: token}
 
-	if _, err := over(reg, WithSleeper(noWait), WithRenderer(renderer)).runTaskIn(t, templated(t), nil, nil); err != nil {
+	if _, err := over(reg, WithSleeper(noWait), WithRenderer(renderer)).runTaskIn(t, templated(t), nil); err != nil {
 		t.Fatalf("RunTask() = %v", err)
 	}
 
@@ -151,7 +151,7 @@ func TestSubmit_ScrubsRenderedValuesFromAProviderError(t *testing.T) {
 
 	d := over(newRegistry(p), WithSleeper(noWait), WithRenderer(&stubRenderer{values: token}))
 
-	_, err := d.runTaskIn(t, templated(t), nil, nil)
+	_, err := d.runTaskIn(t, templated(t), nil)
 	if err == nil || strings.Contains(err.Error(), "s3cret") || strings.Contains(err.Error(), "BEGIN") ||
 		!strings.Contains(err.Error(), "[rendered]") {
 		t.Fatalf("RunTask() = %v, want the values replaced whole", err)

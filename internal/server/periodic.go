@@ -141,7 +141,7 @@ func (s *Server) launchScheduled(ctx context.Context, j *jobs.Job, now time.Time
 		return err
 	}
 
-	started, err := s.launch(ctx, dispatch.Origin{Namespace: j.Namespace, JobVersion: j.Version}, spec, nil)
+	started, err := s.launch(ctx, dispatch.Origin{Namespace: j.Namespace, JobVersion: j.Version}, spec)
 	if err != nil {
 		return err
 	}

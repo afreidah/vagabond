@@ -15,7 +15,6 @@ import (
 
 	"github.com/afreidah/vagabond/internal/api"
 	"github.com/afreidah/vagabond/internal/job"
-	"github.com/afreidah/vagabond/internal/jobspec"
 	"github.com/afreidah/vagabond/internal/scheduler"
 )
 
@@ -33,14 +32,13 @@ func (s *Server) planJob(_ http.ResponseWriter, r *http.Request) (any, error) {
 		return nil, err
 	}
 
-	eval := jobspec.EvalContext(req.Meta)
 	inputs := s.registry.Inputs(ns, s.ledger.PoolUsage)
 	plan := api.Plan{Tasks: make([]api.TaskPlan, 0, len(j.Tasks))}
 
 	for i := range j.Tasks {
 		task := &j.Tasks[i]
 
-		taskReq, diags := scheduler.NewRequest(task, j.Routing, s.tiers, eval)
+		taskReq, diags := scheduler.NewRequest(task, j.Routing, s.tiers)
 		if diags.HasErrors() {
 			return nil, invalidJob(diags)
 		}

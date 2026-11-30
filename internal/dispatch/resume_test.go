@@ -398,7 +398,7 @@ func TestLease_TakenOverRunStops(t *testing.T) {
 
 	o.lease.lose()
 
-	outcome, err := d.Run(t.Context(), o, j, nil)
+	outcome, err := d.Run(t.Context(), o, j)
 	d.Finish(t.Context(), o, outcome, err)
 
 	if !errors.Is(err, ErrLeaseLost) || p.submits != 0 {

@@ -89,7 +89,7 @@ func TestRunner_PanicFailsTheExecutionAsInternal(t *testing.T) {
 	d := newDispatcher(t, reg)
 
 	o := begin(t, d)
-	_, err := d.RunTask(t.Context(), o, containerTask(t, reroutingRetry(3)), nil, nil)
+	_, err := d.RunTask(t.Context(), o, containerTask(t, reroutingRetry(3)), nil)
 
 	if failure, ok := errors.AsType[*plugin.Error](err); !ok || failure.Class != plugin.ClassInternal ||
 		!strings.Contains(err.Error(), "status response in an unexpected shape") {
@@ -129,7 +129,7 @@ func TestRun_PanicEndsTheDispatchUnanswered(t *testing.T) {
 		t.Fatalf("Begin() = %v", err)
 	}
 
-	_, err = d.Run(t.Context(), o, &job.Job{Name: origin.Job, Tasks: []job.Task{*containerTask(t, nil)}}, nil)
+	_, err = d.Run(t.Context(), o, &job.Job{Name: origin.Job, Tasks: []job.Task{*containerTask(t, nil)}})
 	if failure, ok := errors.AsType[*plugin.Error](err); !ok || failure.Class != plugin.ClassInternal {
 		t.Fatalf("Run() = %v, want an internal failure", err)
 	}

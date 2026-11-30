@@ -4,7 +4,8 @@
 // Author: Alex Freidah
 //
 // What register validates with metadata standing as its own reference, what a
-// dispatch may supply, and how metadata reaches a task's config and env.
+// dispatch may supply, and how metadata, the meta block under what was
+// supplied, reaches a task's config and env.
 // -------------------------------------------------------------------------------
 
 package jobspec
@@ -40,6 +41,34 @@ job "build" {
 
     env {
       MODE = "release"
+    }
+  }
+}
+`
+
+const defaultedJob = `
+job "build" {
+  type = "batch"
+
+  meta {
+    team    = "ci"
+    channel = "stable"
+  }
+
+  parameterized {
+    meta_required = ["version"]
+    meta_optional = ["channel", "arch"]
+  }
+
+  task "package" {
+    driver = "container"
+
+    config {
+      image = "golang:${meta.version}-${meta.channel}"
+    }
+
+    env {
+      TEAM = "${meta.team}"
     }
   }
 }
@@ -106,7 +135,7 @@ func TestReferences_ValidateWithoutValues(t *testing.T) {
 		t.Fatalf("Validate() = %s", found.Error())
 	}
 
-	image, _ := parsed.Spec.Jobs[0].Tasks[0].Image(parsed.Spec.Jobs[0].Tasks[0].Vars)
+	image, _ := parsed.Spec.Jobs[0].Tasks[0].Image()
 	if image != "golang:${meta.version}" {
 		t.Errorf("image = %q, want the reference kept as written", image)
 	}
@@ -172,7 +201,7 @@ func TestParse_BindsMetaToTasks(t *testing.T) {
 
 	task := &parsed.Spec.Jobs[0].Tasks[0]
 
-	if image, _ := task.Image(task.Vars); image != "golang:1.27" {
+	if image, _ := task.Image(); image != "golang:1.27" {
 		t.Errorf("image = %q, want golang:1.27", image)
 	}
 
@@ -191,5 +220,53 @@ func TestParse_BindsMetaToTasks(t *testing.T) {
 		if env[key] != value {
 			t.Errorf("env[%s] = %q, want %q", key, env[key], value)
 		}
+	}
+}
+
+// ${meta.key} reads the job's meta block for a key the submission leaves out,
+// and the supplied value when there is one. Register binds each declared key
+// to its own text, which wins over the block, so the reference survives.
+func TestParse_MetaBlockStandsIn(t *testing.T) {
+	decl := declared(t, defaultedJob)
+
+	tests := []struct {
+		name     string
+		supplied map[string]string
+		image    string
+	}{
+		{name: "optional key left out", supplied: map[string]string{"version": "1.27"}, image: "golang:1.27-stable"},
+		{name: "optional key supplied", supplied: map[string]string{"version": "1.27", "channel": "beta"}, image: "golang:1.27-beta"},
+		{name: "register", supplied: decl.References(), image: "golang:${meta.version}-${meta.channel}"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			parsed, diags := Parse(Config{Source: []byte(defaultedJob), Meta: tt.supplied})
+			if diags.HasErrors() {
+				t.Fatalf("Parse() = %s", diags.Error())
+			}
+
+			task := &parsed.Spec.Jobs[0].Tasks[0]
+
+			if image, _ := task.Image(); image != tt.image {
+				t.Errorf("image = %q, want %q", image, tt.image)
+			}
+
+			// A key only the meta block names, declared nowhere, is readable as well
+			if env, _ := task.Environment(); env["TEAM"] != "ci" {
+				t.Errorf("env[TEAM] = %q, want ci", env["TEAM"])
+			}
+		})
+	}
+}
+
+// An optional key neither the submission nor the meta block gives still fails
+// at the reference, naming the key.
+func TestParse_MetaKeyNeitherGivesFails(t *testing.T) {
+	src := strings.Replace(defaultedJob, "${meta.channel}", "${meta.arch}", 1)
+
+	_, diags := Parse(Config{Source: []byte(src), Meta: map[string]string{"version": "1.27"}})
+	if !diags.HasErrors() || !strings.Contains(diags.Error(), `"arch"`) {
+		t.Errorf("Parse() = %v, want it to name arch", diags)
 	}
 }

@@ -448,7 +448,7 @@ Request, `RunRequest`:
 | Field | Description |
 |---|---|
 | `Source` | Job file HCL |
-| `Meta` | Metadata the file's `${meta.<key>}` references resolve against |
+| `Meta` | Metadata the file's `${meta.<key>}` references resolve against, over the job's `meta` block |
 
 Response: `DispatchResponse`, as for [dispatch](#dispatch-a-registered-job).
 

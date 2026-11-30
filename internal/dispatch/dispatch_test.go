@@ -18,8 +18,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hashicorp/hcl/v2"
-
 	"github.com/afreidah/vagabond/internal/execution"
 	"github.com/afreidah/vagabond/internal/job"
 	"github.com/afreidah/vagabond/internal/ledger"
@@ -246,13 +244,11 @@ func begin(t *testing.T, d *Dispatcher) Origin {
 
 // runTaskIn runs task in a dispatch of its own, begun and finished as the
 // server does, so every runner has finished its steps when it returns.
-func (d *Dispatcher) runTaskIn(
-	t *testing.T, task *job.Task, routing *job.Routing, eval *hcl.EvalContext,
-) (*TaskOutcome, error) {
+func (d *Dispatcher) runTaskIn(t *testing.T, task *job.Task, routing *job.Routing) (*TaskOutcome, error) {
 	t.Helper()
 
 	o := begin(t, d)
-	outcome, err := d.RunTask(t.Context(), o, task, routing, eval)
+	outcome, err := d.RunTask(t.Context(), o, task, routing)
 
 	job := &JobOutcome{Job: origin.Job, Dispatch: o.Dispatch}
 	if outcome != nil {
@@ -274,7 +270,7 @@ func runJob(t *testing.T, d *Dispatcher, o Origin, j *job.Job) (*JobOutcome, err
 		t.Fatalf("Begin() = %v", err)
 	}
 
-	outcome, err := d.Run(t.Context(), o, j, nil)
+	outcome, err := d.Run(t.Context(), o, j)
 	d.Finish(t.Context(), o, outcome, err)
 
 	return outcome, err
@@ -376,7 +372,7 @@ func TestRunTaskPollsUntilTerminal(t *testing.T) {
 	}
 
 	outcome, err := newDispatcher(t, newRegistry(p)).
-		runTaskIn(t, containerTask(t, nil), nil, nil)
+		runTaskIn(t, containerTask(t, nil), nil)
 	if err != nil {
 		t.Fatalf("RunTask failed: %v", err)
 	}
@@ -406,7 +402,7 @@ func TestRunTaskSkipsPollingWhenSynchronous(t *testing.T) {
 	p := &scriptedProvider{name: "a", synchronous: true}
 
 	outcome, err := newDispatcher(t, newRegistry(p)).
-		runTaskIn(t, containerTask(t, nil), nil, nil)
+		runTaskIn(t, containerTask(t, nil), nil)
 	if err != nil {
 		t.Fatalf("RunTask failed: %v", err)
 	}
@@ -437,7 +433,7 @@ func TestWorkloadFailureIsNotRerouted(t *testing.T) {
 	}
 
 	outcome, err := newDispatcher(t, newRegistry(first, second)).
-		runTaskIn(t, containerTask(t, reroutingRetry(3)), nil, nil)
+		runTaskIn(t, containerTask(t, reroutingRetry(3)), nil)
 	if err != nil {
 		t.Fatalf("a non-zero exit code was reported as a dispatch failure: %v", err)
 	}
@@ -463,7 +459,7 @@ func TestFailedStateWithoutAnExitCodeFails(t *testing.T) {
 	p := &scriptedProvider{name: "a", pollsToFinish: 1, finalState: execution.StateFailed, noExitCode: true}
 
 	outcome, err := newDispatcher(t, newRegistry(p)).
-		runTaskIn(t, containerTask(t, nil), nil, nil)
+		runTaskIn(t, containerTask(t, nil), nil)
 	if err != nil {
 		t.Fatalf("RunTask() = %v", err)
 	}
@@ -481,7 +477,7 @@ func TestSucceededStateWithoutAnExitCodeSucceeds(t *testing.T) {
 	p := &scriptedProvider{name: "a", synchronous: true, noExitCode: true}
 
 	outcome, err := newDispatcher(t, newRegistry(p)).
-		runTaskIn(t, containerTask(t, nil), nil, nil)
+		runTaskIn(t, containerTask(t, nil), nil)
 	if err != nil || !outcome.Succeeded() {
 		t.Errorf("RunTask() = %+v, %v; want a success", outcome, err)
 	}
@@ -500,7 +496,7 @@ func TestInfrastructureFailureReroutes(t *testing.T) {
 	}
 
 	outcome, err := newDispatcher(t, newRegistry(first, second)).
-		runTaskIn(t, containerTask(t, reroutingRetry(2)), nil, nil)
+		runTaskIn(t, containerTask(t, reroutingRetry(2)), nil)
 	if err != nil {
 		t.Fatalf("RunTask failed: %v", err)
 	}
@@ -540,7 +536,7 @@ func TestCancelDuringTheBackoffHoldsNothing(t *testing.T) {
 	}))
 
 	o := begin(t, d)
-	_, err := d.RunTask(ctx, o, containerTask(t, reroutingRetry(2)), nil, nil)
+	_, err := d.RunTask(ctx, o, containerTask(t, reroutingRetry(2)), nil)
 	d.Finish(t.Context(), o, nil, err)
 
 	records, rerr := reg.executions.DispatchExecutions(t.Context(), o.Dispatch)
@@ -565,7 +561,7 @@ func TestInternalFailureDoesNotReroute(t *testing.T) {
 	}
 
 	_, err := newDispatcher(t, newRegistry(first, second)).
-		runTaskIn(t, containerTask(t, reroutingRetry(3)), nil, nil)
+		runTaskIn(t, containerTask(t, reroutingRetry(3)), nil)
 	if err == nil {
 		t.Fatal("an internal failure was swallowed")
 	}
@@ -592,7 +588,7 @@ func TestAttemptsIsTotalAttempts(t *testing.T) {
 	a, b, c := down("a"), down("b"), down("c")
 
 	outcome, err := newDispatcher(t, newRegistry(a, b, c)).
-		runTaskIn(t, containerTask(t, reroutingRetry(2)), nil, nil)
+		runTaskIn(t, containerTask(t, reroutingRetry(2)), nil)
 	if !errors.Is(err, ErrExhausted) {
 		t.Fatalf("error = %v, want ErrExhausted", err)
 	}
@@ -614,7 +610,7 @@ func TestNoRetryBlockIsOneAttempt(t *testing.T) {
 	b := &scriptedProvider{name: "b", pollsToFinish: 1, finalState: execution.StateSucceeded}
 
 	_, err := newDispatcher(t, newRegistry(a, b)).
-		runTaskIn(t, containerTask(t, nil), nil, nil)
+		runTaskIn(t, containerTask(t, nil), nil)
 	if !errors.Is(err, ErrExhausted) {
 		t.Fatalf("error = %v, want ErrExhausted", err)
 	}
@@ -633,7 +629,7 @@ func TestAttemptsWithoutRerouteStaysPut(t *testing.T) {
 	b := &scriptedProvider{name: "b", pollsToFinish: 1, finalState: execution.StateSucceeded}
 
 	outcome, err := newDispatcher(t, newRegistry(a, b)).
-		runTaskIn(t, containerTask(t, &job.Retry{Attempts: new(3)}), nil, nil)
+		runTaskIn(t, containerTask(t, &job.Retry{Attempts: new(3)}), nil)
 	if !errors.Is(err, ErrExhausted) {
 		t.Fatalf("error = %v, want ErrExhausted", err)
 	}
@@ -655,7 +651,7 @@ func TestBudgetIsCappedByCandidates(t *testing.T) {
 	a := &scriptedProvider{name: "a", submitErr: plugin.Infrastructure(errors.New("503"))}
 
 	outcome, err := newDispatcher(t, newRegistry(a)).
-		runTaskIn(t, containerTask(t, reroutingRetry(5)), nil, nil)
+		runTaskIn(t, containerTask(t, reroutingRetry(5)), nil)
 	if !errors.Is(err, ErrExhausted) {
 		t.Fatalf("error = %v, want ErrExhausted", err)
 	}
@@ -677,7 +673,7 @@ func TestNoCandidates(t *testing.T) {
 	reg := newRegistry(&scriptedProvider{name: "a"})
 	reg.inputs[0].Enabled = false
 
-	_, err := newDispatcher(t, reg).runTaskIn(t, containerTask(t, nil), nil, nil)
+	_, err := newDispatcher(t, reg).runTaskIn(t, containerTask(t, nil), nil)
 	if !errors.Is(err, ErrNoCandidates) {
 		t.Fatalf("error = %v, want ErrNoCandidates", err)
 	}
@@ -696,7 +692,7 @@ func TestUnregisteredProvider(t *testing.T) {
 	delete(reg.providers, "a")
 
 	_, err := newDispatcher(t, reg).
-		runTaskIn(t, containerTask(t, nil), nil, nil)
+		runTaskIn(t, containerTask(t, nil), nil)
 	if !errors.Is(err, ErrNoProvider) {
 		t.Fatalf("error = %v, want ErrNoProvider", err)
 	}
@@ -749,7 +745,7 @@ func TestCompletedRunSettlesToWhatItCost(t *testing.T) {
 	reg := newRegistry(p)
 
 	if _, err := newDispatcher(t, reg).
-		runTaskIn(t, containerTask(t, nil), nil, nil); err != nil {
+		runTaskIn(t, containerTask(t, nil), nil); err != nil {
 		t.Fatalf("RunTask failed: %v", err)
 	}
 
@@ -782,7 +778,7 @@ func TestCancelledRunIsChargedForWhatItRan(t *testing.T) {
 	d := over(reg, cancelling(p, cancel))
 
 	o := begin(t, d)
-	_, err := d.RunTask(ctx, o, containerTask(t, nil), nil, nil)
+	_, err := d.RunTask(ctx, o, containerTask(t, nil), nil)
 	d.Finish(t.Context(), o, nil, err)
 
 	ran := quota.FixtureContainer().Deltas(quota.Execution{CPU: 1000, Memory: 512, Duration: 2 * time.Minute})
@@ -807,7 +803,7 @@ func TestCancelledRunTheProviderForgetsIsChargedForWhatItRan(t *testing.T) {
 	d.now = stepping(time.Minute)
 
 	o := begin(t, d)
-	_, err := d.RunTask(ctx, o, containerTask(t, nil), nil, nil)
+	_, err := d.RunTask(ctx, o, containerTask(t, nil), nil)
 	d.Finish(t.Context(), o, nil, err)
 
 	if got := usageOf(reg, "a")["compute"]; got == 0 || p.cancels != 1 {
@@ -828,7 +824,7 @@ func TestBilledRunSettlesToWhatThePlatformCharged(t *testing.T) {
 	reg := newRegistry(p)
 
 	if _, err := newDispatcher(t, reg).
-		runTaskIn(t, containerTask(t, nil), nil, nil); err != nil {
+		runTaskIn(t, containerTask(t, nil), nil); err != nil {
 		t.Fatalf("RunTask failed: %v", err)
 	}
 
@@ -849,7 +845,7 @@ func TestLostRunIsChargedAsReserved(t *testing.T) {
 	d := newDispatcher(t, reg)
 	d.now = stepping(time.Hour)
 
-	if _, err := d.runTaskIn(t, containerTask(t, nil), nil, nil); err == nil {
+	if _, err := d.runTaskIn(t, containerTask(t, nil), nil); err == nil {
 		t.Fatal("a provider that never answered reported success")
 	}
 
@@ -869,7 +865,7 @@ func TestRefusedSubmissionChargesNothing(t *testing.T) {
 	reg := newRegistry(p)
 
 	if _, err := newDispatcher(t, reg).
-		runTaskIn(t, containerTask(t, nil), nil, nil); err == nil {
+		runTaskIn(t, containerTask(t, nil), nil); err == nil {
 		t.Fatal("a refused submission reported success")
 	}
 
@@ -914,7 +910,7 @@ func TestFailedSubmissionIsChargedForWhatRan(t *testing.T) {
 			reg := newRegistry(p)
 
 			if _, err := newDispatcher(t, reg).
-				runTaskIn(t, containerTask(t, nil), nil, nil); err == nil {
+				runTaskIn(t, containerTask(t, nil), nil); err == nil {
 				t.Fatal("a failed submission reported success")
 			}
 
@@ -937,7 +933,7 @@ func TestRefusedProviderDoesNotSpendAnAttempt(t *testing.T) {
 	led := &refusingLedger{Ledger: reg.ledger, refuse: map[string]bool{"a": true}}
 
 	outcome, err := New(reg, led, reg.executions, WithSleeper(noWait)).
-		runTaskIn(t, containerTask(t, nil), nil, nil)
+		runTaskIn(t, containerTask(t, nil), nil)
 	if err != nil {
 		t.Fatalf("RunTask failed: %v", err)
 	}
@@ -969,7 +965,7 @@ func TestFullNodeDoesNotSpendAnAttempt(t *testing.T) {
 		{Name: "box2", Capabilities: plugin.FixtureContainer(time.Now())},
 	}
 
-	outcome, err := newDispatcher(t, reg).runTaskIn(t, containerTask(t, nil), nil, nil)
+	outcome, err := newDispatcher(t, reg).runTaskIn(t, containerTask(t, nil), nil)
 	if err != nil {
 		t.Fatalf("RunTask failed: %v", err)
 	}
@@ -1028,7 +1024,7 @@ func TestPayingJobReservesAsPaying(t *testing.T) {
 			led := &payingLedger{Ledger: reg.ledger}
 
 			if _, err := New(reg, led, reg.executions, WithSleeper(noWait)).
-				runTaskIn(t, containerTask(t, nil), tc.routing, nil); err != nil {
+				runTaskIn(t, containerTask(t, nil), tc.routing); err != nil {
 				t.Fatalf("RunTask() = %v", err)
 			}
 
@@ -1051,7 +1047,7 @@ func TestEveryProviderRefusedIsNoCandidates(t *testing.T) {
 	led := &refusingLedger{Ledger: reg.ledger, refuse: map[string]bool{"a": true, "b": true}}
 
 	_, err := New(reg, led, reg.executions, WithSleeper(noWait)).
-		runTaskIn(t, containerTask(t, reroutingRetry(3)), nil, nil)
+		runTaskIn(t, containerTask(t, reroutingRetry(3)), nil)
 	if !errors.Is(err, ErrNoCandidates) {
 		t.Fatalf("error = %v, want ErrNoCandidates", err)
 	}
@@ -1075,7 +1071,7 @@ func TestUnrecordableReservationDispatchesNothing(t *testing.T) {
 	reg := newRegistry(a, b)
 
 	_, err := New(reg, brokenLedger{reg.ledger}, reg.executions, WithSleeper(noWait)).
-		runTaskIn(t, containerTask(t, reroutingRetry(3)), nil, nil)
+		runTaskIn(t, containerTask(t, reroutingRetry(3)), nil)
 	if err == nil || errors.Is(err, ErrNoCandidates) {
 		t.Fatalf("error = %v, want the ledger failure", err)
 	}
@@ -1190,7 +1186,7 @@ func TestCancelledContextStopsTheRun(t *testing.T) {
 		return context.Canceled
 	}))
 
-	_, err := d.RunTask(ctx, begin(t, d), containerTask(t, nil), nil, nil)
+	_, err := d.RunTask(ctx, begin(t, d), containerTask(t, nil), nil)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("error = %v, want context.Canceled", err)
 	}
@@ -1221,7 +1217,7 @@ func TestCancelledRunStopsTheExecution(t *testing.T) {
 
 	o := begin(t, d)
 
-	_, err := d.RunTask(ctx, o, containerTask(t, nil), nil, nil)
+	_, err := d.RunTask(ctx, o, containerTask(t, nil), nil)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("error = %v, want context.Canceled", err)
 	}
@@ -1245,7 +1241,7 @@ func TestProviderFailureDoesNotCancel(t *testing.T) {
 	d := newDispatcher(t, newRegistry(p))
 	d.now = stepping(time.Hour)
 
-	if _, err := d.runTaskIn(t, containerTask(t, nil), nil, nil); err == nil {
+	if _, err := d.runTaskIn(t, containerTask(t, nil), nil); err == nil {
 		t.Fatal("expected a failure")
 	}
 

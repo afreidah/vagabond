@@ -161,7 +161,7 @@ command = "go test ./..."
 		t.Run(name, func(t *testing.T) {
 			task := &Task{Name: "test", Config: tc.config}
 
-			got, diags := task.Image(nil)
+			got, diags := task.Image()
 			if diags.HasErrors() {
 				t.Fatalf("Image returned diagnostics: %s", diags.Error())
 			}
