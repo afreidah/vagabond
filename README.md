@@ -54,7 +54,10 @@ does not use or require Nomad.
   shares. Reservations are atomic across processes. Settlement uses the
   platform's billed usage when it reports one.
 - Registered jobs: versioned on change, dispatched by name, parameterized with
-  `meta_required` and `meta_optional`. Tasks receive `VAGABOND_META_<KEY>`.
+  `meta_required` and `meta_optional`, where the job's `meta` block gives an
+  optional key its default. Tasks receive `VAGABOND_META_<KEY>`. Each dispatch
+  keeps the metadata it ran with, and `GET /v1/dispatches` lists a job's
+  dispatches by state.
 - Vault secrets: a task's `template` blocks read Vault with
   `{{ with secret "..." }}` into its environment, or into files under
   `/local` and `/secrets` on the agent pools. The server signs the task an
@@ -208,7 +211,7 @@ job "go-test" {
   |                                                |
   |  jobspec   parse, validate, substitute meta.*  |
   |     |                                          |
-  |  admission 14 checkers, 4 tiers                |
+  |  admission 15 checkers, 4 tiers                |
   |     |      --> rejections: reason, detail      |
   |  ranking   scorers in [0,1], score is the mean |
   |     |                                          |
@@ -271,12 +274,22 @@ Details: [architecture.md](docs/architecture.md).
 
 Not implemented yet. Tracked in [issues](https://github.com/afreidah/vagabond/issues).
 
-- Own nodes: Firecracker on arm64.
-- Server: API tokens scoped to namespaces, degraded mode that keeps
-  dispatching through a store outage.
-- Operations: an event stream and blocking queries.
-- Jobs: submission hooks, variables and workload identity, execution garbage
-  collection, fetching a job's source on the node.
+- Workloads beyond one run to completion: consumers dispatched from an
+  external queue's depth, request-driven services that scale to zero, and
+  long-running jobs that checkpoint before a run limit or an exhausted pool
+  and resume on the next provider, with checkpoint and restore on agent nodes
+  for jobs that have no checkpoint code of their own.
+- Jobs: dispatch payloads, artifacts, build caches, checking out a task's
+  source, submission hooks, provider pools a job selects by name, variables,
+  an identity a task can present to a cloud, and execution garbage collection.
+- CI: commit statuses and push webhooks.
+- Own nodes: Firecracker on arm64, draining a node, removing unused images.
+- Server: degraded mode that keeps dispatching through a store outage, an
+  audit log, an image policy, redacting secrets from task output, and
+  reloading TLS certificates without a restart.
+- Operations: an event stream, blocking queries, Prometheus metrics and pprof,
+  backpressure limits, and version gating for rolling upgrades.
+- Interfaces: a web interface, a read-only terminal UI, and shell completion.
 - Providers: a `worker` plugin.
 - A Nomad task driver that dispatches to Vagabond.
 

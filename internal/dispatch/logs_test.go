@@ -136,7 +136,7 @@ func stored(t *testing.T, reg *fakeRegistry, id execution.ID) string {
 func runOnce(t *testing.T, d *Dispatcher) *TaskOutcome {
 	t.Helper()
 
-	outcome, err := d.runTaskIn(t, containerTask(t, nil), nil, nil)
+	outcome, err := d.runTaskIn(t, containerTask(t, nil), nil)
 	if err != nil {
 		t.Fatalf("RunTask() = %v", err)
 	}
@@ -403,7 +403,7 @@ func TestCapture_CancelledRunBeforeTheRelease(t *testing.T) {
 	d := over(reg, cancelling(&p.scriptedProvider, cancel))
 
 	o := begin(t, d)
-	outcome, err := d.RunTask(ctx, o, containerTask(t, nil), nil, nil)
+	outcome, err := d.RunTask(ctx, o, containerTask(t, nil), nil)
 	d.Finish(t.Context(), o, nil, err)
 
 	id := outcome.Attempts[0].ID

@@ -39,12 +39,9 @@ type Request struct {
 // -------------------------------------------------------------------------
 
 // NewRequest derives a request from a task, its job's routing and the server's
-// tier mode. ctx evaluates the driver config, which may reference job
-// metadata; diagnostics report a bad image against the line the author wrote.
-func NewRequest(
-	task *job.Task, routing *job.Routing, tiers job.TierMode, ctx *hcl.EvalContext,
-) (*Request, hcl.Diagnostics) {
-	image, diags := task.Image(ctx)
+// tier mode. Diagnostics report a bad image against the line the author wrote.
+func NewRequest(task *job.Task, routing *job.Routing, tiers job.TierMode) (*Request, hcl.Diagnostics) {
+	image, diags := task.Image()
 
 	return &Request{
 		Task:        task,

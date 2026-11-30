@@ -79,7 +79,7 @@ window.vagabondDiagram = {
     LOAD: {
       title: 'Load the Job',
       badge: 'filter', badgeText: 'jobs',
-      body: '<p><code>jobs.Load</code> parses and validates the source with the supplied metadata. A dispatch first reads the job&rsquo;s current version (<code>jobs.Current</code>), refusing a stopped job, then checks the metadata against its <code>parameterized</code> block (<code>CheckDispatch</code>): none for a job that is not parameterized, no key declared in neither <code>meta_required</code> nor <code>meta_optional</code>, every required key present.</p><p>The namespace is the job&rsquo;s own, else the one requested, else the default. A conflict between the two, or a namespace the configuration does not declare, is refused.</p>'
+      body: '<p><code>jobs.Load</code> parses and validates the source with the supplied metadata laid over the job&rsquo;s <code>meta</code> block, which every <code>${meta.*}</code> reads. A dispatch first reads the job&rsquo;s current version (<code>jobs.Current</code>), refusing a stopped job, then checks the metadata against its <code>parameterized</code> block (<code>CheckDispatch</code>): none for a job that is not parameterized, no key declared in neither <code>meta_required</code> nor <code>meta_optional</code>, every required key present.</p><p>The namespace is the job&rsquo;s own, else the one requested, else the default. A conflict between the two, or a namespace the configuration does not declare, is refused.</p>'
     },
     PARSE: {
       title: 'Parse and Validate',

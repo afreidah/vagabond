@@ -77,13 +77,23 @@ func Parse(cfg Config) (*Parsed, hcl.Diagnostics) {
 		return parsed, append(diags, missing...)
 	}
 
-	ctx := EvalContext(cfg.Meta)
+	// A file declares one job, which Validate enforces, so its metadata is the file's
+	var decl Declaration
+	if len(decls) > 0 {
+		decl = decls[0]
+	}
+
+	meta, metaDiags := decl.Metadata(cfg.Meta)
+	diags = append(diags, metaDiags...)
+	diags = append(diags, metaCollisions(decl.Job, meta)...)
+
+	ctx := EvalContext(meta)
 
 	var spec job.File
 
 	diags = append(diags, gohcl.DecodeBody(source.Body, ctx, &spec)...)
 	diags = append(diags, checkConfigBlocks(&spec)...)
-	diags = append(diags, bindTasks(&spec, ctx, cfg.Meta)...)
+	diags = append(diags, bindTasks(&spec, ctx, meta)...)
 
 	parsed.Spec = &spec
 
@@ -111,22 +121,11 @@ func sourceName(cfg Config) string {
 
 // bindTasks gives every task what its undecoded blocks are evaluated against
 // and its metadata: the job's meta block, overridden by what was supplied.
-func bindTasks(file *job.File, ctx *hcl.EvalContext, supplied map[string]string) hcl.Diagnostics {
+func bindTasks(file *job.File, ctx *hcl.EvalContext, meta map[string]string) hcl.Diagnostics {
 	var diags hcl.Diagnostics
 
 	for i := range file.Jobs {
 		j := &file.Jobs[i]
-
-		meta, metaDiags := j.Meta.Attributes(ctx)
-		diags = append(diags, metaDiags...)
-
-		if meta == nil {
-			meta = make(map[string]string, len(supplied))
-		}
-
-		maps.Copy(meta, supplied)
-
-		diags = append(diags, metaCollisions(j.Name, meta)...)
 
 		for k := range j.Tasks {
 			j.Tasks[k].Vars = ctx

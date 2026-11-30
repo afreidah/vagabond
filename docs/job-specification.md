@@ -138,7 +138,9 @@ meta {
   The value for "tags" must be a string: string required, but have tuple.
   ```
 
-- A value supplied with `-meta` overrides the same key here.
+- A value supplied with `-meta` overrides the same key here, and
+  `${meta.<key>}` reads the result, so a value here is the default for an
+  optional key a submission leaves out (see [Interpolation](#interpolation)).
 
 ## `parameterized` block
 
@@ -170,7 +172,7 @@ non-string entry is `Invalid metadata key: Every entry in meta_required must be 
 | Command | Metadata rule |
 |---|---|
 | `job validate`, `job plan <file>`, `job run` | Every `meta_required` key must be supplied. Keys outside both lists are accepted |
-| `job register` | No values. Each key in either list stands as its own literal text (`${meta.version}` becomes the string `${meta.version}`) so the file validates in full |
+| `job register` | No values. Each key in either list stands as its own literal text (`${meta.version}` becomes the string `${meta.version}`), even one with a default in `meta`, so the file validates in full |
 | `job dispatch`, `job plan <name>` | Job with no `parameterized` block: no metadata at all. Otherwise every key must be in one of the lists, and every `meta_required` key supplied |
 
 A missing required key fails before any other evaluation, pointing at the
@@ -201,9 +203,35 @@ an empty key, and a key given twice (`key "a" was given more than once`).
 
 `${meta.<key>}` is available in every attribute of the job, including inside
 `config`, `env` and `meta`, except the `parameterized` lists and block labels.
-It resolves against supplied values (`-meta`) only, not against the job's own
-`meta` block. A reference to a key that was not supplied fails with its
-position, whether the key is misspelled or only defined in `meta`:
+It resolves against the job's `meta` block overridden by supplied values
+(`-meta`), the same map the [`VAGABOND_META_<KEY>`](#vagabond_meta_key-variables)
+variables carry. A value in `meta` is therefore the default for an optional
+key:
+
+```hcl
+meta {
+  tag = "1.27"
+}
+
+parameterized {
+  meta_optional = ["tag"]
+}
+
+task "test" {
+  driver = "container"
+
+  config {
+    # golang:1.27 unless a submission supplies tag
+    image = "golang:${meta.tag}"
+  }
+}
+```
+
+Inside the `meta` block itself, references resolve against supplied values
+only, so one `meta` value cannot read another.
+
+A reference to a key that was neither supplied nor set in `meta` fails with
+its position, whether the key is misspelled or an optional one left out:
 
 ```text
 Error: Unsupported attribute
@@ -214,9 +242,9 @@ Error: Unsupported attribute
 This object does not have an attribute named "vrsion".
 ```
 
-Declare every referenced key in `meta_required` or `meta_optional`, so that
-`job register` and `job dispatch` accept it. A reference to an
-`meta_optional` key that a run did not supply fails the same way.
+Declare every key a submission supplies in `meta_required` or
+`meta_optional`, so that `job register` and `job dispatch` accept it. A key
+only `meta` sets is readable but cannot be overridden at dispatch.
 
 ### `VAGABOND_META_<KEY>` variables
 

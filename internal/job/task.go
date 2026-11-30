@@ -119,9 +119,9 @@ func MetaEnv(key string) string {
 // running anyone's container.
 const ConfigImage = "image"
 
-// Image returns the container image the config names, evaluated against ctx
+// Image returns the container image the config names, evaluated against Vars
 // since it may reference job metadata. The rest of the block is the driver's.
-func (t *Task) Image(ctx *hcl.EvalContext) (string, hcl.Diagnostics) {
+func (t *Task) Image() (string, hcl.Diagnostics) {
 	if t.Config == nil || t.Config.Body == nil {
 		return "", nil
 	}
@@ -135,7 +135,7 @@ func (t *Task) Image(ctx *hcl.EvalContext) (string, hcl.Diagnostics) {
 		return "", diags
 	}
 
-	value, valueDiags := attr.Expr.Value(ctx)
+	value, valueDiags := attr.Expr.Value(t.Vars)
 	diags = append(diags, valueDiags...)
 
 	if value.IsNull() || !value.IsKnown() {

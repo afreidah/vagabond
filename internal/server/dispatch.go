@@ -20,7 +20,6 @@ import (
 	"github.com/afreidah/vagabond/internal/execution"
 	"github.com/afreidah/vagabond/internal/job"
 	"github.com/afreidah/vagabond/internal/jobs"
-	"github.com/afreidah/vagabond/internal/jobspec"
 	"github.com/afreidah/vagabond/internal/logging"
 	"github.com/afreidah/vagabond/internal/panics"
 )
@@ -42,7 +41,7 @@ func (s *Server) dispatchJob(_ http.ResponseWriter, r *http.Request) (any, error
 		return nil, err
 	}
 
-	return s.launch(r.Context(), origin, j, req.Meta)
+	return s.launch(r.Context(), origin, j)
 }
 
 // runJob starts a run of a job file without registering it, the API's
@@ -63,7 +62,7 @@ func (s *Server) runJob(_ http.ResponseWriter, r *http.Request) (any, error) {
 		return nil, badRequest(fmt.Errorf("job %q is periodic; register it with vagabond job register", j.Name))
 	}
 
-	return s.launch(r.Context(), origin, j, req.Meta)
+	return s.launch(r.Context(), origin, j)
 }
 
 // dispatchStatus answers with a run's record, including why it got no answer,
@@ -208,9 +207,7 @@ func loadVersion(v *jobs.Version, meta map[string]string) (*job.Job, error) {
 
 // launch records a run of j and starts it in the background. The record exists
 // before this returns, and the run's own context outlives the request.
-func (s *Server) launch(
-	ctx context.Context, origin dispatch.Origin, j *job.Job, meta map[string]string,
-) (api.DispatchResponse, error) {
+func (s *Server) launch(ctx context.Context, origin dispatch.Origin, j *job.Job) (api.DispatchResponse, error) {
 	origin, err := s.dispatcher.Begin(ctx, origin, j)
 	if err != nil {
 		return api.DispatchResponse{}, err
@@ -228,7 +225,7 @@ func (s *Server) launch(
 		defer cancel()
 		defer panics.Catch(runCtx, s.logger, "dispatch", nil)
 
-		outcome, err := s.dispatcher.Run(runCtx, origin, j, jobspec.EvalContext(meta))
+		outcome, err := s.dispatcher.Run(runCtx, origin, j)
 		s.dispatcher.Finish(runCtx, origin, outcome, err)
 		s.logFinished(runCtx, outcome, err)
 	}()

@@ -422,7 +422,7 @@ func validateConfig(jobName string, task *job.Task) hcl.Diagnostics {
 		return nil
 	}
 
-	image, diags := task.Image(nil)
+	image, diags := task.Image()
 	if diags.HasErrors() {
 		return diags
 	}

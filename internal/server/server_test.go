@@ -91,6 +91,33 @@ job "sleepy" {
 }
 `
 
+// taggedJob takes its image tag from a dispatch, else from its meta block.
+const taggedJob = `
+job "tagged" {
+  type = "batch"
+
+  meta {
+    tag = "3.20"
+  }
+
+  parameterized {
+    meta_optional = ["tag"]
+  }
+
+  routing {
+    providers = ["box"]
+  }
+
+  task "wait" {
+    driver = "container"
+
+    config {
+      image = "alpine:${meta.tag}"
+    }
+  }
+}
+`
+
 // harness is a server under test, the stores behind it, and its container
 // provider, which a test moves runs along on. A token set is sent on every
 // request.
@@ -389,6 +416,27 @@ func TestDispatch_UndeclaredMetadata(t *testing.T) {
 
 	if status := h.call(t, http.MethodPost, "/v1/job/hello/dispatch", req, nil); status != http.StatusBadRequest {
 		t.Errorf("status = %d, want 400", status)
+	}
+}
+
+// A dispatch leaving out an optional key runs with the meta block's value in
+// its image, and records that value as the metadata it ran with.
+func TestDispatch_MetaBlockStandsIn(t *testing.T) {
+	h := newHarness(t)
+	registerAt(t, h.jobs, taggedJob, time.Now())
+
+	var started api.DispatchResponse
+
+	if status := h.call(t, http.MethodPost, "/v1/job/tagged/dispatch", api.DispatchRequest{}, &started); status != http.StatusOK {
+		t.Fatalf("status = %d", status)
+	}
+
+	h.awaitExecution(t, started.DispatchID, "accepted")
+
+	var d api.Dispatch
+
+	if status := h.call(t, http.MethodGet, "/v1/dispatch/"+started.DispatchID, nil, &d); status != http.StatusOK || d.Meta["tag"] != "3.20" {
+		t.Errorf("GET dispatch = %d, %+v; want the meta block's tag", status, d)
 	}
 }
 

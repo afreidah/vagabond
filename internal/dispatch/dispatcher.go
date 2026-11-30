@@ -19,8 +19,6 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/hashicorp/hcl/v2"
-
 	"github.com/afreidah/vagabond/internal/backoff"
 	"github.com/afreidah/vagabond/internal/execution"
 	"github.com/afreidah/vagabond/internal/job"
@@ -305,9 +303,7 @@ func (d *Dispatcher) close(ctx context.Context, l *lease) {
 // Begin recorded. Tasks read as steps, so the first that fails or cannot be
 // dispatched stops the job; the outcome holds what ran even alongside an error.
 // A panic ends the run with it as an internal error.
-func (d *Dispatcher) Run(
-	ctx context.Context, origin Origin, j *job.Job, eval *hcl.EvalContext,
-) (outcome *JobOutcome, err error) {
+func (d *Dispatcher) Run(ctx context.Context, origin Origin, j *job.Job) (outcome *JobOutcome, err error) {
 	if origin.Dispatch.IsZero() {
 		return nil, plugin.Internal(errors.New("run of a dispatch that was never begun"))
 	}
@@ -324,7 +320,7 @@ func (d *Dispatcher) Run(
 			return outcome, err
 		}
 
-		result, err := d.RunTask(ctx, origin, task, j.Routing, eval)
+		result, err := d.RunTask(ctx, origin, task, j.Routing)
 		if result != nil {
 			outcome.Tasks = append(outcome.Tasks, *result)
 		}
@@ -350,9 +346,9 @@ func (d *Dispatcher) Run(
 // admission sees earlier tasks' charges; a failed read keeps the last
 // snapshot, since reserving is what enforces the limit.
 func (d *Dispatcher) RunTask(
-	ctx context.Context, origin Origin, task *job.Task, routing *job.Routing, eval *hcl.EvalContext,
+	ctx context.Context, origin Origin, task *job.Task, routing *job.Routing,
 ) (*TaskOutcome, error) {
-	req, diags := scheduler.NewRequest(task, routing, d.tiers, eval)
+	req, diags := scheduler.NewRequest(task, routing, d.tiers)
 	if diags.HasErrors() {
 		return nil, fmt.Errorf("building the request: %s", diags.Error())
 	}

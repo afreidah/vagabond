@@ -4,29 +4,32 @@
 // Author: Alex Freidah
 //
 // A job declares the metadata a submission must supply and references those
-// values through the meta namespace; a key is a name and a value is a string.
-// A referenced value nobody supplied is an error rather than a placeholder, so
-// a job cannot validate and then interpolate nothing at submission.
+// values through the meta namespace, where its own meta block stands in for a
+// key the submission leaves out; a key is a name and a value is a string. A
+// reference neither gives is an error rather than a placeholder, so a job
+// cannot validate and then interpolate nothing at submission.
 // -------------------------------------------------------------------------------
 
 package jobspec
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/zclconf/go-cty/cty"
 
 	"github.com/afreidah/vagabond/internal/hclx"
+	"github.com/afreidah/vagabond/internal/job"
 )
 
 // -------------------------------------------------------------------------
 // CONSTANTS
 // -------------------------------------------------------------------------
 
-// MetaNamespace is the accessor a job file uses to reach submission metadata,
-// as in meta.version, named to match parameterized.meta_required.
+// MetaNamespace is the accessor a job file uses to reach its metadata, as in
+// meta.version, named to match parameterized.meta_required.
 const MetaNamespace = "meta"
 
 // -------------------------------------------------------------------------
@@ -34,7 +37,7 @@ const MetaNamespace = "meta"
 // -------------------------------------------------------------------------
 
 // EvalContext builds the context job expressions are evaluated against. Only
-// supplied metadata is registered, so any other reference fails at its range.
+// the keys in meta are registered, so any other reference fails at its range.
 func EvalContext(meta map[string]string) *hcl.EvalContext {
 	values := make(map[string]cty.Value, len(meta))
 	for key, value := range meta {
@@ -48,7 +51,7 @@ func EvalContext(meta map[string]string) *hcl.EvalContext {
 	}
 }
 
-// metaObject wraps supplied metadata as an object value, empty rather than null
+// metaObject wraps metadata as an object value, empty rather than null
 // so a bad reference fails naming the missing key rather than nullness.
 func metaObject(values map[string]cty.Value) cty.Value {
 	if len(values) == 0 {
@@ -69,8 +72,8 @@ var (
 		Blocks: []hcl.BlockHeaderSchema{{Type: "job", LabelNames: []string{"name"}}},
 	}
 
-	parameterizedSchema = &hcl.BodySchema{
-		Blocks: []hcl.BlockHeaderSchema{{Type: "parameterized"}},
+	jobBlocksSchema = &hcl.BodySchema{
+		Blocks: []hcl.BlockHeaderSchema{{Type: "meta"}, {Type: "parameterized"}},
 	}
 
 	metaListsSchema = &hcl.BodySchema{
@@ -81,13 +84,16 @@ var (
 // Declaration is what a job's parameterized block says a submission may
 // supply. Parameterized is false for a job with no such block, which takes no
 // metadata at dispatch at all. Range is where meta_required is written, so a
-// message about a missing key points at the line that asked for it.
+// message about a missing key points at the line that asked for it. meta is
+// the job's meta block, whose values stand in for keys a submission leaves out.
 type Declaration struct {
 	Job           string
 	Parameterized bool
 	Required      []string
 	Optional      []string
 	Range         hcl.Range
+
+	meta *job.RawBlock
 }
 
 // Declared reads the first job's declaration from source, before anything is
@@ -127,8 +133,8 @@ func declarations(body hcl.Body) ([]Declaration, hcl.Diagnostics) {
 	return decls, diags
 }
 
-// declaration reads one job block's name and parameterized lists. A job with
-// no parameterized block declares nothing.
+// declaration reads one job block's name, meta block and parameterized lists.
+// A job with no parameterized block declares nothing.
 func declaration(block *hcl.Block) (Declaration, hcl.Diagnostics) {
 	var d Declaration
 
@@ -136,14 +142,23 @@ func declaration(block *hcl.Block) (Declaration, hcl.Diagnostics) {
 		d.Job = block.Labels[0]
 	}
 
-	params, _, diags := block.Body.PartialContent(parameterizedSchema)
-	if params == nil || len(params.Blocks) == 0 {
+	content, _, diags := block.Body.PartialContent(jobBlocksSchema)
+	if content == nil {
+		return d, diags
+	}
+
+	if metas := content.Blocks.OfType("meta"); len(metas) > 0 {
+		d.meta = &job.RawBlock{Body: metas[0].Body}
+	}
+
+	params := content.Blocks.OfType("parameterized")
+	if len(params) == 0 {
 		return d, diags
 	}
 
 	d.Parameterized = true
 
-	attrs, _, attrDiags := params.Blocks[0].Body.PartialContent(metaListsSchema)
+	attrs, _, attrDiags := params[0].Body.PartialContent(metaListsSchema)
 	diags = append(diags, attrDiags...)
 
 	if attrs == nil {
@@ -196,6 +211,19 @@ func stringList(attr *hcl.Attribute, diags *hcl.Diagnostics) []string {
 // -------------------------------------------------------------------------
 // CHECKING SUBMISSIONS
 // -------------------------------------------------------------------------
+
+// Metadata is what the job's ${meta.key} references read and its tasks receive:
+// the meta block, evaluated against supplied, with supplied laid over it.
+func (d *Declaration) Metadata(supplied map[string]string) (map[string]string, hcl.Diagnostics) {
+	meta, diags := d.meta.Attributes(EvalContext(supplied))
+	if meta == nil {
+		meta = make(map[string]string, len(supplied))
+	}
+
+	maps.Copy(meta, supplied)
+
+	return meta, diags
+}
 
 // References binds each declared key to its own ${meta.key} text, so a job
 // validates at register while an undeclared reference still fails.

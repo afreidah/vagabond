@@ -58,7 +58,7 @@ command = "go test ./..."
 `),
 	}
 
-	req, diags := NewRequest(task, nil, "", nil)
+	req, diags := NewRequest(task, nil, "")
 	if diags.HasErrors() {
 		t.Fatalf("building request failed: %s", diags.Error())
 	}
@@ -68,8 +68,8 @@ command = "go test ./..."
 	}
 }
 
-// An image referencing job metadata is evaluated against the context, since
-// the config block is left undecoded at parse time.
+// An image referencing job metadata is evaluated against the task's Vars,
+// since the config block is left undecoded at parse time.
 func TestNewRequestInterpolatesImage(t *testing.T) {
 	t.Parallel()
 
@@ -77,13 +77,12 @@ func TestNewRequestInterpolatesImage(t *testing.T) {
 		Name:   "test",
 		Driver: job.DriverContainer,
 		Config: configBlock(t, `image = "golang:${tag}"`),
+		Vars: &hcl.EvalContext{
+			Variables: map[string]cty.Value{"tag": cty.StringVal("1.27")},
+		},
 	}
 
-	ctx := &hcl.EvalContext{
-		Variables: map[string]cty.Value{"tag": cty.StringVal("1.27")},
-	}
-
-	req, diags := NewRequest(task, nil, "", ctx)
+	req, diags := NewRequest(task, nil, "")
 	if diags.HasErrors() {
 		t.Fatalf("building request failed: %s", diags.Error())
 	}
@@ -104,7 +103,7 @@ func TestNewRequestWithoutImage(t *testing.T) {
 		Config: configBlock(t, `handler = "main.handler"`),
 	}
 
-	req, diags := NewRequest(task, nil, "", nil)
+	req, diags := NewRequest(task, nil, "")
 	if diags.HasErrors() {
 		t.Fatalf("building request failed: %s", diags.Error())
 	}
@@ -118,7 +117,7 @@ func TestNewRequestWithoutImage(t *testing.T) {
 func TestNewRequestWithoutConfig(t *testing.T) {
 	t.Parallel()
 
-	req, diags := NewRequest(&job.Task{Name: "test"}, nil, "", nil)
+	req, diags := NewRequest(&job.Task{Name: "test"}, nil, "")
 	if diags.HasErrors() {
 		t.Fatalf("building request failed: %s", diags.Error())
 	}
