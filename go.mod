@@ -34,7 +34,7 @@ require (
 	github.com/zclconf/go-cty v1.20.0
 	golang.org/x/oauth2 v0.38.0
 	golang.org/x/sys v0.50.0
-	google.golang.org/grpc v1.86.0-dev // fix for GO-2026-6443; move to v1.85.0 when released
+	google.golang.org/grpc v1.87.0-dev // fix for GO-2026-6443; move to v1.85.0 when released
 	google.golang.org/protobuf v1.36.12
 )
 
@@ -55,7 +55,7 @@ require (
 	buf.build/go/standard v0.1.1-0.20260325175353-2b287e071df5 // indirect
 	cel.dev/cel-go v0.32.0 // indirect
 	cel.dev/expr v0.25.3 // indirect
-	cloud.google.com/go/compute/metadata v0.9.0 // indirect
+	cloud.google.com/go/compute/metadata v0.10.0 // indirect
 	connectrpc.com/connect v1.20.0 // indirect
 	connectrpc.com/otelconnect v0.9.0 // indirect
 	dario.cat/mergo v1.0.2 // indirect
