@@ -1,0 +1,237 @@
+{
+  "uid": "vagabond",
+  "title": "Vagabond",
+  "tags": ["vagabond"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "30s",
+  "time": {"from": "now-6h", "to": "now"},
+  "templating": {
+    "list": [
+      {
+        "type": "query",
+        "name": "job",
+        "label": "Job",
+        "description": "The scrape jobs of the servers and agents.",
+        "datasource": {"type": "prometheus", "uid": "prometheus"},
+        "query": {"query": "label_values(vagabond_build_info, job)", "refId": "job"},
+        "definition": "label_values(vagabond_build_info, job)",
+        "refresh": 2,
+        "includeAll": true,
+        "allValue": ".*",
+        "multi": true,
+        "sort": 1,
+        "current": {"text": "All", "value": "$__all"}
+      },
+      {
+        "type": "query",
+        "name": "instance",
+        "label": "Instance",
+        "datasource": {"type": "prometheus", "uid": "prometheus"},
+        "query": {"query": "label_values(vagabond_build_info{job=~\"$job\"}, instance)", "refId": "instance"},
+        "definition": "label_values(vagabond_build_info{job=~\"$job\"}, instance)",
+        "refresh": 2,
+        "includeAll": true,
+        "allValue": ".*",
+        "multi": true,
+        "sort": 1,
+        "current": {"text": "All", "value": "$__all"}
+      }
+    ]
+  },
+  "panels": [
+    {"id": 1, "type": "row", "title": "Overview", "collapsed": false, "gridPos": {"x": 0, "y": 0, "w": 24, "h": 1}, "panels": []},
+    {
+      "id": 2, "type": "stat", "title": "Builds", "gridPos": {"x": 0, "y": 1, "w": 4, "h": 4},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "options": {"reduceOptions": {"calcs": ["lastNotNull"]}, "textMode": "name"},
+      "targets": [{"expr": "count by (version) (vagabond_build_info{job=~\"$job\",instance=~\"$instance\"})", "legendFormat": "{{version}}", "instant": true}]
+    },
+    {
+      "id": 3, "type": "stat", "title": "Dispatches running", "gridPos": {"x": 4, "y": 1, "w": 5, "h": 4},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [{"expr": "sum(vagabond_dispatch_running{job=~\"$job\",instance=~\"$instance\"})", "legendFormat": "running"}]
+    },
+    {
+      "id": 4, "type": "stat", "title": "Dispatches finished (1h)", "gridPos": {"x": 9, "y": 1, "w": 5, "h": 4},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [{"expr": "sum(increase(vagabond_dispatch_finished_total{job=~\"$job\",instance=~\"$instance\"}[1h]))", "legendFormat": "finished"}]
+    },
+    {
+      "id": 5, "type": "stat", "title": "Unanswered (1h)", "gridPos": {"x": 14, "y": 1, "w": 5, "h": 4},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 1}]}}, "overrides": []},
+      "targets": [{"expr": "sum(increase(vagabond_dispatch_finished_total{job=~\"$job\",instance=~\"$instance\",state=\"unanswered\"}[1h])) or vector(0)", "legendFormat": "unanswered"}]
+    },
+    {
+      "id": 6, "type": "stat", "title": "Panics recovered (24h)", "gridPos": {"x": 19, "y": 1, "w": 5, "h": 4},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 1}]}}, "overrides": []},
+      "targets": [{"expr": "sum(increase(vagabond_panics_recovered_total{job=~\"$job\",instance=~\"$instance\"}[24h]))", "legendFormat": "panics"}]
+    },
+
+    {"id": 10, "type": "row", "title": "Dispatches", "collapsed": false, "gridPos": {"x": 0, "y": 5, "w": 24, "h": 1}, "panels": []},
+    {
+      "id": 11, "type": "timeseries", "title": "Dispatches finished by verdict", "gridPos": {"x": 0, "y": 6, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "ops"}, "overrides": []},
+      "targets": [{"expr": "sum by (state) (rate(vagabond_dispatch_finished_total{job=~\"$job\",instance=~\"$instance\"}[5m]))", "legendFormat": "{{state}}"}]
+    },
+    {
+      "id": 12, "type": "timeseries", "title": "Dispatch duration", "gridPos": {"x": 12, "y": 6, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "s"}, "overrides": []},
+      "targets": [
+        {"expr": "histogram_quantile(0.5, sum by (le) (rate(vagabond_dispatch_seconds_bucket{job=~\"$job\",instance=~\"$instance\"}[30m])))", "legendFormat": "p50"},
+        {"expr": "histogram_quantile(0.95, sum by (le) (rate(vagabond_dispatch_seconds_bucket{job=~\"$job\",instance=~\"$instance\"}[30m])))", "legendFormat": "p95"}
+      ]
+    },
+    {
+      "id": 13, "type": "timeseries", "title": "Attempts by provider and outcome", "gridPos": {"x": 0, "y": 14, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "ops"}, "overrides": []},
+      "targets": [{"expr": "sum by (provider, outcome) (rate(vagabond_attempt_total{job=~\"$job\",instance=~\"$instance\"}[5m]))", "legendFormat": "{{provider}} {{outcome}}"}]
+    },
+    {
+      "id": 14, "type": "timeseries", "title": "Admission rejections by reason", "gridPos": {"x": 12, "y": 14, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "ops"}, "overrides": []},
+      "targets": [{"expr": "sum by (provider, reason) (rate(vagabond_admission_rejections_total{job=~\"$job\",instance=~\"$instance\"}[5m]))", "legendFormat": "{{provider}} {{reason}}"}]
+    },
+
+    {"id": 20, "type": "row", "title": "Providers and quota", "collapsed": false, "gridPos": {"x": 0, "y": 22, "w": 24, "h": 1}, "panels": []},
+    {
+      "id": 21, "type": "state-timeline", "title": "Provider health", "gridPos": {"x": 0, "y": 23, "w": 8, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"mappings": [{"type": "value", "options": {"0": {"text": "unhealthy", "color": "red"}, "1": {"text": "healthy", "color": "green"}}}]}, "overrides": []},
+      "targets": [{"expr": "min by (provider) (vagabond_provider_healthy{job=~\"$job\",instance=~\"$instance\"} * vagabond_provider_enabled{job=~\"$job\",instance=~\"$instance\"})", "legendFormat": "{{provider}}"}]
+    },
+    {
+      "id": 22, "type": "timeseries", "title": "Provider call p95", "gridPos": {"x": 8, "y": 23, "w": 8, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "s"}, "overrides": []},
+      "targets": [{"expr": "histogram_quantile(0.95, sum by (le, provider, call) (rate(vagabond_provider_call_seconds_bucket{job=~\"$job\",instance=~\"$instance\",call!=\"capture_logs\"}[5m])))", "legendFormat": "{{provider}} {{call}}"}]
+    },
+    {
+      "id": 23, "type": "timeseries", "title": "Provider call errors", "gridPos": {"x": 16, "y": 23, "w": 8, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "ops"}, "overrides": []},
+      "targets": [{"expr": "sum by (provider, call, class) (rate(vagabond_provider_call_errors_total{job=~\"$job\",instance=~\"$instance\"}[5m]))", "legendFormat": "{{provider}} {{call}} {{class}}"}]
+    },
+    {
+      "id": 24, "type": "bargauge", "title": "Quota used", "gridPos": {"x": 0, "y": 31, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "options": {"displayMode": "gradient", "orientation": "horizontal", "reduceOptions": {"calcs": ["lastNotNull"]}},
+      "fieldConfig": {"defaults": {"unit": "percent", "min": 0, "max": 100, "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "yellow", "value": 75}, {"color": "red", "value": 90}]}}, "overrides": []},
+      "targets": [{"expr": "max by (provider, pool) (vagabond_quota_used{job=~\"$job\",instance=~\"$instance\"} / vagabond_quota_limit{job=~\"$job\",instance=~\"$instance\"}) * 100", "legendFormat": "{{provider}} {{pool}}", "instant": true}]
+    },
+    {
+      "id": 25, "type": "timeseries", "title": "Executions by provider and state", "gridPos": {"x": 12, "y": 31, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "ops"}, "overrides": []},
+      "targets": [{"expr": "sum by (provider, state) (rate(vagabond_execution_finished_total{job=~\"$job\",instance=~\"$instance\"}[5m]))", "legendFormat": "{{provider}} {{state}}"}]
+    },
+
+    {"id": 30, "type": "row", "title": "Nodes and agents", "collapsed": false, "gridPos": {"x": 0, "y": 39, "w": 24, "h": 1}, "panels": []},
+    {
+      "id": 31, "type": "timeseries", "title": "Nodes connected", "gridPos": {"x": 0, "y": 40, "w": 8, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [{"expr": "sum by (pool) (vagabond_nodes_connected{job=~\"$job\",instance=~\"$instance\"})", "legendFormat": "{{pool}}"}]
+    },
+    {
+      "id": 32, "type": "timeseries", "title": "Node CPU free", "gridPos": {"x": 8, "y": 40, "w": 8, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "none", "decimals": 0}, "overrides": []},
+      "targets": [{"expr": "max by (node) (vagabond_node_cpu_millicores{job=~\"$job\",instance=~\"$instance\",kind=\"free\"})", "legendFormat": "{{node}} millicores"}]
+    },
+    {
+      "id": 33, "type": "timeseries", "title": "Node memory free", "gridPos": {"x": 16, "y": 40, "w": 8, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "bytes"}, "overrides": []},
+      "targets": [{"expr": "max by (node) (vagabond_node_memory_bytes{job=~\"$job\",instance=~\"$instance\",kind=\"free\"})", "legendFormat": "{{node}}"}]
+    },
+    {
+      "id": 34, "type": "timeseries", "title": "Workloads per node", "gridPos": {"x": 0, "y": 48, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [{"expr": "max by (node) (vagabond_node_workloads{job=~\"$job\",instance=~\"$instance\"})", "legendFormat": "{{node}}"}]
+    },
+    {
+      "id": 35, "type": "timeseries", "title": "Agent failures", "gridPos": {"x": 12, "y": 48, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "ops"}, "overrides": []},
+      "targets": [
+        {"expr": "sum by (instance) (rate(vagabond_agent_connect_failures_total{job=~\"$job\",instance=~\"$instance\"}[5m]))", "legendFormat": "{{instance}} connect"},
+        {"expr": "sum by (instance) (rate(vagabond_agent_report_failures_total{job=~\"$job\",instance=~\"$instance\"}[5m]))", "legendFormat": "{{instance}} report"}
+      ]
+    },
+
+    {"id": 40, "type": "row", "title": "Store", "collapsed": false, "gridPos": {"x": 0, "y": 56, "w": 24, "h": 1}, "panels": []},
+    {
+      "id": 41, "type": "timeseries", "title": "Query p95", "gridPos": {"x": 0, "y": 57, "w": 8, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "s"}, "overrides": []},
+      "targets": [{"expr": "histogram_quantile(0.95, sum by (le, query) (rate(vagabond_store_query_seconds_bucket{job=~\"$job\",instance=~\"$instance\"}[5m])))", "legendFormat": "{{query}}"}]
+    },
+    {
+      "id": 42, "type": "timeseries", "title": "Query errors and write retries", "gridPos": {"x": 8, "y": 57, "w": 8, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "ops"}, "overrides": []},
+      "targets": [
+        {"expr": "sum by (query) (rate(vagabond_store_query_errors_total{job=~\"$job\",instance=~\"$instance\"}[5m]))", "legendFormat": "{{query}}"},
+        {"expr": "sum(rate(vagabond_store_write_retries_total{job=~\"$job\",instance=~\"$instance\"}[5m]))", "legendFormat": "write retries"}
+      ]
+    },
+    {
+      "id": 43, "type": "timeseries", "title": "Connections", "gridPos": {"x": 16, "y": 57, "w": 8, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [{"expr": "sum by (state) (vagabond_store_connections{job=~\"$job\",instance=~\"$instance\"})", "legendFormat": "{{state}}"}]
+    },
+
+    {"id": 50, "type": "row", "title": "Upkeep", "collapsed": false, "gridPos": {"x": 0, "y": 65, "w": 24, "h": 1}, "panels": []},
+    {
+      "id": 51, "type": "timeseries", "title": "Since each task last succeeded", "gridPos": {"x": 0, "y": 66, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "s"}, "overrides": []},
+      "targets": [{"expr": "time() - max by (task) (vagabond_upkeep_last_success_timestamp_seconds{job=~\"$job\",instance=~\"$instance\"})", "legendFormat": "{{task}}"}]
+    },
+    {
+      "id": 52, "type": "timeseries", "title": "Consecutive failures", "gridPos": {"x": 12, "y": 66, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [{"expr": "max by (task) (vagabond_upkeep_consecutive_failures{job=~\"$job\",instance=~\"$instance\"})", "legendFormat": "{{task}}"}]
+    },
+
+    {"id": 60, "type": "row", "title": "API", "collapsed": false, "gridPos": {"x": 0, "y": 74, "w": 24, "h": 1}, "panels": []},
+    {
+      "id": 61, "type": "timeseries", "title": "Requests by route and status", "gridPos": {"x": 0, "y": 75, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "reqps"}, "overrides": []},
+      "targets": [{"expr": "sum by (route, code) (rate(vagabond_http_requests_total{job=~\"$job\",instance=~\"$instance\"}[5m]))", "legendFormat": "{{route}} {{code}}"}]
+    },
+    {
+      "id": 62, "type": "timeseries", "title": "Request p95", "gridPos": {"x": 12, "y": 75, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "s"}, "overrides": []},
+      "targets": [{"expr": "histogram_quantile(0.95, sum by (le, route) (rate(vagabond_http_request_seconds_bucket{job=~\"$job\",instance=~\"$instance\",route!~\".*/logs\"}[5m])))", "legendFormat": "{{route}}"}]
+    },
+
+    {"id": 70, "type": "row", "title": "Go runtime", "collapsed": false, "gridPos": {"x": 0, "y": 83, "w": 24, "h": 1}, "panels": []},
+    {
+      "id": 71, "type": "timeseries", "title": "Goroutines", "gridPos": {"x": 0, "y": 84, "w": 8, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [{"expr": "go_goroutines{job=~\"$job\",instance=~\"$instance\"}", "legendFormat": "{{instance}}"}]
+    },
+    {
+      "id": 72, "type": "timeseries", "title": "Heap in use", "gridPos": {"x": 8, "y": 84, "w": 8, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "bytes"}, "overrides": []},
+      "targets": [{"expr": "go_memstats_heap_inuse_bytes{job=~\"$job\",instance=~\"$instance\"}", "legendFormat": "{{instance}}"}]
+    },
+    {
+      "id": 73, "type": "timeseries", "title": "CPU", "gridPos": {"x": 16, "y": 84, "w": 8, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "percentunit"}, "overrides": []},
+      "targets": [{"expr": "rate(process_cpu_seconds_total{job=~\"$job\",instance=~\"$instance\"}[5m])", "legendFormat": "{{instance}}"}]
+    }
+  ]
+}

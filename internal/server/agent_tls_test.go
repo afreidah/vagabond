@@ -73,7 +73,7 @@ func (h *tlsHarness) clientTLS(t *testing.T, ca *tlstest.CA, commonName string) 
 func (h *tlsHarness) register(t *testing.T, cfg *tls.Config, name string) error {
 	t.Helper()
 
-	session, err := agentrpc.Dial(t.Context(), h.address, cfg)
+	session, err := agentrpc.Dial(t.Context(), h.address, cfg, nil)
 	if err != nil {
 		return err
 	}

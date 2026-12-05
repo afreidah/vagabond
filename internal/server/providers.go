@@ -100,7 +100,7 @@ func (s *Server) disableProvider(_ http.ResponseWriter, r *http.Request) (any, e
 		return nil, err
 	}
 
-	s.logger.InfoContext(r.Context(), "provider disabled", "provider", name, "by", d.By)
+	s.tel.InfoContext(r.Context(), "provider disabled", "provider", name, "by", d.By)
 
 	return s.switched(r.Context(), name)
 }
@@ -125,7 +125,7 @@ func (s *Server) enableProvider(_ http.ResponseWriter, r *http.Request) (any, er
 		return nil, err
 	}
 
-	s.logger.InfoContext(r.Context(), "provider enabled", "provider", name, "by", caller(r))
+	s.tel.InfoContext(r.Context(), "provider enabled", "provider", name, "by", caller(r))
 
 	return s.switched(r.Context(), name)
 }

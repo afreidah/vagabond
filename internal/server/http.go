@@ -11,6 +11,7 @@
 package server
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -104,11 +105,11 @@ func (s *Server) failure(r *http.Request, err error) (int, api.Error) {
 	case errors.Is(err, jobs.ErrStopped), errors.Is(err, execution.ErrStale):
 		return http.StatusConflict, api.Error{Error: err.Error()}
 	case errors.Is(err, state.ErrUnavailable):
-		s.logger.WarnContext(r.Context(), "store unreachable", "method", r.Method, "path", r.URL.Path, "error", err)
+		s.tel.WarnContext(r.Context(), "store unreachable", "method", r.Method, "path", r.URL.Path, "error", err)
 
 		return http.StatusServiceUnavailable, api.Error{Error: err.Error()}
 	default:
-		s.logger.ErrorContext(r.Context(), "request failed", "method", r.Method, "path", r.URL.Path, "error", err)
+		s.tel.ErrorContext(r.Context(), "request failed", "method", r.Method, "path", r.URL.Path, "error", err)
 
 		return http.StatusInternalServerError, api.Error{Error: err.Error()}
 	}
@@ -183,7 +184,7 @@ func (s *Server) recoverRequests(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		started := &startedWriter{ResponseWriter: w}
 
-		defer panics.Catch(r.Context(), s.logger, r.Method+" "+r.URL.Path, func(error) {
+		defer panics.Catch(r.Context(), s.tel, r.Method+" "+r.URL.Path, func(error) {
 			if started.started {
 				panic(http.ErrAbortHandler)
 			}
@@ -221,17 +222,32 @@ func (w *startedWriter) Unwrap() http.ResponseWriter {
 	return w.ResponseWriter
 }
 
-// logRequests logs every request at debug level with its status and how long
-// it took.
-func (s *Server) logRequests(next http.Handler) http.Handler {
+// observeRequests serves every request under a server span named for its
+// route, counts it by route and status with how long it took, and logs it at
+// debug level. The health check is not traced, since whatever watches the
+// server asks it every few seconds.
+func (s *Server) observeRequests(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		started := time.Now()
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 
+		var end func(route string, status int)
+		if r.URL.Path != healthPath {
+			r, end = s.tel.StartRequest(r)
+		}
+
 		next.ServeHTTP(rec, r)
 
-		s.logger.DebugContext(r.Context(), "request",
-			"method", r.Method, "path", r.URL.Path, "status", rec.status, "duration", time.Since(started))
+		// The route table names the pattern on the request it routed
+		route, took := cmp.Or(r.Pattern, "unmatched"), time.Since(started)
+		if end != nil {
+			end(route, rec.status)
+		}
+
+		s.tel.Metrics.HTTP.Requests.WithLabelValues(route, strconv.Itoa(rec.status)).Inc()
+		s.tel.Metrics.HTTP.Duration.WithLabelValues(route).Observe(took.Seconds())
+		s.tel.DebugContext(r.Context(), "request",
+			"method", r.Method, "path", r.URL.Path, "status", rec.status, "duration", took)
 	})
 }
 

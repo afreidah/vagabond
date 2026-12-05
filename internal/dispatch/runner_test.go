@@ -20,14 +20,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
+
 	"github.com/afreidah/vagabond/internal/backoff"
 	"github.com/afreidah/vagabond/internal/execution"
 	"github.com/afreidah/vagabond/internal/job"
-	"github.com/afreidah/vagabond/internal/logging"
 	"github.com/afreidah/vagabond/internal/plugin"
 	"github.com/afreidah/vagabond/internal/quota"
 	"github.com/afreidah/vagabond/internal/state"
 	"github.com/afreidah/vagabond/internal/state/memory"
+	"github.com/afreidah/vagabond/internal/telemetry"
 	"github.com/afreidah/vagabond/internal/testkit"
 )
 
@@ -769,7 +771,8 @@ func TestSave_RetriedThroughAnOutage(t *testing.T) {
 
 	var out testkit.Buffer
 
-	d, store := flaky(reg, WithLogger(logging.New(&out, logging.Options{})))
+	tel := telemetry.Of(telemetry.NewLogger(&out, telemetry.Options{}), nil)
+	d, store := flaky(reg, WithTelemetry(tel))
 	store.failSaves.Store(3)
 
 	outcome, err := d.runTaskIn(t, containerTask(t, nil), nil)
@@ -785,6 +788,10 @@ func TestSave_RetriedThroughAnOutage(t *testing.T) {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("logged %q, want it to contain %q", out.String(), want)
 		}
+	}
+
+	if n := testutil.ToFloat64(tel.Metrics.Store.WriteRetries); n != 3 {
+		t.Errorf("counted %v write retries, want 3", n)
 	}
 }
 

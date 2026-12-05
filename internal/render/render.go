@@ -15,7 +15,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"maps"
 	"regexp"
 	"strings"
@@ -28,8 +27,8 @@ import (
 	"github.com/afreidah/vagabond/internal/execution"
 	"github.com/afreidah/vagabond/internal/identity"
 	"github.com/afreidah/vagabond/internal/job"
-	"github.com/afreidah/vagabond/internal/logging"
 	"github.com/afreidah/vagabond/internal/ptr"
+	"github.com/afreidah/vagabond/internal/telemetry"
 	"github.com/afreidah/vagabond/internal/vault"
 )
 
@@ -63,15 +62,15 @@ var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 // Renderer renders tasks' templates. Vault and keys are nil on a server with
 // no vault block, which still renders templates that read nothing from it.
 type Renderer struct {
-	vault  *vault.Client
-	keys   *identity.Keyring
-	logger *slog.Logger
+	vault *vault.Client
+	keys  *identity.Keyring
+	tel   *telemetry.Telemetry
 }
 
 // New is a renderer logging in to v with identities keys signs, logging a
-// token it could not revoke to logger under its own name.
-func New(v *vault.Client, keys *identity.Keyring, logger *slog.Logger) *Renderer {
-	return &Renderer{vault: v, keys: keys, logger: logging.Named(logger, "render")}
+// token it could not revoke through tel under its own name.
+func New(v *vault.Client, keys *identity.Keyring, tel *telemetry.Telemetry) *Renderer {
+	return &Renderer{vault: v, keys: keys, tel: tel.Named("render")}
 }
 
 // -------------------------------------------------------------------------
@@ -175,7 +174,7 @@ func (r *Renderer) revoke(ctx context.Context, session *vault.Session) {
 	defer cancel()
 
 	if err := session.Revoke(ctx); err != nil {
-		r.logger.WarnContext(ctx, "revoking a task's Vault token failed; it lasts until it expires", "error", err)
+		r.tel.WarnContext(ctx, "revoking a task's Vault token failed; it lasts until it expires", "error", err)
 	}
 }
 

@@ -149,7 +149,7 @@ func TestLease_PanicInRenewalLosesTheLease(t *testing.T) {
 	reg := newRegistry(&scriptedProvider{name: "a"})
 	d := New(reg, reg.ledger, &panickingRenewals{reg.executions}, WithLease(time.Minute, time.Millisecond))
 
-	l := d.hold(t.Context(), testkit.NewID(t), execution.Lease{Owner: "server", Epoch: 1})
+	l := d.hold(t.Context(), testkit.NewID(t), execution.Lease{Owner: "server", Epoch: 1}, time.Now())
 	defer l.release()
 
 	select {

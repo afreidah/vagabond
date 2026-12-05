@@ -106,7 +106,7 @@ func Open(t *testing.T, e *Engine) *postgres.Store {
 		t.Fatalf("%s: emptying tables: %v", e.Name, err)
 	}
 
-	store, err := postgres.Open(ctx, dsn)
+	store, err := postgres.Open(ctx, dsn, nil)
 	if err != nil {
 		t.Fatalf("%s: open: %v", e.Name, err)
 	}
@@ -138,7 +138,7 @@ func (e *Engine) ready(t *testing.T) string {
 
 // migrate applies every migration once, on a connection closed afterwards.
 func migrate(ctx context.Context, dsn string) error {
-	store, err := postgres.Open(ctx, dsn)
+	store, err := postgres.Open(ctx, dsn, nil)
 	if err != nil {
 		return fmt.Errorf("open: %w", err)
 	}

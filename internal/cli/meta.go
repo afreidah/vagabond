@@ -20,10 +20,12 @@ import (
 	"strings"
 	"syscall"
 	"text/tabwriter"
+	"time"
 
 	"github.com/hashicorp/cli"
 
 	"github.com/afreidah/vagabond/internal/api"
+	"github.com/afreidah/vagabond/internal/telemetry"
 )
 
 // -------------------------------------------------------------------------
@@ -187,6 +189,56 @@ func (m *Meta) FlagSet(name string) *flag.FlagSet {
 // that waits on a run, a stream or a daemon until told to stop.
 func interruptible() (context.Context, context.CancelFunc) {
 	return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+}
+
+// flushTimeout bounds sending the spans still batched when a command stops.
+const flushTimeout = 5 * time.Second
+
+// telemetryHelp describes the metrics and tracing flags the server and agent
+// share, after their own logging flags.
+const telemetryHelp = `
+  -telemetry-bind <addr>
+    Serve Prometheus metrics at /metrics on this address, apart from every
+    other listener. Off by default.
+
+  -pprof
+    Serve Go's profiles under /debug/pprof/ on the -telemetry-bind address
+    too. Off by default.
+
+  -trace-endpoint <url>
+    Send traces to this OTLP gRPC collector, such as
+    http://tempo.service.consul:4317: http:// sends plain text and https://
+    TLS. Off by default.
+
+  -trace-sample-rate <rate>
+    The share of traces kept, from 0 to 1. Defaults to 1.
+`
+
+// startTelemetry builds what opts describe for service, logging to ErrStream,
+// and serves its metrics until ctx ends. The function returned sends the
+// spans still batched, which the command defers.
+func (m *Meta) startTelemetry(
+	ctx context.Context, opts telemetry.Options, service string,
+) (*telemetry.Telemetry, func(), error) {
+	tel, err := telemetry.New(ctx, m.ErrStream, opts, service)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	flush := func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), flushTimeout)
+		defer cancel()
+
+		_ = tel.Shutdown(ctx)
+	}
+
+	if err := tel.Listen(ctx); err != nil {
+		flush()
+
+		return nil, nil, err
+	}
+
+	return tel, flush, nil
 }
 
 // -------------------------------------------------------------------------

@@ -73,7 +73,7 @@ func (p *Proxy) Open(t *testing.T, e *Engine) *postgres.Store {
 		t.Fatalf("%s: emptying tables: %v", e.Name, err)
 	}
 
-	store, err := postgres.Open(ctx, p.dsn)
+	store, err := postgres.Open(ctx, p.dsn, nil)
 	if err != nil {
 		t.Fatalf("%s: open through the proxy: %v", e.Name, err)
 	}

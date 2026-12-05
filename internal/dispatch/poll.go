@@ -102,7 +102,7 @@ func (d *Dispatcher) submit(
 
 	task = task.WithRendered(rendered)
 
-	sub, err := authorized(ctx, d, provider, func() (plugin.Submission, error) {
+	sub, err := authorized(ctx, d, provider, "submit", func(ctx context.Context) (plugin.Submission, error) {
 		return provider.Submit(ctx, rec.ID, task)
 	})
 

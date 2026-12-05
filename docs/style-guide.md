@@ -2,7 +2,7 @@
 title: "Style Guide"
 seoTitle: "Go Style Guide for Contributors"
 linkTitle: "Style guide"
-description: "Vagabond's Go conventions: comment and file-header format, package layout, architectural boundaries, error handling, testing, and branch naming."
+description: "Vagabond's Go conventions: comment and file-header format, package layout, architectural boundaries, error handling, telemetry, testing, and branch naming."
 weight: 710
 ---
 
@@ -25,6 +25,7 @@ where Vagabond's architecture differs, the rule differs with it.
 - [Interface Design](#interface-design)
 - [Architectural Boundaries](#architectural-boundaries)
 - [Error Handling](#error-handling)
+- [Telemetry](#telemetry)
 - [Testing](#testing)
 - [Code Style](#code-style)
 - [Branch Naming](#branch-naming)
@@ -354,6 +355,47 @@ returned across a package boundary wraps its cause with `%w`.
 
 Background workers log and continue rather than crashing. Individual item
 failures are logged at warn level and skipped; the batch proceeds.
+
+---
+
+## Telemetry
+
+A component takes a `*telemetry.Telemetry` where it would take a logger, and
+names itself with `Named` in its constructor. It logs, traces and counts
+through that one value; nothing reaches for a global tracer or the default
+Prometheus registry, so a test builds its own with `telemetry.Of` and reads
+back what was logged, traced and counted.
+
+**Log lines** follow [Logging](logging.md#writing-log-lines): fixed messages,
+snake_case keys from its table, and identity on the context with
+`telemetry.With` where the unit of work starts.
+
+**Metrics:**
+
+- Named `vagabond_<area>_<noun>`. A counter ends `_total`; a value in a unit
+  ends with the unit, in its base form: `_seconds`, `_bytes`
+- Defined in `internal/telemetry/metrics_<area>.go`, as a field of that
+  area's struct, and counted at the call site:
+  `tel.Metrics.Dispatch.Finished.WithLabelValues(state).Inc()`
+- No label holds an ID, a path or anything else without a small fixed set of
+  values: a dispatch or execution ID makes a series per run
+- A value something else already holds, such as a node's room, is a
+  `GaugeSet` read when scraped, never copied into a gauge
+- A new family goes in [Telemetry](telemetry.md#metrics) in the same change
+
+**Spans:**
+
+- Started with `telemetry.Run`, `RunErr` or `Start`, named `<area>.<step>`:
+  `provider.submit`, `vault.login`, `store.<query>`
+- An outbound call sets `Op.Peer` to the service it calls, which makes the
+  span a client span carrying `peer.service`
+- Work that outlives the request that started it, such as a dispatch, sets
+  `Op.Root` and starts a trace of its own, linked to the request's
+- Housekeeping that repeats for a whole run without being one of its steps,
+  such as storing output or renewing the lease, runs on `telemetry.Untraced`,
+  so the trace holds the run's steps
+- Attributes are `telemetry.Attr*`, each the log key of the same value under
+  `vagabond.`
 
 ---
 

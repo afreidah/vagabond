@@ -19,13 +19,15 @@ import (
 	"fmt"
 	"sync"
 
+	"go.opentelemetry.io/otel/attribute"
+
 	"github.com/afreidah/vagabond/internal/backoff"
 	"github.com/afreidah/vagabond/internal/execution"
 	"github.com/afreidah/vagabond/internal/job"
-	"github.com/afreidah/vagabond/internal/logging"
 	"github.com/afreidah/vagabond/internal/panics"
 	"github.com/afreidah/vagabond/internal/plugin"
 	"github.com/afreidah/vagabond/internal/quota"
+	"github.com/afreidah/vagabond/internal/telemetry"
 )
 
 // -------------------------------------------------------------------------
@@ -60,6 +62,7 @@ type runner struct {
 
 	answered chan answer
 	once     sync.Once
+	failed   error // the error the first answer carried, which ends the execution's span
 }
 
 // newRunner builds a runner for rec under l.
@@ -67,11 +70,27 @@ func (d *Dispatcher) newRunner(provider plugin.Provider, l *lease, rec *executio
 	return &runner{d: d, provider: provider, lease: l, rec: *rec, answered: make(chan answer, 1)}
 }
 
-// start runs the runner in the background, counted against its lease, on ctx
-// naming its execution on every line logged with it, and returns it.
+// start runs the runner in the background, counted against its lease, under
+// a span for the execution, on ctx naming the execution, its task, provider,
+// node and attempt on every line logged with it, and returns it.
 func (r *runner) start(ctx context.Context) *runner {
-	ctx = logging.With(ctx, "execution_id", r.rec.ID)
-	r.lease.runners.Go(func() { r.run(ctx) })
+	fields := []any{"execution_id", r.rec.ID, "task", r.rec.Task, "provider", r.rec.Provider, "attempt", r.rec.Attempt}
+	attrs := []attribute.KeyValue{
+		telemetry.AttrExecutionID.String(r.rec.ID.String()), telemetry.AttrTask.String(r.rec.Task),
+		telemetry.AttrProvider.String(r.rec.Provider), telemetry.AttrAttempt.Int(r.rec.Attempt),
+	}
+
+	if r.rec.Node != "" {
+		fields, attrs = append(fields, "node", r.rec.Node), append(attrs, telemetry.AttrNode.String(r.rec.Node))
+	}
+
+	ctx, end := r.d.tel.Start(telemetry.With(ctx, fields...), telemetry.Op{Name: "execution", Attrs: attrs})
+
+	r.lease.runners.Go(func() {
+		defer func() { end(r.failed) }()
+
+		r.run(ctx)
+	})
 
 	return r
 }
@@ -90,7 +109,7 @@ func (r *runner) wait() answer {
 // provider stops when ctx ends or the dispatch is cancelled; the steps after
 // it run however the run ends. A panic fails the execution as internal.
 func (r *runner) run(ctx context.Context) {
-	defer panics.Catch(ctx, r.d.logger, "execution", func(err error) { r.panicked(ctx, err) })
+	defer panics.Catch(ctx, r.d.tel, "execution", func(err error) { r.panicked(ctx, err) })
 
 	work := context.WithoutCancel(ctx)
 
@@ -406,12 +425,19 @@ func (r *runner) verdict() *answer {
 	return out
 }
 
-// finish settles the execution's quota and releases what its provider left
-// behind. ran is false when the steps before stopped early, which leaves both
-// to a runner that holds the lease.
+// finish counts the execution's end and run time, settles its quota and
+// releases what its provider left behind. ran is false when the steps before
+// stopped early, which leaves all three to a runner that holds the lease.
 func (r *runner) finish(work context.Context, ran bool) error {
 	if !ran {
 		return nil
+	}
+
+	r.d.tel.Metrics.Dispatch.Executions.WithLabelValues(r.rec.Provider, string(r.rec.State)).Inc()
+
+	if !r.rec.StartedAt.IsZero() {
+		took := execution.Elapsed(r.rec.StartedAt, r.rec.EndedAt)
+		r.d.tel.Metrics.Dispatch.RunTime.WithLabelValues(r.rec.Provider).Observe(took.Seconds())
 	}
 
 	if err := r.settle(work); err != nil {
@@ -456,7 +482,9 @@ func (r *runner) release(work context.Context) error {
 	if releaser, ok := r.provider.(plugin.Releaser); ok {
 		for n := 0; ; n++ {
 			err := boundedErr(work, func(ctx context.Context) error {
-				return authorizedErr(ctx, r.d, r.provider, func() error { return releaser.Release(ctx, r.rec.ID) })
+				return authorizedErr(ctx, r.d, r.provider, "release", func(ctx context.Context) error {
+					return releaser.Release(ctx, r.rec.ID)
+				})
 			})
 			if err == nil || errors.Is(err, plugin.ErrUnknownExecution) {
 				break
@@ -466,7 +494,7 @@ func (r *runner) release(work context.Context) error {
 				return ErrLeaseLost
 			}
 
-			r.d.logger.WarnContext(work, "releasing provider leftovers failed, retrying", "error", err)
+			r.d.tel.WarnContext(work, "releasing provider leftovers failed, retrying", "error", err)
 
 			if err := r.d.sleep(work, backoff.Exponential(persistRetry, persistRetryMax, n)); err != nil {
 				return err
@@ -515,7 +543,7 @@ func (r *runner) unconfigured(work context.Context) error {
 // stands. Later answers are dropped.
 func (r *runner) answer(a *answer) {
 	r.once.Do(func() {
-		a.rec = r.rec
+		a.rec, r.failed = r.rec, a.err
 		r.answered <- *a
 	})
 }
@@ -533,7 +561,7 @@ func (r *runner) panicked(ctx context.Context, err error) {
 // recordTimeout however ctx stands, and only logs a panic of its own. A
 // record already terminal keeps its verdict.
 func (r *runner) recordPanic(ctx context.Context) {
-	defer panics.Catch(ctx, r.d.logger, "recording a panicked execution", nil)
+	defer panics.Catch(ctx, r.d.tel, "recording a panicked execution", nil)
 
 	if r.rec.To(execution.StateFailed, r.d.now()) != nil {
 		return
@@ -567,7 +595,9 @@ func (r *runner) save(work context.Context) error {
 // callTimeout.
 func (r *runner) cancel(work context.Context) {
 	_ = boundedErr(work, func(ctx context.Context) error {
-		return authorizedErr(ctx, r.d, r.provider, func() error { return r.provider.Cancel(ctx, r.rec.ID) })
+		return authorizedErr(ctx, r.d, r.provider, "cancel", func(ctx context.Context) error {
+			return r.provider.Cancel(ctx, r.rec.ID)
+		})
 	})
 }
 

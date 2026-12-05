@@ -5,7 +5,8 @@
 //
 // One Vault, its CA, its JWT auth mount and the default role: a login with a
 // task's signed identity, reads as that login, and its revocation. Errors name
-// what was asked and Vault's status, never what Vault returned.
+// what was asked and Vault's status, never what Vault returned. Each call is
+// a client span calling Vault.
 // -------------------------------------------------------------------------------
 
 package vault
@@ -23,6 +24,7 @@ import (
 	"github.com/hashicorp/vault/api"
 
 	"github.com/afreidah/vagabond/internal/config"
+	"github.com/afreidah/vagabond/internal/telemetry"
 	"github.com/afreidah/vagabond/internal/tlsconfig"
 )
 
@@ -48,17 +50,20 @@ type Client struct {
 	transport *http.Transport
 	mount     string
 	role      string
+	tel       *telemetry.Telemetry
 }
 
 // Session is one task's login, which reads as the token Vault issued it until
 // Revoke.
 type Session struct {
 	api *api.Client
+	tel *telemetry.Telemetry
 }
 
 // New is a client for the Vault cfg names, verified against cfg's CA or the
-// system's roots. Nothing is read from VAULT_* variables.
-func New(cfg *config.VaultBlock) (*Client, error) {
+// system's roots, tracing its calls through tel. Nothing is read from VAULT_*
+// variables.
+func New(cfg *config.VaultBlock, tel *telemetry.Telemetry) (*Client, error) {
 	tlsCfg, err := tlsconfig.Client(cfg.CA, "", "", "")
 	if err != nil {
 		return nil, fmt.Errorf("vault ca: %w", err)
@@ -67,7 +72,7 @@ func New(cfg *config.VaultBlock) (*Client, error) {
 	transport := cleanhttp.DefaultPooledTransport()
 	transport.TLSClientConfig = tlsCfg
 
-	c := &Client{address: cfg.Address, transport: transport, mount: cfg.AuthMount(), role: cfg.Role}
+	c := &Client{address: cfg.Address, transport: transport, mount: cfg.AuthMount(), role: cfg.Role, tel: tel}
 
 	// Building one library client checks the address and VAULT_* now, not at a task's submit; nothing is sent
 	if _, err := c.connect(""); err != nil {
@@ -97,7 +102,9 @@ func (c *Client) Login(ctx context.Context, jwt, role string) (*Session, error) 
 
 	path := "auth/" + c.mount + "/login"
 
-	login, err := anonymous.Logical().WriteWithContext(ctx, path, data)
+	login, err := telemetry.Run(ctx, c.tel, call("vault.login"), func(ctx context.Context) (*api.Secret, error) {
+		return anonymous.Logical().WriteWithContext(ctx, path, data)
+	})
 	if err != nil {
 		return nil, failure("logging in at "+path, err)
 	}
@@ -111,13 +118,15 @@ func (c *Client) Login(ctx context.Context, jwt, role string) (*Session, error) 
 		return nil, err
 	}
 
-	return &Session{api: session}, nil
+	return &Session{api: session, tel: c.tel}, nil
 }
 
 // Read returns the secret at path as Vault answers it. Nothing at the path is
 // an error, so a template never renders an empty value by mistake.
 func (s *Session) Read(ctx context.Context, path string) (*api.Secret, error) {
-	secret, err := s.api.Logical().ReadWithContext(ctx, path)
+	secret, err := telemetry.Run(ctx, s.tel, call("vault.read"), func(ctx context.Context) (*api.Secret, error) {
+		return s.api.Logical().ReadWithContext(ctx, path)
+	})
 	if err != nil {
 		return nil, failure("reading "+path, err)
 	}
@@ -132,11 +141,19 @@ func (s *Session) Read(ctx context.Context, path string) (*api.Secret, error) {
 // Revoke revokes the session's token, so it is good for no longer than the
 // render that needed it.
 func (s *Session) Revoke(ctx context.Context) error {
-	if err := s.api.Auth().Token().RevokeSelfWithContext(ctx, ""); err != nil {
+	err := telemetry.RunErr(ctx, s.tel, call("vault.revoke"), func(ctx context.Context) error {
+		return s.api.Auth().Token().RevokeSelfWithContext(ctx, "")
+	})
+	if err != nil {
 		return failure("revoking the task's Vault token", err)
 	}
 
 	return nil
+}
+
+// call is the span of a call to Vault named name.
+func call(name string) telemetry.Op {
+	return telemetry.Op{Name: name, Peer: "vault"}
 }
 
 // -------------------------------------------------------------------------

@@ -29,10 +29,9 @@ import (
 // CONSTANTS
 // -------------------------------------------------------------------------
 
-const (
-	launchInterval = time.Minute // the longest a pass waits, to see jobs registered elsewhere
-	launchTask     = "launching periodic jobs"
-)
+// launchInterval is the longest a pass waits, to see jobs registered
+// elsewhere.
+const launchInterval = time.Minute
 
 // -------------------------------------------------------------------------
 // PASSES
@@ -115,7 +114,7 @@ func (s *Server) launchScheduled(ctx context.Context, j *jobs.Job, now time.Time
 	}
 
 	// On a logger, not ctx: the dispatch it launches puts the job on its own lines
-	logger := s.logger.With("namespace", j.Namespace, "job", j.Name, "job_version", j.Version)
+	logger := s.tel.With("namespace", j.Namespace, "job", j.Name, "job_version", j.Version)
 
 	if ptr.Deref(j.Periodic.ProhibitOverlap) {
 		running, err := s.executions.RunningDispatch(ctx, j.Namespace, j.Name)

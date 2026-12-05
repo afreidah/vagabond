@@ -32,6 +32,7 @@ import (
 	"github.com/afreidah/vagabond/internal/backoff"
 	"github.com/afreidah/vagabond/internal/state"
 	db "github.com/afreidah/vagabond/internal/state/postgres/sqlc"
+	"github.com/afreidah/vagabond/internal/telemetry"
 )
 
 // -------------------------------------------------------------------------
@@ -68,7 +69,8 @@ type Store struct {
 
 // Open connects and verifies the connection before returning, so a bad DSN is
 // an error at startup rather than a dispatch failing for no visible reason.
-func Open(ctx context.Context, dsn string) (*Store, error) {
+// Every query is timed and traced through tel, which keeps nothing when nil.
+func Open(ctx context.Context, dsn string, tel *telemetry.Telemetry) (*Store, error) {
 	cfg, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
 		return nil, fmt.Errorf("parse dsn: %w", err)
@@ -78,10 +80,15 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
 		cfg.ConnConfig.ConnectTimeout = connectTimeout
 	}
 
+	tel = tel.Named("store")
+	cfg.ConnConfig.Tracer = queryTracer{tel}
+
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("connect: %w", err)
 	}
+
+	watchPool(pool, tel)
 
 	if err := pool.Ping(ctx); err != nil {
 		pool.Close()

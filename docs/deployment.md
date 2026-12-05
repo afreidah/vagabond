@@ -75,6 +75,8 @@ vagabond server -config /etc/vagabond.d
 | `-dev` | off | Keep everything in memory; the `store` block is ignored |
 | `-log-level <level>` | `info` | `debug`, `info`, `warn` or `error` |
 | `-log-json` | off | Write each log line as JSON |
+| `-telemetry-bind <addr>` | off | Serve Prometheus metrics at `/metrics` |
+| `-trace-endpoint <url>` | off | Send traces to an OTLP gRPC collector |
 
 Full flag reference: [CLI](cli.md).
 
@@ -595,3 +597,19 @@ message, its level and its fields are in [Logging](logging.md).
 Startup errors, configuration diagnostics, and the `Some providers did not
 answer` and `-dev` warnings are printed as plain text on standard error before
 the structured log starts, in either format.
+
+## Metrics and traces
+
+`-telemetry-bind` serves Prometheus metrics at `/metrics` on an address of
+its own, which takes no API token or client certificate, so bind it where
+only Prometheus reaches it. `-trace-endpoint` sends traces to an OTLP gRPC
+collector such as Tempo. Both commands take both, and every line logged under
+a span carries its `trace_id`, so a trace leads to its log lines.
+
+```bash
+vagabond server -config /etc/vagabond.d -log-json \
+  -telemetry-bind 0.0.0.0:9464 -trace-endpoint http://tempo.service.consul:4317
+```
+
+Every metric, the spans a dispatch makes, sampling, pprof and the Grafana
+dashboard in `grafana/vagabond.json` are in [Telemetry](telemetry.md).

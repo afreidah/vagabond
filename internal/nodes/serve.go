@@ -19,13 +19,11 @@ import (
 	"net"
 	"time"
 
-	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
 	"github.com/afreidah/vagabond/internal/agentrpc"
 	"github.com/afreidah/vagabond/internal/backoff"
-	"github.com/afreidah/vagabond/internal/panics"
 )
 
 // -------------------------------------------------------------------------
@@ -62,7 +60,7 @@ func (c *Conns) Serve(ctx context.Context, listener net.Listener, unwanted Unwan
 		c.CloseAll()
 	}()
 
-	c.logger.InfoContext(ctx, "serving agents", "listen_addr", listener.Addr().String())
+	c.tel.InfoContext(ctx, "serving agents", "listen_addr", listener.Addr().String())
 
 	failures := 0
 
@@ -82,7 +80,7 @@ func (c *Conns) Serve(ctx context.Context, listener net.Listener, unwanted Unwan
 			return fmt.Errorf("agent listener closed: %w", err)
 		}
 
-		c.logger.WarnContext(ctx, "accepting agent connections failed, retrying", "error", err)
+		c.tel.WarnContext(ctx, "accepting agent connections failed, retrying", "error", err)
 
 		if backoff.Sleep(ctx, backoff.Exponential(acceptRetry, acceptRetryMax, failures)) != nil {
 			return nil
@@ -97,22 +95,19 @@ func (c *Conns) Serve(ctx context.Context, listener net.Listener, unwanted Unwan
 func (c *Conns) handle(ctx context.Context, conn net.Conn, e *endpoint) {
 	// A peer that never finishes the TLS handshake is dropped, not held open.
 	handshake, cancel := context.WithTimeout(ctx, handshakeTimeout)
-	session, err := agentrpc.Accept(handshake, conn)
+	session, err := agentrpc.Accept(handshake, conn, c.tel)
 
 	cancel()
 
 	if err != nil {
-		c.logger.WarnContext(ctx, "agent connection failed", "remote_addr", conn.RemoteAddr().String(), "error", err)
+		c.tel.WarnContext(ctx, "agent connection failed", "remote_addr", conn.RemoteAddr().String(), "error", err)
 
 		return
 	}
 
 	// The agent calls this endpoint down the session it opened; a handler's panic answers Internal.
 	e.session = session
-	srv := grpc.NewServer(
-		grpc.ChainUnaryInterceptor(panics.UnaryServerInterceptor(c.logger)),
-		grpc.ChainStreamInterceptor(panics.StreamServerInterceptor(c.logger)),
-	)
+	srv := agentrpc.NewServer(c.tel)
 	agentrpc.RegisterNodeServer(srv, e)
 
 	go func() { _ = session.Serve(srv) }()
@@ -121,7 +116,7 @@ func (c *Conns) handle(ctx context.Context, conn net.Conn, e *endpoint) {
 	srv.Stop()
 
 	for _, name := range c.Remove(session) {
-		c.logger.WarnContext(ctx, "node disconnected", "node", name)
+		c.tel.WarnContext(ctx, "node disconnected", "node", name)
 	}
 }
 
@@ -155,7 +150,7 @@ func (e *endpoint) Register(
 
 	// Only a node arriving is worth a log line; its periodic reports are not.
 	if !known {
-		e.conns.logger.InfoContext(ctx, "node registered",
+		e.conns.tel.InfoContext(ctx, "node registered",
 			"node", req.GetName(), "pool", req.GetPool(), "remote_addr", e.session.RemoteAddr().String(),
 			"cpu", req.GetCapacity().GetCpu(), "memory", req.GetCapacity().GetMemory(),
 			"held", len(req.GetHeld()))
