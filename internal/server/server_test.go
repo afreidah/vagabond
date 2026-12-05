@@ -18,23 +18,28 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/afreidah/vagabond/internal/api"
 	"github.com/afreidah/vagabond/internal/config"
 	"github.com/afreidah/vagabond/internal/execution"
 	"github.com/afreidah/vagabond/internal/job"
 	"github.com/afreidah/vagabond/internal/ledger"
-	"github.com/afreidah/vagabond/internal/logging"
 	"github.com/afreidah/vagabond/internal/plugin"
 	"github.com/afreidah/vagabond/internal/registry"
 	"github.com/afreidah/vagabond/internal/state"
 	"github.com/afreidah/vagabond/internal/state/memory"
+	"github.com/afreidah/vagabond/internal/telemetry"
 	"github.com/afreidah/vagabond/internal/testkit"
 )
 
@@ -191,9 +196,20 @@ func newHarness(t *testing.T) *harness {
 	return loggedHarness(t, nil)
 }
 
-// loggedHarness is newHarness with the server logging to logger, built with
-// opts.
-func loggedHarness(t *testing.T, logger *slog.Logger, opts ...Option) *harness {
+// jsonTelemetry logs JSON lines to out and keeps its spans in spans, when
+// spans is not nil.
+func jsonTelemetry(out io.Writer, spans *tracetest.SpanRecorder) *telemetry.Telemetry {
+	var provider trace.TracerProvider
+	if spans != nil {
+		provider = sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans))
+	}
+
+	return telemetry.Of(telemetry.NewLogger(out, telemetry.Options{JSON: true}), provider)
+}
+
+// loggedHarness is newHarness with the server logging, tracing and counting
+// through tel, built with opts.
+func loggedHarness(t *testing.T, tel *telemetry.Telemetry, opts ...Option) *harness {
 	t.Helper()
 
 	reg, led := fixtures(t)
@@ -201,7 +217,7 @@ func loggedHarness(t *testing.T, logger *slog.Logger, opts ...Option) *harness {
 	executions := memory.NewExecutions()
 	providers := memory.NewProviders()
 
-	s := New(reg, led, executions, jobStore, providers, logger, opts...)
+	s := New(reg, led, executions, jobStore, providers, tel, opts...)
 	s.followPoll = 10 * time.Millisecond
 
 	srv := httptest.NewServer(s.Handler())
@@ -652,27 +668,20 @@ func (h *harness) ran(t *testing.T) api.Execution {
 }
 
 // A dispatch's lines name it from the context it runs on, the server's own
-// line about how it finished included.
-func TestDispatch_LinesNameTheDispatch(t *testing.T) {
+// line about how it finished included, with the trace it ran under. That
+// trace is the dispatch's own, linked to the request that started it, with
+// its task, execution and submit under it, and the run is counted.
+func TestDispatch_Telemetry(t *testing.T) {
 	var out testkit.Buffer
 
-	h := loggedHarness(t, logging.New(&out, logging.Options{JSON: true}))
+	spans := tracetest.NewSpanRecorder()
+	tel := jsonTelemetry(&out, spans)
+	h := loggedHarness(t, tel)
 	exec := h.ran(t)
 
-	var finished map[string]any
+	finished := logLine(t, &out, "dispatch finished")
 
-	testkit.Eventually(t, 5*time.Second, "the dispatch finished line", func() bool {
-		for line := range strings.Lines(out.String()) {
-			var fields map[string]any
-			if json.Unmarshal([]byte(line), &fields) == nil && fields["msg"] == "dispatch finished" {
-				finished = fields
-
-				return true
-			}
-		}
-
-		return false
-	})
+	testkit.Eventually(t, 5*time.Second, "the dispatch's span", func() bool { return endedSpan(spans, "dispatch") != nil })
 
 	want := map[string]any{
 		"component": "server", "dispatch_id": exec.DispatchID, "namespace": "default", "job": "hello",
@@ -684,6 +693,72 @@ func TestDispatch_LinesNameTheDispatch(t *testing.T) {
 			t.Errorf("%s = %v, want %v in %v", key, finished[key], value, finished)
 		}
 	}
+
+	root := endedSpan(spans, "dispatch")
+	traceID := root.SpanContext().TraceID()
+
+	if finished["trace_id"] != traceID.String() {
+		t.Errorf("trace_id = %v, want the dispatch's %s", finished["trace_id"], traceID)
+	}
+
+	if links := root.Links(); len(links) != 1 || links[0].SpanContext.TraceID() == traceID {
+		t.Errorf("links = %+v, want one to the request's own trace", links)
+	}
+
+	for _, name := range []string{"task", "execution", "provider.submit"} {
+		if span := endedSpan(spans, name); span == nil || span.SpanContext().TraceID() != traceID {
+			t.Errorf("span %s = %v, want it in the dispatch's trace", name, span)
+		}
+	}
+
+	counted := map[string]prometheus.Collector{
+		"dispatches succeeded": tel.Metrics.Dispatch.Finished.WithLabelValues("succeeded"),
+		"executions succeeded": tel.Metrics.Dispatch.Executions.WithLabelValues(exec.Provider, "succeeded"),
+		"answered attempts":    tel.Metrics.Dispatch.Attempts.WithLabelValues(exec.Provider, "answered"),
+		"runs requested":       tel.Metrics.HTTP.Requests.WithLabelValues("POST /v1/jobs/run", "200"),
+	}
+
+	for what, c := range counted {
+		if n := testutil.ToFloat64(c); n != 1 {
+			t.Errorf("%s = %v, want 1", what, n)
+		}
+	}
+}
+
+// logLine waits for the JSON line out carries with message msg and returns its
+// fields.
+func logLine(t *testing.T, out *testkit.Buffer, msg string) map[string]any {
+	t.Helper()
+
+	var found map[string]any
+
+	testkit.Eventually(t, 5*time.Second, "the "+msg+" line", func() bool {
+		for line := range strings.Lines(out.String()) {
+			var fields map[string]any
+			if json.Unmarshal([]byte(line), &fields) == nil && fields["msg"] == msg {
+				found = fields
+
+				return true
+			}
+		}
+
+		return false
+	})
+
+	return found
+}
+
+// endedSpan returns the last span named name the recorder saw end, or nil.
+func endedSpan(spans *tracetest.SpanRecorder, name string) sdktrace.ReadOnlySpan {
+	var last sdktrace.ReadOnlySpan
+
+	for _, span := range spans.Ended() {
+		if span.Name() == name {
+			last = span
+		}
+	}
+
+	return last
 }
 
 // The listing is the namespace's newest first, cut at the limit and narrowed

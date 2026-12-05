@@ -13,8 +13,8 @@ package server
 import (
 	"context"
 
+	"github.com/afreidah/vagabond/internal/dispatch"
 	"github.com/afreidah/vagabond/internal/execution"
-	"github.com/afreidah/vagabond/internal/panics"
 )
 
 // claim takes over every dispatch whose lease lapsed and resumes each in the
@@ -35,27 +35,25 @@ func (s *Server) claim(ctx context.Context) error {
 	return nil
 }
 
-// resume takes a claimed dispatch to its end on its own context, which
-// outlives the server's so a shutdown leaves it to the next server rather
-// than cancelling its executions.
+// resume takes a claimed dispatch to its end in the background, on a context
+// that outlives the server's so a shutdown leaves it to the next server rather
+// than cancelling its executions, and counts it resumed.
 func (s *Server) resume(ctx context.Context, d *execution.Dispatch) {
-	runCtx, cancel := context.WithCancel(dispatchContext(ctx, d.ID, d.Namespace, d.Job, d.JobVersion))
-	s.track(d.ID, cancel)
+	origin := dispatch.Origin{Namespace: d.Namespace, Job: d.Job, JobVersion: d.JobVersion, Dispatch: d.ID}
 
-	s.logger.InfoContext(runCtx, "dispatch resumed", "epoch", d.Epoch)
+	s.background(ctx, "dispatch.resume", origin, func(ctx context.Context) error {
+		s.tel.Metrics.Dispatch.Resumed.Inc()
+		s.tel.InfoContext(ctx, "dispatch resumed", "epoch", d.Epoch)
 
-	go func() {
-		defer s.untrack(d.ID)
-		defer cancel()
-		defer panics.Catch(runCtx, s.logger, "resumed dispatch", nil)
-
-		state, reason, err := s.dispatcher.Resume(runCtx, d)
+		state, reason, err := s.dispatcher.Resume(ctx, d)
 		if err != nil {
-			s.logger.WarnContext(runCtx, "resuming the dispatch failed", "error", err)
+			s.tel.WarnContext(ctx, "resuming the dispatch failed", "error", err)
 
-			return
+			return err
 		}
 
-		s.logger.InfoContext(runCtx, "resumed dispatch finished", "state", state, "reason", reason)
-	}()
+		s.tel.InfoContext(ctx, "resumed dispatch finished", "state", state, "reason", reason)
+
+		return nil
+	})
 }

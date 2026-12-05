@@ -35,7 +35,7 @@ func TestNew_Refuses(t *testing.T) {
 
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			if _, err := New(&tt.cfg); err == nil || !strings.Contains(err.Error(), tt.want) {
+			if _, err := New(&tt.cfg, nil); err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Errorf("New() = %v, want an error mentioning %q", err, tt.want)
 			}
 		})
@@ -46,7 +46,7 @@ func TestNew_Refuses(t *testing.T) {
 func TestLogin_NoAnswer(t *testing.T) {
 	t.Parallel()
 
-	c, err := New(&config.VaultBlock{Address: "http://" + testkit.FreeAddress(t)})
+	c, err := New(&config.VaultBlock{Address: "http://" + testkit.FreeAddress(t)}, nil)
 	if err != nil {
 		t.Fatalf("New() = %v", err)
 	}

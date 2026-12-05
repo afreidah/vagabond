@@ -16,7 +16,6 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net"
 	"strings"
 	"time"
@@ -24,13 +23,13 @@ import (
 	"github.com/afreidah/vagabond/internal/config"
 	"github.com/afreidah/vagabond/internal/identity"
 	"github.com/afreidah/vagabond/internal/ledger"
-	"github.com/afreidah/vagabond/internal/logging"
 	"github.com/afreidah/vagabond/internal/nodes"
 	"github.com/afreidah/vagabond/internal/registry"
 	"github.com/afreidah/vagabond/internal/render"
 	"github.com/afreidah/vagabond/internal/server"
 	"github.com/afreidah/vagabond/internal/state/memory"
 	"github.com/afreidah/vagabond/internal/state/postgres"
+	"github.com/afreidah/vagabond/internal/telemetry"
 	"github.com/afreidah/vagabond/internal/tlsconfig"
 	"github.com/afreidah/vagabond/internal/vault"
 )
@@ -92,7 +91,7 @@ Server Options:
 
   -log-json
     Write each log line as JSON, for a log collector, in place of text.
-`
+` + telemetryHelp
 
 	return strings.TrimSpace(text)
 }
@@ -103,25 +102,30 @@ func (c *ServerCommand) Run(args []string) int {
 	var (
 		configPath string
 		dev        bool
-		logs       logging.Options
+		telOpts    telemetry.Options
 	)
 
 	flags := c.FlagSet("server")
 	flags.StringVar(&configPath, "config", "", "configuration file or directory")
 	flags.BoolVar(&dev, "dev", false, "keep every store in memory")
-	logs.Register(flags)
+	telOpts.Register(flags)
 
 	if _, ok := c.parse(flags, args, noArgs, c.Help()); !ok {
 		return ExitFailure
 	}
 
-	logger := logging.New(c.ErrStream, logs)
-
 	ctx, stop := interruptible()
 	defer stop()
 
+	tel, flush, err := c.startTelemetry(ctx, telOpts, "vagabond-server")
+	if err != nil {
+		return c.Errorf("%s", err)
+	}
+
+	defer flush()
+
 	// The server fills this as agents connect, and pool providers read it
-	conns := nodes.New(logger)
+	conns := nodes.New(tel)
 
 	reg, cfg, code := c.loadRegistry(ctx, configPath, conns)
 	if reg == nil {
@@ -134,7 +138,7 @@ func (c *ServerCommand) Run(args []string) int {
 
 	var srv *server.Server
 
-	opts, vaultClient, err := serverOptions(ctx, cfg, conns)
+	opts, vaultClient, err := serverOptions(ctx, cfg, conns, tel)
 	if err != nil {
 		return c.Errorf("%s", err)
 	}
@@ -145,7 +149,7 @@ func (c *ServerCommand) Run(args []string) int {
 			c.Ui.Warn("Running with -dev: the store block is ignored and everything is kept in memory.")
 		}
 
-		srv, err = devServer(ctx, reg, vaultClient, logger, opts...)
+		srv, err = devServer(ctx, reg, vaultClient, tel, opts...)
 
 	case cfg.Store == nil:
 		return c.Errorf("The server needs a store block, or -dev to keep everything in memory.")
@@ -153,7 +157,7 @@ func (c *ServerCommand) Run(args []string) int {
 	default:
 		var closeStore func()
 
-		srv, closeStore, err = storeServer(ctx, cfg.Store.DSN, reg, vaultClient, logger, opts...)
+		srv, closeStore, err = storeServer(ctx, cfg.Store.DSN, reg, vaultClient, tel, opts...)
 		if err == nil {
 			defer closeStore()
 		}
@@ -251,9 +255,11 @@ func (m *Meta) loadRegistry(
 
 // serverOptions are the server settings cfg gives, shared by every way a
 // server is built: its tokens, its agents, its tier mode and how output is
-// kept, and the Vault client its tasks log in through, nil without a vault
-// block.
-func serverOptions(ctx context.Context, cfg *config.File, conns *nodes.Conns) ([]server.Option, *vault.Client, error) {
+// kept, and the Vault client its tasks log in through, traced through tel,
+// nil without a vault block.
+func serverOptions(
+	ctx context.Context, cfg *config.File, conns *nodes.Conns, tel *telemetry.Telemetry,
+) ([]server.Option, *vault.Client, error) {
 	tokens, err := apiTokens(ctx, cfg.Tokens)
 	if err != nil {
 		return nil, nil, err
@@ -262,7 +268,7 @@ func serverOptions(ctx context.Context, cfg *config.File, conns *nodes.Conns) ([
 	var vaultClient *vault.Client
 
 	if v := cfg.Server.VaultConfig(); v != nil {
-		if vaultClient, err = vault.New(v); err != nil {
+		if vaultClient, err = vault.New(v, tel); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -277,39 +283,40 @@ func serverOptions(ctx context.Context, cfg *config.File, conns *nodes.Conns) ([
 
 // secretOptions render tasks' templates, and with a Vault client sign the
 // identities they log in with, using the keys kept in keys.
-func secretOptions(vaultClient *vault.Client, keys identity.Store, logger *slog.Logger) []server.Option {
+func secretOptions(vaultClient *vault.Client, keys identity.Store, tel *telemetry.Telemetry) []server.Option {
 	if vaultClient == nil {
-		return []server.Option{server.WithRenderer(render.New(nil, nil, logger))}
+		return []server.Option{server.WithRenderer(render.New(nil, nil, tel))}
 	}
 
 	keyring := identity.New(keys, time.Now)
 
-	return []server.Option{server.WithKeyring(keyring), server.WithRenderer(render.New(vaultClient, keyring, logger))}
+	return []server.Option{server.WithKeyring(keyring), server.WithRenderer(render.New(vaultClient, keyring, tel))}
 }
 
 // devServer builds a server over memory stores, empty at every start, with
 // opts, its tasks logging in through vaultClient when there is one.
 func devServer(
-	ctx context.Context, reg *registry.Registry, vaultClient *vault.Client, logger *slog.Logger, opts ...server.Option,
+	ctx context.Context, reg *registry.Registry, vaultClient *vault.Client, tel *telemetry.Telemetry,
+	opts ...server.Option,
 ) (*server.Server, error) {
 	led, err := ledger.New(ctx, reg.Budgets(), ledger.NewMemory(nil))
 	if err != nil {
 		return nil, err
 	}
 
-	opts = append(opts, secretOptions(vaultClient, memory.NewSigningKeys(), logger)...)
+	opts = append(opts, secretOptions(vaultClient, memory.NewSigningKeys(), tel)...)
 
-	return server.New(reg, led, memory.NewExecutions(), memory.NewJobs(), memory.NewProviders(), logger, opts...), nil
+	return server.New(reg, led, memory.NewExecutions(), memory.NewJobs(), memory.NewProviders(), tel, opts...), nil
 }
 
 // storeServer connects to the store, migrates it, and builds a server over it
 // with opts, its tasks logging in through vaultClient when there is one. The
 // function returned closes the connection.
 func storeServer(
-	ctx context.Context, dsn string, reg *registry.Registry, vaultClient *vault.Client, logger *slog.Logger,
+	ctx context.Context, dsn string, reg *registry.Registry, vaultClient *vault.Client, tel *telemetry.Telemetry,
 	opts ...server.Option,
 ) (*server.Server, func(), error) {
-	db, err := postgres.Open(ctx, dsn)
+	db, err := postgres.Open(ctx, dsn, tel)
 	if err != nil {
 		return nil, nil, fmt.Errorf("could not open the store: %w", err)
 	}
@@ -332,9 +339,9 @@ func storeServer(
 		return nil, nil, fmt.Errorf("could not read quota usage: %w", err)
 	}
 
-	opts = append(opts, secretOptions(vaultClient, db, logger)...)
+	opts = append(opts, secretOptions(vaultClient, db, tel)...)
 
-	return server.New(reg, led, db, db, db, logger, opts...), db.Close, nil
+	return server.New(reg, led, db, db, db, tel, opts...), db.Close, nil
 }
 
 // -------------------------------------------------------------------------

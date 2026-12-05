@@ -16,7 +16,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -28,6 +27,7 @@ import (
 	"github.com/afreidah/vagabond/internal/execution"
 	"github.com/afreidah/vagabond/internal/plugin"
 	"github.com/afreidah/vagabond/internal/state/memory"
+	"github.com/afreidah/vagabond/internal/telemetry"
 	"github.com/afreidah/vagabond/internal/testkit"
 )
 
@@ -467,12 +467,12 @@ func TestServeListener_ShutdownEndsFollows(t *testing.T) {
 
 // A write flushed behind the request log reaches the client while the handler
 // is still running, so live output is not held until the response ends.
-func TestLogRequests_Flushes(t *testing.T) {
-	s := &Server{logger: slog.New(slog.DiscardHandler)}
+func TestObserveRequests_Flushes(t *testing.T) {
+	s := &Server{tel: telemetry.Discard()}
 	flushed := make(chan error, 1)
 	release := make(chan struct{})
 
-	srv := httptest.NewServer(s.logRequests(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := httptest.NewServer(s.observeRequests(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, "first line\n")
 
 		err := http.NewResponseController(w).Flush()

@@ -22,6 +22,7 @@ import (
 
 	"github.com/afreidah/vagabond/internal/execution"
 	"github.com/afreidah/vagabond/internal/panics"
+	"github.com/afreidah/vagabond/internal/telemetry"
 )
 
 // -------------------------------------------------------------------------
@@ -63,12 +64,14 @@ func ProcessOwner(role string) string {
 // -------------------------------------------------------------------------
 
 // lease is this process's hold on one dispatch: the store lease it writes
-// under, the renewal running beside it, and the executions working under it.
+// under, the renewal running beside it, the executions working under it, and
+// when the dispatch was created, which says how long it ran.
 type lease struct {
-	id   execution.ID
-	key  execution.Lease
-	stop context.CancelFunc
-	done chan struct{}
+	id      execution.ID
+	key     execution.Lease
+	created time.Time
+	stop    context.CancelFunc
+	done    chan struct{}
 
 	lost      atomic.Bool
 	cancelled chan struct{}
@@ -76,16 +79,19 @@ type lease struct {
 	runners   sync.WaitGroup
 }
 
-// hold starts renewing key on dispatch id. Renewal runs on its own context so
-// a cancelled run keeps its lease until its executions are done. A panic in
+// hold starts renewing key on dispatch id, created at created. Renewal runs
+// on its own context, untraced since it repeats for the whole run, so a
+// cancelled run keeps its lease until its executions are done. A panic in
 // renewal loses the lease, which stops the run's writes.
-func (d *Dispatcher) hold(ctx context.Context, id execution.ID, key execution.Lease) *lease {
-	ctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	l := &lease{id: id, key: key, stop: cancel, done: make(chan struct{}), cancelled: make(chan struct{})}
+func (d *Dispatcher) hold(ctx context.Context, id execution.ID, key execution.Lease, created time.Time) *lease {
+	ctx, cancel := context.WithCancel(telemetry.Untraced(context.WithoutCancel(ctx)))
+	l := &lease{
+		id: id, key: key, created: created, stop: cancel, done: make(chan struct{}), cancelled: make(chan struct{}),
+	}
 
 	go func() {
 		defer close(l.done)
-		defer panics.Catch(ctx, d.logger, "renewing the lease", func(error) { l.lose() })
+		defer panics.Catch(ctx, d.tel, "renewing the lease", func(error) { l.lose() })
 
 		ticker := time.NewTicker(d.leaseRenew)
 		defer ticker.Stop()

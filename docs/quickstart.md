@@ -47,6 +47,7 @@ time=2026-09-28T14:02:11.483Z level=INFO msg="serving agents" component=nodes li
 | Agent address | `127.0.0.1:4748` |
 | Log level | `info`; change with `-log-level debug\|info\|warn\|error` |
 | Log format | Text; `-log-json` for JSON lines ([Logging](logging.md)) |
+| Metrics and traces | Off; `-telemetry-bind` and `-trace-endpoint` turn them on ([Telemetry](telemetry.md)) |
 | Stop | Ctrl-C or SIGTERM; in-flight requests get 10 seconds to drain |
 
 Every other command looks for the server at `http://127.0.0.1:4747`. Point it

@@ -18,7 +18,6 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"fmt"
-	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -141,12 +140,12 @@ func configured(t *testing.T) (*Renderer, *api.Client) {
 		"token_ttl":       "5m",
 	})
 
-	client, err := vault.New(&config.VaultBlock{Address: address, Role: "vagabond-workloads"})
+	client, err := vault.New(&config.VaultBlock{Address: address, Role: "vagabond-workloads"}, nil)
 	if err != nil {
 		t.Fatalf("vault.New() = %v", err)
 	}
 
-	return New(client, keys, slog.New(slog.DiscardHandler)), root
+	return New(client, keys, nil), root
 }
 
 // tokens counts the tokens Vault holds, the root token among them.

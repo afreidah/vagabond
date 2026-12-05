@@ -30,7 +30,7 @@ import (
 	"github.com/afreidah/vagabond/internal/agentrpc"
 	"github.com/afreidah/vagabond/internal/config"
 	"github.com/afreidah/vagabond/internal/execution"
-	"github.com/afreidah/vagabond/internal/logging"
+	"github.com/afreidah/vagabond/internal/telemetry"
 	"github.com/afreidah/vagabond/internal/version"
 )
 
@@ -174,7 +174,7 @@ Agent Options:
   -log-json
     Write each log line as JSON, for a log collector, in place of text.
     vagabond-firecracker's own lines stay text.
-`
+` + telemetryHelp
 
 	return strings.TrimSpace(text)
 }
@@ -190,7 +190,7 @@ func (c *AgentCommand) Run(args []string) int {
 		firecracker                                       bool
 		vmm                                               executor.DaemonConfig
 		maxLogMiB                                         int
-		logs                                              logging.Options
+		telOpts                                           telemetry.Options
 		network                                           executor.NetworkConfig
 		capAdd                                            []string
 		noUserNS, readOnlyRoot                            bool
@@ -224,7 +224,7 @@ func (c *AgentCommand) Run(args []string) int {
 	})
 	flags.BoolVar(&noUserNS, "no-userns", false, "run containers without a user namespace of their own")
 	flags.BoolVar(&readOnlyRoot, "read-only-root", false, "make containers' root filesystems read-only")
-	logs.Register(flags)
+	telOpts.Register(flags)
 	certs.register(flags, tlsFlags{})
 
 	// An argument ends flag parsing, so the flags after one would be dropped unsaid
@@ -241,10 +241,15 @@ func (c *AgentCommand) Run(args []string) int {
 		return c.Errorf("Invalid -max-log-mib %d: a node keeps at least 1 MiB of each workload's output.", maxLogMiB)
 	}
 
-	logger := logging.New(c.ErrStream, logs)
-
 	ctx, stop := interruptible()
 	defer stop()
+
+	tel, flush, err := c.startTelemetry(ctx, telOpts, "vagabond-agent")
+	if err != nil {
+		return c.Errorf("%s", err)
+	}
+
+	defer flush()
 
 	node, err := fingerprint.Take(os.DirFS("/"), caps)
 	if err != nil {
@@ -260,7 +265,7 @@ func (c *AgentCommand) Run(args []string) int {
 
 	exec, err := executor.New(&executor.Config{
 		Socket: socket, Namespace: workloadNamespace, DataDir: dataDir, Cgroup: parent,
-		MaxLogBytes: int64(maxLogMiB) << 20, Network: network, Logger: logger,
+		MaxLogBytes: int64(maxLogMiB) << 20, Network: network, Telemetry: tel,
 		CapAdd: capAdd, NoUserNS: noUserNS, ReadOnlyRoot: readOnlyRoot,
 	})
 	if err != nil {
@@ -275,7 +280,7 @@ func (c *AgentCommand) Run(args []string) int {
 	// exit stops the agent rather than leave it running without them.
 	if firecracker {
 		vmm.Binary, vmm.Dir = "vagabond-firecracker", filepath.Join(dataDir, "firecracker")
-		vmm.LogLevel = strings.ToLower(logs.Level.String())
+		vmm.LogLevel = strings.ToLower(telOpts.Level.String())
 		vmm.MaxLogMiB, vmm.DNS = maxLogMiB, network.DNS
 
 		var (
@@ -296,14 +301,14 @@ func (c *AgentCommand) Run(args []string) int {
 		return c.Errorf("Finding workloads from before: %s", err)
 	}
 
-	logging.Named(logger, "agent").InfoContext(ctx, "node read",
+	tel.Named("agent").InfoContext(ctx, "node read",
 		"node", name, "pool", pool, "cpu", node.CPU, "memory", node.Memory, "cgroup", parent)
 
 	cfg := agent.Config{
 		Server: server, Pool: pool, Name: name, Labels: labels, TLS: tlsConfig, Version: version.String(),
 	}
 
-	a, err := agent.New(ctx, &cfg, node, logger, execs...)
+	a, err := agent.New(ctx, &cfg, node, tel, execs...)
 	if err != nil {
 		return c.Errorf("%s", err)
 	}

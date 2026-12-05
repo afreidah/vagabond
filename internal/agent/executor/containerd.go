@@ -22,7 +22,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"log/slog"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -46,7 +45,7 @@ import (
 	"github.com/afreidah/vagabond/internal/backoff"
 	"github.com/afreidah/vagabond/internal/execution"
 	"github.com/afreidah/vagabond/internal/job"
-	"github.com/afreidah/vagabond/internal/logging"
+	"github.com/afreidah/vagabond/internal/telemetry"
 )
 
 // -------------------------------------------------------------------------
@@ -97,7 +96,7 @@ var (
 // Config is where the executor runs workloads. Cgroup is the parent every
 // workload's cgroup is created under. MaxLogBytes is how much of each
 // workload's output is kept, execution.DefaultMaxLogBytes when zero, and
-// Logger takes what goes wrong in the background, discarded when nil. CapAdd
+// Telemetry logs what goes wrong in the background, discarded when nil. CapAdd
 // adds capabilities to the few every workload keeps, NoUserNS runs workloads
 // without a user namespace of their own, and ReadOnlyRoot makes their root
 // read-only with /tmp writable.
@@ -111,7 +110,7 @@ type Config struct {
 	CapAdd       []string
 	NoUserNS     bool
 	ReadOnlyRoot bool
-	Logger       *slog.Logger
+	Telemetry    *telemetry.Telemetry
 }
 
 // Containerd runs workloads on one containerd. net is nil when workloads share
@@ -186,7 +185,7 @@ func New(cfg *Config) (*Containerd, error) {
 		watched: make(map[string]bool), taking: make(map[int]bool),
 	}
 	c.cfg.MaxLogBytes = cmp.Or(c.cfg.MaxLogBytes, execution.DefaultMaxLogBytes)
-	c.cfg.Logger = logging.Named(c.cfg.Logger, "executor")
+	c.cfg.Telemetry = c.cfg.Telemetry.Named("executor")
 
 	go c.trim(ctx)
 
@@ -687,7 +686,7 @@ func (c *Containerd) trim(ctx context.Context) {
 
 		for _, path := range logs {
 			if err := c.trimLog(path); err != nil {
-				c.cfg.Logger.WarnContext(ctx, "trimming a workload's output failed", "error", err)
+				c.cfg.Telemetry.WarnContext(ctx, "trimming a workload's output failed", "error", err)
 			}
 		}
 	}

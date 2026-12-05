@@ -13,7 +13,6 @@ package render
 
 import (
 	"errors"
-	"log/slog"
 	"strings"
 	"testing"
 
@@ -28,7 +27,7 @@ import (
 // -------------------------------------------------------------------------
 
 // noVault is a renderer on a server with no vault block.
-var noVault = New(nil, nil, slog.New(slog.DiscardHandler))
+var noVault = New(nil, nil, nil)
 
 // taskWith is a task with one env template per text, and a vault block when
 // login is set.

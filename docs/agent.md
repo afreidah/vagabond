@@ -73,6 +73,10 @@ vagabond agent -server 10.0.0.5:4748 -pool homelab -label gpu=no -memory 12288 \
 | `-read-only-root` | off | Make each container's root filesystem read-only, with `/tmp` writable. |
 | `-log-level <level>` | `info` | `debug`, `info`, `warn` or `error`, for the agent and its vagabond-firecracker. |
 | `-log-json` | off | Write each log line as JSON in place of text, to stderr. vagabond-firecracker's own lines stay text ([Logging](logging.md)). |
+| `-telemetry-bind <addr>` | off | Serve the agent's Prometheus metrics at `/metrics` on this address ([Telemetry](telemetry.md#agent)). |
+| `-pprof` | off | Serve Go's profiles on the `-telemetry-bind` address too. |
+| `-trace-endpoint <url>` | off | Send the agent's spans for the server's calls to this OTLP gRPC collector, so they join the dispatch's trace. |
+| `-trace-sample-rate <rate>` | `1` | The share of traces kept. The agent starts no trace of its own: each of its spans continues a call from the server and follows the server's decision. |
 
 The full CLI reference is in [CLI](cli.md).
 
@@ -194,6 +198,7 @@ children, and the first `Submit` fails `creating the task: ...`.
 | `-firecracker` given, devmapper failed to load (no thin pool, bad config) | `containerd's devmapper snapshotter did not load: <containerd's reason>` |
 | `-firecracker` given, vagabond-firecracker not serving | `vagabond-firecracker at <socket> does not answer: dialling vagabond-firecracker at <socket>: ...` |
 | Bad `-log-level` | `invalid value "<value>" for flag -log-level: use debug, info, warn or error` |
+| A telemetry flag refused | As for the server ([Telemetry](telemetry.md#flags)) |
 | `-tls-ca`, `-tls-cert`, `-tls-key` partly set | `-tls-ca, -tls-cert and -tls-key go together: set all three or none` |
 | `-tls-server-name` without the other three | `-tls-server-name needs -tls-ca, -tls-cert and -tls-key` |
 | Certificate or key unreadable or mismatched | `loading the certificate <cert>: ...` |

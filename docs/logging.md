@@ -6,9 +6,11 @@ weight: 450
 ---
 
 The server and the agent write their logs to standard error through one
-logger, `internal/logging`, built from two flags. Every line names the part of
-Vagabond that wrote it, and a line about a dispatch or an execution carries its
-IDs wherever in the code it was written.
+logger, built from two flags by `internal/telemetry` alongside the metrics and
+traces on [Telemetry](telemetry.md). Every line names the part of Vagabond
+that wrote it, a line about a dispatch or an execution carries its IDs
+wherever in the code it was written, and a line logged under a span carries
+the span's trace.
 
 ## Output
 
@@ -39,6 +41,9 @@ The same lines with `-log-json`:
 ```
 
 - `level` is `DEBUG`, `INFO`, `WARN` or `ERROR`; `msg` is the message.
+- A line logged under a span ends with its `trace_id` and `span_id`, with or
+  without a trace collector, so a trace leads to its lines
+  ([Telemetry](telemetry.md#from-a-trace-to-its-log-lines)).
 - A duration is written as text, such as `1.5s`, in both formats.
 - An error is written as its message.
 - The HTTP server's own errors, mostly failed TLS handshakes, are written at
@@ -63,8 +68,9 @@ Every line carries `component`, the part of Vagabond that wrote it:
 | `dispatch` | Store writes retried, output capture, provider releases, abandoned dispatches | `internal/dispatch` |
 | `render` | A task's Vault token that could not be revoked after its templates rendered | `internal/render` |
 | `nodes` | Agent connections to the server: serving, registering, disconnecting | `internal/nodes` |
-| `agent` | The agent's node and its connection to the server; every line also carries `server_addr` | `internal/agent` |
+| `agent` | The agent's node and its connection to the server; every line also carries `node` and `server_addr` | `internal/agent` |
 | `executor` | The containerd executor on a node | `internal/agent/executor` |
+| `telemetry` | The metrics listener, on the server and the agent | `internal/telemetry` |
 
 ## Context fields
 
@@ -75,14 +81,18 @@ written in another package:
 | Fields | Set by | Carried by |
 |---|---|---|
 | `dispatch_id`, `namespace`, `job`, `job_version` | The server, where it launches or resumes a dispatch | Every line about the dispatch: the server's, the dispatcher's, its lease renewal's, and each execution's |
-| `execution_id` | The dispatcher, as an execution's runner starts | Every line about the execution, its output capture included |
+| `execution_id`, `task`, `provider`, `attempt`, and `node` on a pool | The dispatcher, as an execution's runner starts | Every line about the execution, its output capture included |
+| `token` | The server, once a request's API token is checked | What the request's handler logs |
+| `trace_id`, `span_id` | The span the line is logged under | Every line logged under a span, after the context's other fields |
 
 ```text
-time=... level=WARN msg="store write failed, retrying" component=dispatch error=... dispatch_id=... namespace=default job=go-test job_version=3 execution_id=...
+time=... level=WARN msg="store write failed, retrying" component=dispatch error=... dispatch_id=... namespace=default job=go-test job_version=3 execution_id=... task=test provider=homelab attempt=1 node=box1 trace_id=... span_id=...
 ```
 
 Context fields come after the line's own. A job run from a file has
-`job_version=0`.
+`job_version=0`. Lease renewal and output storing log without a span, so
+their lines carry the dispatch's fields but no `trace_id`
+([Telemetry](telemetry.md#how-a-dispatchs-spans-nest)).
 
 An API request's `method` and `path` are not context fields. A dispatch
 outlives the request that launched it, and its lines would carry that request
@@ -98,7 +108,10 @@ for the whole run, so request lines pass them themselves.
 | `namespace`, `job`, `job_version` | The job a dispatch runs, and its registered version |
 | `node`, `pool` | An agent node's name and its pool |
 | `provider` | A provider's name |
-| `task` | The upkeep task that failed |
+| `task` | The task an execution runs, or the upkeep task that failed |
+| `attempt` | Which attempt at its task an execution is, from 1 |
+| `trace_id`, `span_id` | The trace and span a line was logged under |
+| `pprof` | Whether the metrics listener serves pprof too |
 | `listen_addr` | An address the server listens on |
 | `remote_addr` | The address a connection came from |
 | `server_addr` | The server an agent dials |
@@ -147,6 +160,11 @@ token failed; it lasts until it expires`, with the Vault error in `error` and
 the dispatch's and execution's context fields
 ([Dispatch: templates and Vault](dispatch.md#templates-and-vault)).
 
+`component=telemetry` writes `serving telemetry` at `info`, with
+`listen_addr` and `pprof`, and `serving telemetry failed` at `error`, on the
+server and the agent alike, when `-telemetry-bind` is set
+([Telemetry](telemetry.md)).
+
 ### Agent
 
 | Level | `component=agent` | `component=executor` |
@@ -179,24 +197,30 @@ the dispatch's and execution's context fields
   passes `execution_id`.
 - **A new key goes in [the table](#keys)** in the same change.
 
-A component's constructor takes a `*slog.Logger` and names itself with
-`logging.Named`. It passes the logger it was given, not its named one, to
-anything it builds, which names itself in turn:
+A component's constructor takes a `*telemetry.Telemetry` and names itself
+with `Named`; it logs through what it gets back, whose logger's methods are
+its own. It passes the telemetry it was given, not its named one, to anything
+it builds, which names itself in turn:
 
 ```go
-// New builds the component, logging to logger under its own name, or
-// nowhere when logger is nil.
-func New(logger *slog.Logger) *Thing {
-	return &Thing{logger: logging.Named(logger, "thing")}
+// New builds the component, logging, tracing and counting through tel under
+// its own name, or keeping nothing when tel is nil.
+func New(tel *telemetry.Telemetry) *Thing {
+	return &Thing{tel: tel.Named("thing")}
 }
+
+// Later, in a method:
+t.tel.InfoContext(ctx, "thing done", "count", n)
 ```
 
 Work that every line about should name puts its fields on its context:
 
 ```go
-ctx = logging.With(ctx, "execution_id", rec.ID)
+ctx = telemetry.With(ctx, "execution_id", rec.ID)
 ```
 
-In tests, a nil logger discards everything. A test that reads lines back
-passes `logging.New(&buf, logging.Options{})` over a `testkit.Buffer`, which
-the code under test can write while the test reads it.
+In tests, nil telemetry keeps nothing. A test that reads lines back passes
+`telemetry.Of(telemetry.NewLogger(&buf, telemetry.Options{}), nil)` over a
+`testkit.Buffer`, which the code under test can write while the test reads
+it. A struct a test builds without its constructor takes
+`telemetry.Discard()`.

@@ -6,7 +6,8 @@
 // One agent connection, multiplexed. Each side serves gRPC on the streams its
 // peer opens and calls the peer on streams it opens, so an agent that can only
 // dial out is still called by the server. The connection closing is the only
-// liveness signal either side needs.
+// liveness signal either side needs. A call carries its caller's trace both
+// ways.
 // -------------------------------------------------------------------------------
 
 package agentrpc
@@ -22,6 +23,8 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 
+	"github.com/afreidah/vagabond/internal/panics"
+	"github.com/afreidah/vagabond/internal/telemetry"
 	"github.com/afreidah/vagabond/internal/tlsconfig"
 )
 
@@ -41,8 +44,9 @@ type Session struct {
 // OPENING
 // -------------------------------------------------------------------------
 
-// Dial connects an agent to a server at addr, over TLS when tlsConfig is set.
-func Dial(ctx context.Context, addr string, tlsConfig *tls.Config) (*Session, error) {
+// Dial connects an agent to a server at addr, over TLS when tlsConfig is set,
+// its calls traced through tel.
+func Dial(ctx context.Context, addr string, tlsConfig *tls.Config, tel *telemetry.Telemetry) (*Session, error) {
 	var dialer net.Dialer
 
 	conn, err := dialer.DialContext(ctx, "tcp", addr)
@@ -70,13 +74,13 @@ func Dial(ctx context.Context, addr string, tlsConfig *tls.Config) (*Session, er
 		return nil, fmt.Errorf("opening a session to %s: %w", addr, err)
 	}
 
-	return newSession(mux, "")
+	return newSession(mux, "", tel)
 }
 
-// Accept wraps a connection the server accepted from an agent. On a TLS
-// listener it completes the handshake within ctx and takes the peer's identity
-// from its verified certificate.
-func Accept(ctx context.Context, conn net.Conn) (*Session, error) {
+// Accept wraps a connection the server accepted from an agent, its calls
+// traced through tel. On a TLS listener it completes the handshake within ctx
+// and takes the peer's identity from its verified certificate.
+func Accept(ctx context.Context, conn net.Conn, tel *telemetry.Telemetry) (*Session, error) {
 	var identity string
 
 	if tlsConn, ok := conn.(*tls.Conn); ok {
@@ -97,15 +101,16 @@ func Accept(ctx context.Context, conn net.Conn) (*Session, error) {
 		return nil, fmt.Errorf("opening a session from %s: %w", conn.RemoteAddr(), err)
 	}
 
-	return newSession(mux, identity)
+	return newSession(mux, identity, tel)
 }
 
 // newSession builds the client for calling the peer, whose every connection is
 // a new stream on the session. TLS is already below the multiplexer.
-func newSession(mux *yamux.Session, identity string) (*Session, error) {
+func newSession(mux *yamux.Session, identity string, tel *telemetry.Telemetry) (*Session, error) {
 	peer, err := grpc.NewClient("passthrough:///peer",
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
 		grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) { return mux.Open() }),
+		tel.GRPCClient(),
 	)
 	if err != nil {
 		_ = mux.Close()
@@ -128,6 +133,17 @@ func muxConfig() *yamux.Config {
 // -------------------------------------------------------------------------
 // USING
 // -------------------------------------------------------------------------
+
+// NewServer builds the gRPC server a side runs on its session, continuing each
+// caller's trace through tel and answering a handler's panic with
+// codes.Internal.
+func NewServer(tel *telemetry.Telemetry) *grpc.Server {
+	return grpc.NewServer(
+		tel.GRPCServer(),
+		grpc.ChainUnaryInterceptor(panics.UnaryServerInterceptor(tel)),
+		grpc.ChainStreamInterceptor(panics.StreamServerInterceptor(tel)),
+	)
+}
 
 // Serve runs srv on the streams the peer opens until the session closes.
 func (s *Session) Serve(srv *grpc.Server) error {

@@ -127,7 +127,14 @@ func (h *harness) serve(opts ...server.Option) *api.Client {
 
 	address := "http://" + listener.Addr().String()
 	h.t.Setenv("VAGABOND_ADDR", address)
-	h.t.Setenv("VAGABOND_NAMESPACE", "")
+
+	// Whatever the shell running the tests points its own commands at stays out of these
+	for _, name := range []string{
+		"VAGABOND_NAMESPACE", "VAGABOND_TOKEN",
+		"VAGABOND_TLS_CA", "VAGABOND_TLS_CERT", "VAGABOND_TLS_KEY", "VAGABOND_TLS_SERVER_NAME",
+	} {
+		h.t.Setenv(name, "")
+	}
 
 	client, err := api.NewClient(address, nil, "")
 	if err != nil {

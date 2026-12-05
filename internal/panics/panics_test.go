@@ -3,8 +3,9 @@
 //
 // Author: Alex Freidah
 //
-// Catch hands a panic to its handler with the value and logs the stack, leaves
-// a goroutine without one alone, and the interceptors answer Internal.
+// Catch hands a panic to its handler with the value, logs the stack and counts
+// it, leaves a goroutine without one alone, and the interceptors answer
+// Internal.
 // -------------------------------------------------------------------------------
 
 package panics
@@ -13,31 +14,33 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"log/slog"
 	"strings"
 	"testing"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+
+	"github.com/afreidah/vagabond/internal/telemetry"
 )
 
-// logged returns a logger writing text to the returned buffer.
-func logged() (*slog.Logger, *bytes.Buffer) {
+// logged returns telemetry logging text to the returned buffer.
+func logged() (*telemetry.Telemetry, *bytes.Buffer) {
 	var buf bytes.Buffer
 
-	return slog.New(slog.NewTextHandler(&buf, nil)), &buf
+	return telemetry.Of(telemetry.NewLogger(&buf, telemetry.Options{}), nil), &buf
 }
 
 // A panic reaches the handler as an error naming what panicked and its value,
-// and is logged with its stack.
+// and is logged with its stack and counted.
 func TestCatch_HandsThePanicOn(t *testing.T) {
-	logger, buf := logged()
+	tel, buf := logged()
 
 	var got error
 
 	func() {
-		defer Catch(t.Context(), logger, "the work", func(err error) { got = err })
+		defer Catch(t.Context(), tel, "the work", func(err error) { got = err })
 
 		panic("index out of range")
 	}()
@@ -49,21 +52,31 @@ func TestCatch_HandsThePanicOn(t *testing.T) {
 	if out := buf.String(); !strings.Contains(out, "recovered a panic") || !strings.Contains(out, "stack=") {
 		t.Errorf("logged %q, want the panic with its stack", out)
 	}
+
+	if n := testutil.ToFloat64(tel.Metrics.Panics); n != 1 {
+		t.Errorf("counted %v panics, want 1", n)
+	}
 }
 
-// Without a panic the handler is not called and nothing is logged, and a nil
-// handler only logs.
+// Without a panic the handler is not called and nothing is logged, a nil
+// handler only logs, and nil telemetry still recovers.
 func TestCatch_QuietWithoutAPanic(t *testing.T) {
-	logger, buf := logged()
+	tel, buf := logged()
 
 	func() {
-		defer Catch(t.Context(), logger, "the work", func(error) { t.Error("handler called without a panic") })
+		defer Catch(t.Context(), tel, "the work", func(error) { t.Error("handler called without a panic") })
 	}()
 
 	func() {
-		defer Catch(t.Context(), logger, "logged only", nil)
+		defer Catch(t.Context(), tel, "logged only", nil)
 
 		panic(errors.New("boom"))
+	}()
+
+	func() {
+		defer Catch(t.Context(), nil, "kept nowhere", nil)
+
+		panic("unseen")
 	}()
 
 	if out := buf.String(); strings.Count(out, "recovered a panic") != 1 {
@@ -73,10 +86,10 @@ func TestCatch_QuietWithoutAPanic(t *testing.T) {
 
 // A panicking unary handler answers Internal, naming the method.
 func TestUnaryServerInterceptor(t *testing.T) {
-	logger, _ := logged()
+	tel, _ := logged()
 	info := &grpc.UnaryServerInfo{FullMethod: "/vagabond.Node/Register"}
 
-	_, err := UnaryServerInterceptor(logger)(t.Context(), nil, info, func(context.Context, any) (any, error) {
+	_, err := UnaryServerInterceptor(tel)(t.Context(), nil, info, func(context.Context, any) (any, error) {
 		panic("nil map")
 	})
 
@@ -84,7 +97,7 @@ func TestUnaryServerInterceptor(t *testing.T) {
 		t.Errorf("err = %v, want Internal naming the method", err)
 	}
 
-	resp, err := UnaryServerInterceptor(logger)(t.Context(), nil, info, func(context.Context, any) (any, error) {
+	resp, err := UnaryServerInterceptor(tel)(t.Context(), nil, info, func(context.Context, any) (any, error) {
 		return "ok", nil
 	})
 
@@ -106,10 +119,10 @@ func (s stream) Context() context.Context {
 
 // A panicking stream handler answers Internal, naming the method.
 func TestStreamServerInterceptor(t *testing.T) {
-	logger, _ := logged()
+	tel, _ := logged()
 	info := &grpc.StreamServerInfo{FullMethod: "/vagabond.AgentExecutions/StreamLogs"}
 
-	err := StreamServerInterceptor(logger)(nil, stream{ctx: t.Context()}, info, func(any, grpc.ServerStream) error {
+	err := StreamServerInterceptor(tel)(nil, stream{ctx: t.Context()}, info, func(any, grpc.ServerStream) error {
 		panic("closed channel")
 	})
 

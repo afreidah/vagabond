@@ -22,7 +22,7 @@ import (
 	"strings"
 
 	"github.com/afreidah/vagabond/internal/api"
-	"github.com/afreidah/vagabond/internal/logging"
+	"github.com/afreidah/vagabond/internal/telemetry"
 	"github.com/afreidah/vagabond/internal/tlsconfig"
 )
 
@@ -123,7 +123,7 @@ func (s *Server) authenticate(need Access, next http.HandlerFunc) http.HandlerFu
 		default:
 			ctx := context.WithValue(r.Context(), grantKey{}, grant{token: t, need: need})
 
-			next(w, r.WithContext(logging.With(ctx, "token", t.Name)))
+			next(w, r.WithContext(telemetry.With(ctx, "token", t.Name)))
 		}
 	}
 }

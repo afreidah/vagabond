@@ -15,13 +15,15 @@ import (
 	"fmt"
 	"net/http"
 
+	"go.opentelemetry.io/otel/attribute"
+
 	"github.com/afreidah/vagabond/internal/api"
 	"github.com/afreidah/vagabond/internal/dispatch"
 	"github.com/afreidah/vagabond/internal/execution"
 	"github.com/afreidah/vagabond/internal/job"
 	"github.com/afreidah/vagabond/internal/jobs"
-	"github.com/afreidah/vagabond/internal/logging"
 	"github.com/afreidah/vagabond/internal/panics"
+	"github.com/afreidah/vagabond/internal/telemetry"
 )
 
 // -------------------------------------------------------------------------
@@ -213,37 +215,55 @@ func (s *Server) launch(ctx context.Context, origin dispatch.Origin, j *job.Job)
 		return api.DispatchResponse{}, err
 	}
 
-	id := origin.Dispatch
+	s.background(ctx, "dispatch", origin, func(ctx context.Context) error {
+		s.tel.InfoContext(ctx, "dispatch started")
 
-	runCtx, cancel := context.WithCancel(dispatchContext(ctx, id, origin.Namespace, j.Name, origin.JobVersion))
-	s.track(id, cancel)
+		outcome, err := s.dispatcher.Run(ctx, origin, j)
+		s.dispatcher.Finish(ctx, origin, outcome, err)
+		s.logFinished(ctx, outcome, err)
 
-	s.logger.InfoContext(runCtx, "dispatch started")
-
-	go func() {
-		defer s.untrack(id)
-		defer cancel()
-		defer panics.Catch(runCtx, s.logger, "dispatch", nil)
-
-		outcome, err := s.dispatcher.Run(runCtx, origin, j)
-		s.dispatcher.Finish(runCtx, origin, outcome, err)
-		s.logFinished(runCtx, outcome, err)
-	}()
+		return err
+	})
 
 	return api.DispatchResponse{
 		Namespace:  origin.Namespace,
 		Job:        j.Name,
 		JobVersion: origin.JobVersion,
-		DispatchID: id.String(),
+		DispatchID: origin.Dispatch.String(),
 	}, nil
 }
 
-// dispatchContext is ctx detached from its cancellation, so a run outlives the
-// request or pass that started it, and naming the dispatch on every line
-// logged with it, the dispatcher's own included.
-func dispatchContext(ctx context.Context, id execution.ID, namespace, job string, version int64) context.Context {
-	return logging.With(context.WithoutCancel(ctx),
-		"dispatch_id", id, "namespace", namespace, "job", job, "job_version", version)
+// background runs fn for the dispatch o names, in the background, on a
+// context detached from ctx so the run outlives the request or pass that
+// started it. Every line logged with that context names the dispatch, the
+// dispatcher's own included, and fn runs under a span named span that starts
+// the dispatch's own trace, linked to ctx's. However fn ends, panicking
+// included, the dispatch is cancelled and forgotten and the span ends with
+// fn's error.
+func (s *Server) background(ctx context.Context, span string, o dispatch.Origin, fn func(ctx context.Context) error) {
+	ctx = telemetry.With(context.WithoutCancel(ctx),
+		"dispatch_id", o.Dispatch, "namespace", o.Namespace, "job", o.Job, "job_version", o.JobVersion)
+
+	ctx, end := s.tel.Start(ctx, telemetry.Op{Name: span, Root: true, Attrs: []attribute.KeyValue{
+		telemetry.AttrDispatchID.String(o.Dispatch.String()), telemetry.AttrNamespace.String(o.Namespace),
+		telemetry.AttrJob.String(o.Job),
+	}})
+
+	ctx, cancel := context.WithCancel(ctx)
+	s.track(o.Dispatch, cancel)
+
+	go func() {
+		var err error
+
+		defer func() {
+			cancel()
+			s.untrack(o.Dispatch)
+			end(err)
+		}()
+		defer panics.Catch(ctx, s.tel, span, func(p error) { err = p })
+
+		err = fn(ctx)
+	}()
 }
 
 // logFinished records how a dispatch ended: how many tasks ran, whether they
@@ -258,21 +278,22 @@ func (s *Server) logFinished(ctx context.Context, outcome *dispatch.JobOutcome, 
 	}
 
 	if err != nil {
-		s.logger.WarnContext(ctx, "dispatch finished without an answer", "tasks", ran, "error", err)
+		s.tel.WarnContext(ctx, "dispatch finished without an answer", "tasks", ran, "error", err)
 
 		return
 	}
 
-	s.logger.InfoContext(ctx, "dispatch finished", "tasks", ran, "succeeded", succeeded)
+	s.tel.InfoContext(ctx, "dispatch finished", "tasks", ran, "succeeded", succeeded)
 }
 
 // track records the cancel function of a dispatch starting in this process,
-// so cancelling one of its executions can stop it.
+// so cancelling one of its executions can stop it, and counts it running.
 func (s *Server) track(id execution.ID, cancel context.CancelFunc) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	s.running[id] = cancel
+	s.tel.Metrics.Dispatch.Running.Inc()
 }
 
 // untrack forgets a dispatch once its run has returned, whatever the
@@ -282,6 +303,7 @@ func (s *Server) untrack(id execution.ID) {
 	defer s.mu.Unlock()
 
 	delete(s.running, id)
+	s.tel.Metrics.Dispatch.Running.Dec()
 }
 
 // runningIDs returns every dispatch running in this process.

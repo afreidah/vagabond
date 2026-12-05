@@ -16,18 +16,19 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"time"
+
+	"go.opentelemetry.io/otel/attribute"
 
 	"github.com/afreidah/vagabond/internal/backoff"
 	"github.com/afreidah/vagabond/internal/execution"
 	"github.com/afreidah/vagabond/internal/job"
 	"github.com/afreidah/vagabond/internal/ledger"
-	"github.com/afreidah/vagabond/internal/logging"
 	"github.com/afreidah/vagabond/internal/panics"
 	"github.com/afreidah/vagabond/internal/plugin"
 	"github.com/afreidah/vagabond/internal/quota"
 	"github.com/afreidah/vagabond/internal/scheduler"
+	"github.com/afreidah/vagabond/internal/telemetry"
 )
 
 // -------------------------------------------------------------------------
@@ -98,7 +99,7 @@ type Dispatcher struct {
 	registry   Registry
 	ledger     Ledger
 	executions Executions
-	logger     *slog.Logger
+	tel        *telemetry.Telemetry
 	owner      string        // who this process's dispatches are leased to
 	leaseTTL   time.Duration // how long a lease runs unrenewed
 	leaseRenew time.Duration // how often a held lease is renewed
@@ -157,10 +158,10 @@ func WithMaxLogBytes(n int64) Option {
 	return func(d *Dispatcher) { d.maxLogBytes = n }
 }
 
-// WithLogger sets where the dispatcher logs, under its own name, in place of
-// discarding what it would log.
-func WithLogger(logger *slog.Logger) Option {
-	return func(d *Dispatcher) { d.logger = logger }
+// WithTelemetry sets what the dispatcher logs, traces and counts through,
+// under its own name, in place of keeping nothing.
+func WithTelemetry(tel *telemetry.Telemetry) Option {
+	return func(d *Dispatcher) { d.tel = tel }
 }
 
 // WithRenderer renders tasks' templates at submit. Without one, a task with
@@ -192,7 +193,7 @@ func New(registry Registry, ledger Ledger, executions Executions, opts ...Option
 		opt(d)
 	}
 
-	d.logger = logging.Named(d.logger, "dispatch")
+	d.tel = d.tel.Named("dispatch")
 
 	return d
 }
@@ -237,7 +238,7 @@ func (d *Dispatcher) Begin(ctx context.Context, origin Origin, j *job.Job) (Orig
 		return origin, fmt.Errorf("recording dispatch %s: %w", origin.Dispatch, err)
 	}
 
-	origin.lease = d.hold(ctx, origin.Dispatch, record.Lease())
+	origin.lease = d.hold(ctx, origin.Dispatch, record.Lease(), now)
 
 	return origin, nil
 }
@@ -258,12 +259,14 @@ func (d *Dispatcher) Finish(ctx context.Context, origin Origin, outcome *JobOutc
 	d.end(ctx, origin, state, reason)
 }
 
-// end records state as the dispatch's verdict, waits for its executions, and
-// closes it. A lease another process claimed is left to it.
+// end records state as the dispatch's verdict, counting it with how long the
+// dispatch ran, waits for its executions, and closes it. A lease another
+// process claimed is left to it.
 func (d *Dispatcher) end(ctx context.Context, origin Origin, state execution.DispatchState, reason string) {
 	defer origin.lease.release()
 
 	work := context.WithoutCancel(ctx)
+	ended := d.now()
 
 	err := d.persist(work, func(ctx context.Context) error {
 		return d.executions.FinishDispatch(ctx, &execution.Dispatch{
@@ -275,12 +278,15 @@ func (d *Dispatcher) end(ctx context.Context, origin Origin, state execution.Dis
 			Error:      reason,
 			Owner:      origin.lease.key.Owner,
 			Epoch:      origin.lease.key.Epoch,
-			Ended:      d.now(),
+			Ended:      ended,
 		})
 	})
 	if err != nil {
 		return
 	}
+
+	d.tel.Metrics.Dispatch.Finished.WithLabelValues(string(state)).Inc()
+	d.tel.Metrics.Dispatch.Duration.WithLabelValues(string(state)).Observe(ended.Sub(origin.lease.created).Seconds())
 
 	d.close(work, origin.lease)
 }
@@ -308,7 +314,7 @@ func (d *Dispatcher) Run(ctx context.Context, origin Origin, j *job.Job) (outcom
 		return nil, plugin.Internal(errors.New("run of a dispatch that was never begun"))
 	}
 
-	defer panics.Catch(ctx, d.logger, "dispatch", func(p error) { err = plugin.Internal(p) })
+	defer panics.Catch(ctx, d.tel, "dispatch", func(p error) { err = plugin.Internal(p) })
 
 	origin.Job = j.Name
 	outcome = &JobOutcome{Job: j.Name, Dispatch: origin.Dispatch}
@@ -341,35 +347,44 @@ func (d *Dispatcher) Run(ctx context.Context, origin Origin, j *job.Job) (outcom
 // RUNNING A TASK
 // -------------------------------------------------------------------------
 
-// RunTask admits, ranks, and executes one task, trying candidates in ranked
-// order until one gives an answer of any kind. Usage is re-read first so
-// admission sees earlier tasks' charges; a failed read keeps the last
-// snapshot, since reserving is what enforces the limit.
+// RunTask admits, ranks, and executes one task under a span of its own,
+// trying candidates in ranked order until one gives an answer of any kind.
+// Usage is re-read first so admission sees earlier tasks' charges; a failed
+// read keeps the last snapshot, since reserving is what enforces the limit.
+// Every provider admission turned down is counted by reason.
 func (d *Dispatcher) RunTask(
 	ctx context.Context, origin Origin, task *job.Task, routing *job.Routing,
 ) (*TaskOutcome, error) {
-	req, diags := scheduler.NewRequest(task, routing, d.tiers)
-	if diags.HasErrors() {
-		return nil, fmt.Errorf("building the request: %s", diags.Error())
-	}
+	op := telemetry.Op{Name: "task", Attrs: []attribute.KeyValue{telemetry.AttrTask.String(task.Name)}}
 
-	_ = d.ledger.Refresh(ctx)
+	return telemetry.Run(ctx, d.tel, op, func(ctx context.Context) (*TaskOutcome, error) {
+		req, diags := scheduler.NewRequest(task, routing, d.tiers)
+		if diags.HasErrors() {
+			return nil, fmt.Errorf("building the request: %s", diags.Error())
+		}
 
-	admitted := scheduler.Admit(req, d.registry.Inputs(origin.Namespace, d.ledger.PoolUsage))
+		_ = d.ledger.Refresh(ctx)
 
-	outcome := &TaskOutcome{Task: task.Name}
+		admitted := scheduler.Admit(req, d.registry.Inputs(origin.Namespace, d.ledger.PoolUsage))
 
-	if len(admitted.Candidates) == 0 {
-		return outcome, noCandidates(admitted.Rejections)
-	}
+		for _, r := range admitted.Rejections {
+			d.tel.Metrics.Dispatch.Rejections.WithLabelValues(r.Provider, string(r.Reason)).Inc()
+		}
 
-	return d.attempt(ctx, origin, req, scheduler.Rank(req, admitted.Candidates), outcome)
+		outcome := &TaskOutcome{Task: task.Name}
+
+		if len(admitted.Candidates) == 0 {
+			return outcome, noCandidates(admitted.Rejections)
+		}
+
+		return d.attempt(ctx, origin, req, scheduler.Rank(req, admitted.Candidates), outcome)
+	})
 }
 
 // attempt works down the ranking until something answers or the budget runs
-// out. The budget counts submissions, so a refused reservation spends none,
-// and each candidate is tried at most once: retrying one mid-outage only
-// delays the same failure.
+// out, counting how each attempt went. The budget counts submissions, so a
+// refused reservation spends none, and each candidate is tried at most once:
+// retrying one mid-outage only delays the same failure.
 func (d *Dispatcher) attempt(
 	ctx context.Context, origin Origin, req *scheduler.Request, ranking scheduler.Ranking, outcome *TaskOutcome,
 ) (*TaskOutcome, error) {
@@ -406,6 +421,8 @@ func (d *Dispatcher) attempt(
 			})
 			lastErr = err
 
+			d.tel.Metrics.Dispatch.Attempts.WithLabelValues(name, "refused").Inc()
+
 			continue
 		}
 
@@ -429,13 +446,19 @@ func (d *Dispatcher) attempt(
 			outcome.State = ended.state
 			outcome.Result = ended.result
 
+			d.tel.Metrics.Dispatch.Attempts.WithLabelValues(name, "answered").Inc()
+
 			return outcome, nil
 		}
 
 		// An internal fault fails identically on every provider
 		if !plugin.Reroutable(ended.err) {
+			d.tel.Metrics.Dispatch.Attempts.WithLabelValues(name, "failed").Inc()
+
 			return outcome, ended.err
 		}
+
+		d.tel.Metrics.Dispatch.Attempts.WithLabelValues(name, "rerouted").Inc()
 
 		lastErr = ended.err
 	}
@@ -537,8 +560,9 @@ func refused(err error) bool {
 // -------------------------------------------------------------------------
 
 // persist makes write until the store takes it, waiting longer after each
-// failure while the store is unreachable. A write refused because the lease
-// moved ends it with ErrLeaseLost; ctx ending ends it with its error.
+// failure while the store is unreachable, and counting each retry. A write
+// refused because the lease moved ends it with ErrLeaseLost; ctx ending ends
+// it with its error.
 func (d *Dispatcher) persist(ctx context.Context, write func(ctx context.Context) error) error {
 	for n := 0; ; n++ {
 		wctx, cancel := context.WithTimeout(ctx, recordTimeout)
@@ -553,7 +577,8 @@ func (d *Dispatcher) persist(ctx context.Context, write func(ctx context.Context
 			return fmt.Errorf("%w: %w", ErrLeaseLost, err)
 		}
 
-		d.logger.WarnContext(ctx, "store write failed, retrying", "error", err)
+		d.tel.Metrics.Store.WriteRetries.Inc()
+		d.tel.WarnContext(ctx, "store write failed, retrying", "error", err)
 
 		if err := d.sleep(ctx, backoff.Exponential(persistRetry, persistRetryMax, n)); err != nil {
 			return err

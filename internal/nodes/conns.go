@@ -13,14 +13,13 @@ package nodes
 
 import (
 	"fmt"
-	"log/slog"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/afreidah/vagabond/internal/agentrpc"
-	"github.com/afreidah/vagabond/internal/logging"
+	"github.com/afreidah/vagabond/internal/telemetry"
 )
 
 // reservationTTL bounds how long a reservation covers for a node that has not
@@ -45,8 +44,8 @@ type Conn struct {
 // Conns is every connected node by name, and the room reserved on each by
 // execution ID.
 type Conns struct {
-	now    func() time.Time
-	logger *slog.Logger
+	now func() time.Time
+	tel *telemetry.Telemetry
 
 	mu       sync.Mutex
 	conns    map[string]*Conn
@@ -66,10 +65,11 @@ type reservation struct {
 // -------------------------------------------------------------------------
 
 // New returns an empty set of connections, which logs agents connecting and
-// leaving to logger, or nowhere when it is nil.
-func New(logger *slog.Logger) *Conns {
+// leaving through tel, and traces the calls made down their sessions, or
+// nowhere when tel is nil.
+func New(tel *telemetry.Telemetry) *Conns {
 	return &Conns{
-		now: time.Now, logger: logging.Named(logger, "nodes"),
+		now: time.Now, tel: tel.Named("nodes"),
 		conns: make(map[string]*Conn), reserved: make(map[string]reservation),
 	}
 }

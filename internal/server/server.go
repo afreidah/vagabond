@@ -26,9 +26,9 @@ import (
 	"github.com/afreidah/vagabond/internal/identity"
 	"github.com/afreidah/vagabond/internal/job"
 	"github.com/afreidah/vagabond/internal/jobs"
-	"github.com/afreidah/vagabond/internal/logging"
 	"github.com/afreidah/vagabond/internal/nodes"
 	"github.com/afreidah/vagabond/internal/state"
+	"github.com/afreidah/vagabond/internal/telemetry"
 )
 
 // -------------------------------------------------------------------------
@@ -121,7 +121,7 @@ type Server struct {
 	leaseTTL   time.Duration // how long a claimed lease runs unrenewed
 	leaseRenew time.Duration // how often held leases are renewed
 	claimEvery time.Duration // how often lapsed leases are claimed
-	logger     *slog.Logger
+	tel        *telemetry.Telemetry
 	now        func() time.Time
 	tiers      job.TierMode // the deployment's tier mode; empty is the default
 
@@ -211,11 +211,12 @@ func WithRenderer(r dispatch.Renderer) Option {
 
 // New builds a server over its stores, with a dispatcher that records to
 // executions and charges ledger. The server, its dispatcher and its agent
-// connections each log to logger under their own name, or nowhere when it is
-// nil.
+// connections each log, trace and count through tel under their own name, or
+// keep nothing when it is nil. What the registry, ledger and nodes hold is
+// read into tel's gauges whenever they are scraped.
 func New(
 	reg serverRegistry, ledger serverLedger, executions serverExecutions, jobStore serverJobs,
-	providers serverProviders, logger *slog.Logger, opts ...Option,
+	providers serverProviders, tel *telemetry.Telemetry, opts ...Option,
 ) *Server {
 	s := &Server{
 		registry:    reg,
@@ -227,7 +228,7 @@ func New(
 		leaseTTL:    dispatch.LeaseTTL,
 		leaseRenew:  dispatch.LeaseRenew,
 		claimEvery:  claimInterval,
-		logger:      logging.Named(logger, "server"),
+		tel:         tel.Named("server"),
 		now:         time.Now,
 		maxLogBytes: execution.DefaultMaxLogBytes,
 		retainLogs:  execution.DefaultLogRetention,
@@ -235,23 +236,29 @@ func New(
 		stopping:    make(chan struct{}),
 		wake:        make(chan struct{}, 1),
 		running:     make(map[execution.ID]context.CancelFunc),
-		nodeConns:   nodes.New(logger),
 	}
 
 	for _, opt := range opts {
 		opt(s)
 	}
 
+	if s.nodeConns == nil {
+		s.nodeConns = nodes.New(tel)
+	}
+
 	s.dispatcher = dispatch.New(reg, ledger, executions,
 		dispatch.WithOwner(s.owner), dispatch.WithLease(s.leaseTTL, s.leaseRenew), dispatch.WithTierMode(s.tiers),
-		dispatch.WithMaxLogBytes(s.maxLogBytes), dispatch.WithLogger(logger), dispatch.WithRenderer(s.renderer))
+		dispatch.WithMaxLogBytes(s.maxLogBytes), dispatch.WithTelemetry(tel), dispatch.WithRenderer(s.renderer))
+
+	s.watch()
 
 	return s
 }
 
-// Handler returns the route table behind panic recovery and the request log.
+// Handler returns the route table behind panic recovery, and request tracing,
+// metrics and logging.
 func (s *Server) Handler() http.Handler {
-	return s.logRequests(s.recoverRequests(s.routes()))
+	return s.observeRequests(s.recoverRequests(s.routes()))
 }
 
 // routes is the route table, with the access each route needs. The job routes
@@ -329,10 +336,10 @@ func (s *Server) ServeListener(ctx context.Context, listener net.Listener, tlsCo
 
 	// The server's own errors, mostly failed TLS handshakes, go to the log at debug
 	httpServer := &http.Server{
-		Handler:           s.logRequests(s.recoverRequests(routes)),
+		Handler:           s.observeRequests(s.recoverRequests(routes)),
 		ReadHeaderTimeout: headerTimeout,
 		TLSConfig:         tlsConfig,
-		ErrorLog:          slog.NewLogLogger(s.logger.Handler(), slog.LevelDebug),
+		ErrorLog:          slog.NewLogLogger(s.tel.Handler(), slog.LevelDebug),
 	}
 
 	// A live output stream would otherwise hold shutdown open until it timed out.
@@ -348,7 +355,7 @@ func (s *Server) ServeListener(ctx context.Context, listener net.Listener, tlsCo
 		}
 	}()
 
-	s.logger.InfoContext(ctx, "serving", "listen_addr", listener.Addr().String(), "tls", tlsConfig != nil)
+	s.tel.InfoContext(ctx, "serving", "listen_addr", listener.Addr().String(), "tls", tlsConfig != nil)
 
 	select {
 	case err := <-errs:
@@ -373,7 +380,7 @@ func (s *Server) shutdown(ctx context.Context, httpServer *http.Server, errs <-c
 		return fmt.Errorf("serving: %w", err)
 	}
 
-	s.logger.InfoContext(ctx, "stopped")
+	s.tel.InfoContext(ctx, "stopped")
 
 	return nil
 }

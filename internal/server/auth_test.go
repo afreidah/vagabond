@@ -13,7 +13,6 @@ package server
 
 import (
 	"encoding/json"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -22,7 +21,7 @@ import (
 
 	"github.com/afreidah/vagabond/internal/api"
 	"github.com/afreidah/vagabond/internal/job"
-	"github.com/afreidah/vagabond/internal/logging"
+	"github.com/afreidah/vagabond/internal/telemetry"
 	"github.com/afreidah/vagabond/internal/testkit"
 )
 
@@ -38,13 +37,13 @@ const (
 	elsewhereSecret = "elsewhere-0123456789abcdef"
 )
 
-// tokenHarness is a server, logging to logger, that accepts a management
+// tokenHarness is a server, logging through tel, that accepts a management
 // token, a token that reads the default namespace, one that writes it, and
 // one that writes only ci.
-func tokenHarness(t *testing.T, logger *slog.Logger) *harness {
+func tokenHarness(t *testing.T, tel *telemetry.Telemetry) *harness {
 	t.Helper()
 
-	return loggedHarness(t, logger, WithTokens(
+	return loggedHarness(t, tel, WithTokens(
 		Token{Name: "admin", Secret: adminSecret, Management: true},
 		Token{Name: "reader", Secret: readerSecret, Namespaces: map[string]Access{job.DefaultNamespace: Read}},
 		Token{Name: "writer", Secret: writerSecret, Namespaces: map[string]Access{job.DefaultNamespace: Write}},
@@ -219,7 +218,7 @@ func TestAuth_PermitWithoutAuthenticating(t *testing.T) {
 func TestAuth_Management(t *testing.T) {
 	var out testkit.Buffer
 
-	h := tokenHarness(t, logging.New(&out, logging.Options{JSON: true}))
+	h := tokenHarness(t, jsonTelemetry(&out, nil))
 
 	var refused api.Error
 

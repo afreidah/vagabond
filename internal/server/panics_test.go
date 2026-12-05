@@ -22,12 +22,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
+
 	"github.com/afreidah/vagabond/internal/api"
+	"github.com/afreidah/vagabond/internal/telemetry"
+	"github.com/afreidah/vagabond/internal/testkit"
 )
 
-// quiet is a server with only a logger that discards.
+// quiet is a server with only telemetry that keeps nothing.
 func quiet() *Server {
-	return &Server{logger: slog.New(slog.DiscardHandler)}
+	return &Server{tel: telemetry.Discard()}
 }
 
 // get requests url with the test's context.
@@ -107,14 +111,17 @@ func TestRecoverRequests_PassesThrough(t *testing.T) {
 }
 
 // An upkeep task that panics, or returns an error, is called again on the
-// next tick.
+// next tick, and each run is counted by how it ended.
 func TestEvery_RunsOnAfterAPanicOrAnError(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
 	var calls atomic.Int32
 
-	go quiet().every(ctx, "a flaky task", time.Millisecond, func(context.Context) error {
+	s := &Server{tel: telemetry.Of(slog.New(slog.DiscardHandler), nil)}
+	flaky := upkeepTask{"flaky", "a flaky task"}
+
+	go s.every(ctx, flaky, time.Millisecond, func(context.Context) error {
 		switch calls.Add(1) {
 		case 1:
 			panic("first tick")
@@ -132,5 +139,21 @@ func TestEvery_RunsOnAfterAPanicOrAnError(t *testing.T) {
 
 	if calls.Load() < 3 {
 		t.Errorf("called %d times, want the loop to go on after the panic", calls.Load())
+	}
+
+	runs := s.tel.Metrics.Upkeep.Runs
+
+	testkit.Eventually(t, 5*time.Second, "a run of each result counted", func() bool {
+		for _, result := range []string{"panicked", "failed", "ok"} {
+			if testutil.ToFloat64(runs.WithLabelValues("flaky", result)) < 1 {
+				return false
+			}
+		}
+
+		return true
+	})
+
+	if testutil.ToFloat64(s.tel.Metrics.Upkeep.LastSuccess.WithLabelValues("flaky")) == 0 {
+		t.Error("no last success recorded after a run that succeeded")
 	}
 }

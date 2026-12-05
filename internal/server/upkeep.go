@@ -9,6 +9,7 @@
 // owner died, pruning stored output past its retention, reading and rotating
 // the identity signing keys, and launching periodic jobs. A task that fails is
 // logged and runs again at its next call, so one failing never stops another.
+// Every run is counted, with when each task last succeeded.
 // -------------------------------------------------------------------------------
 
 package server
@@ -35,13 +36,27 @@ const (
 	pruneInterval        = time.Hour
 )
 
-// Each task's name, which its failures and panics are logged under. The
-// startup passes use the same names.
-const (
-	disabledTask = "reading disabled providers"
-	claimTask    = "claiming abandoned dispatches"
-	reapTask     = "resolving abandoned quota reservations"
-	keysTask     = "reading and rotating the signing keys"
+// -------------------------------------------------------------------------
+// TASKS
+// -------------------------------------------------------------------------
+
+// upkeepTask is one upkeep task: the short name its metrics carry, and what
+// it does, which its failures and panics are logged under.
+type upkeepTask struct {
+	name string
+	what string
+}
+
+// Every upkeep task. The startup passes run the same ones.
+var (
+	capabilitiesTask = upkeepTask{"capabilities", "refreshing provider capabilities"}
+	usageTask        = upkeepTask{"usage", "refreshing quota usage"}
+	disabledTask     = upkeepTask{"disabled", "reading disabled providers"}
+	reapTask         = upkeepTask{"reap", "resolving abandoned quota reservations"}
+	claimTask        = upkeepTask{"claim", "claiming abandoned dispatches"}
+	pruneTask        = upkeepTask{"prune", "pruning stored output"}
+	keysTask         = upkeepTask{"keys", "reading and rotating the signing keys"}
+	launchTask       = upkeepTask{"launch", "launching periodic jobs"}
 )
 
 // -------------------------------------------------------------------------
@@ -54,12 +69,12 @@ const (
 func (s *Server) startUpkeep(ctx context.Context) *sync.WaitGroup {
 	var wg sync.WaitGroup
 
-	wg.Go(func() { s.every(ctx, "refreshing provider capabilities", capabilitiesInterval, s.registry.Refresh) })
-	wg.Go(func() { s.every(ctx, "refreshing quota usage", usageInterval, s.ledger.Refresh) })
+	wg.Go(func() { s.every(ctx, capabilitiesTask, capabilitiesInterval, s.registry.Refresh) })
+	wg.Go(func() { s.every(ctx, usageTask, usageInterval, s.ledger.Refresh) })
 	wg.Go(func() { s.every(ctx, disabledTask, disabledInterval, s.refreshDisabled) })
 	wg.Go(func() { s.every(ctx, reapTask, reapInterval, s.reap) })
 	wg.Go(func() { s.every(ctx, claimTask, s.claimEvery, s.claim) })
-	wg.Go(func() { s.every(ctx, "pruning stored output", pruneInterval, s.prune) })
+	wg.Go(func() { s.every(ctx, pruneTask, pruneInterval, s.prune) })
 
 	if s.keys != nil {
 		wg.Go(func() { s.every(ctx, keysTask, identity.RefreshEvery, s.keys.Refresh) })
@@ -74,11 +89,11 @@ func (s *Server) startUpkeep(ctx context.Context) *sync.WaitGroup {
 // every calls fn each interval until ctx is done, counting each interval from
 // the start of the call before. The first call is one interval in; a task that
 // needs a pass at startup gets it before serving. An error or a panic in one
-// call is logged under what, and the next call runs as any other.
-func (s *Server) every(ctx context.Context, what string, interval time.Duration, fn func(context.Context) error) {
+// call is logged under the task, and the next call runs as any other.
+func (s *Server) every(ctx context.Context, task upkeepTask, interval time.Duration, fn func(context.Context) error) {
 	s.repeat(ctx, nil, time.Now().Add(interval), func(ctx context.Context) time.Time {
 		next := time.Now().Add(interval)
-		s.tick(ctx, what, fn)
+		s.tick(ctx, task, fn)
 
 		return next
 	})
@@ -107,12 +122,19 @@ func (s *Server) repeat(ctx context.Context, wake <-chan struct{}, at time.Time,
 }
 
 // tick calls fn once, logging the error it returns, or a panic in it, under
-// what rather than ending the loop.
-func (s *Server) tick(ctx context.Context, what string, fn func(context.Context) error) {
-	defer panics.Catch(ctx, s.logger, what, nil)
+// the task rather than ending the loop, and counts how the run ended.
+func (s *Server) tick(ctx context.Context, task upkeepTask, fn func(context.Context) error) {
+	result := "panicked"
 
-	if err := fn(ctx); err != nil {
-		s.logger.WarnContext(ctx, "upkeep task failed", "task", what, "error", err)
+	defer func() { s.tel.Metrics.Upkeep.Ran(task.name, result) }()
+	defer panics.Catch(ctx, s.tel, task.what, nil)
+
+	err := fn(ctx)
+
+	result = "ok"
+	if err != nil {
+		result = "failed"
+		s.tel.WarnContext(ctx, "upkeep task failed", "task", task.what, "error", err)
 	}
 }
 
@@ -122,7 +144,7 @@ func (s *Server) tick(ctx context.Context, what string, fn func(context.Context)
 func (s *Server) reap(ctx context.Context) error {
 	reaped, err := s.dispatcher.Reap(ctx)
 	if reaped > 0 {
-		s.logger.InfoContext(ctx, "resolved abandoned quota reservations", "count", reaped)
+		s.tel.InfoContext(ctx, "resolved abandoned quota reservations", "count", reaped)
 	}
 
 	return err
@@ -133,7 +155,7 @@ func (s *Server) reap(ctx context.Context) error {
 func (s *Server) prune(ctx context.Context) error {
 	pruned, err := s.executions.PruneLogs(ctx, s.now().Add(-s.retainLogs))
 	if pruned > 0 {
-		s.logger.InfoContext(ctx, "pruned stored output", "count", pruned)
+		s.tel.InfoContext(ctx, "pruned stored output", "count", pruned)
 	}
 
 	return err

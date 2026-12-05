@@ -1047,6 +1047,10 @@ given. See [configuration](configuration.md) and [deployment](deployment.md).
 | `-dev` | `false` | Keep jobs, executions, quota usage, disabled providers and signing keys in memory, lost on exit. A `store` block is ignored with a warning |
 | `-log-level <level>` | `info` | `debug`, `info`, `warn` or `error`. Requests log at `debug`, dispatches at `info` |
 | `-log-json` | off | Write each log line as JSON in place of text ([logging](logging.md)) |
+| `-telemetry-bind <addr>` | off | Serve Prometheus metrics at `/metrics` on this address ([telemetry](telemetry.md)) |
+| `-pprof` | off | Serve Go's profiles under `/debug/pprof/` on the `-telemetry-bind` address too |
+| `-trace-endpoint <url>` | off | Send traces to this OTLP gRPC collector: `http://` for plain text, `https://` for TLS |
+| `-trace-sample-rate <rate>` | `1` | The share of traces kept, from 0 to 1 |
 
 **Configuration discovery:** `-config`, else `$VAGABOND_CONFIG`, else the first
 that exists of:
@@ -1105,6 +1109,10 @@ next server, which resumes them once their leases lapse (see
 | `could not read quota usage: ...` | The store opened but the quota ledger could not be loaded |
 | `listening on <addr>: ...` | API `bind` address in use or not bindable |
 | `invalid value "<value>" for flag -log-level: use debug, info, warn or error` | Bad log level |
+| `invalid value "<value>" for flag -trace-sample-rate: use a number from 0 to 1` | Bad sample rate |
+| `-pprof needs -telemetry-bind, the address pprof is served on` | `-pprof` without `-telemetry-bind` |
+| `-trace-endpoint "<value>" is not a URL with http:// for plain text or https:// for TLS, ...` | A collector without its scheme |
+| `listening for telemetry on <addr>: ...` | `-telemetry-bind` address in use or not bindable |
 
 With `-dev` and a `store` block present, the server warns
 `Running with -dev: the store block is ignored and everything is kept in memory.`
@@ -1166,6 +1174,7 @@ snapshotter and a vagabond-firecracker answering on the socket too.
 | `-read-only-root` | off | Make each container's root filesystem read-only, with `/tmp` writable |
 | `-log-level <level>` | `info` | `debug`, `info`, `warn` or `error`. vagabond-firecracker logs at the same level |
 | `-log-json` | off | Write each log line as JSON in place of text; vagabond-firecracker's own lines stay text ([logging](logging.md)) |
+| `-telemetry-bind <addr>`, `-pprof`, `-trace-endpoint <url>`, `-trace-sample-rate <rate>` | off, off, off, `1` | Metrics, profiles and traces, as on the server ([telemetry](telemetry.md)) |
 
 **Capacity** is the smallest of the host's CPU and memory, the limits on the
 agent's cgroup, and `-cpu` / `-memory`. Workloads run in the containerd
@@ -1191,6 +1200,7 @@ namespace `vagabond`.
 | `the agent's certificate has no common name` | TLS certificate has an empty CN |
 | `Invalid -max-log-mib <n>: a node keeps at least 1 MiB of each workload's output.` | `-max-log-mib` below 1 |
 | `invalid value "<value>" for flag -log-level: use debug, info, warn or error` | Bad log level |
+| Telemetry flag errors | As on the server |
 
 ```bash
 vagabond agent \

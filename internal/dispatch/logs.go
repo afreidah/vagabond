@@ -27,6 +27,7 @@ import (
 	"github.com/afreidah/vagabond/internal/execution"
 	"github.com/afreidah/vagabond/internal/panics"
 	"github.com/afreidah/vagabond/internal/plugin"
+	"github.com/afreidah/vagabond/internal/telemetry"
 )
 
 // -------------------------------------------------------------------------
@@ -70,8 +71,9 @@ func (d *Dispatcher) startCapture(
 	ctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	ended := make(chan struct{})
 
+	// Output is stored every second while it arrives, too often to trace
 	c := &capture{
-		sink:   d.newSink(ctx, id, key),
+		sink:   d.newSink(telemetry.Untraced(ctx), id, key),
 		ended:  ended,
 		end:    sync.OnceFunc(func() { close(ended) }),
 		cancel: cancel,
@@ -93,7 +95,7 @@ func (c *capture) run(
 	ctx context.Context, d *Dispatcher, provider plugin.Provider, capturer plugin.LogCapturer, id execution.ID,
 ) {
 	defer close(c.done)
-	defer panics.Catch(ctx, d.logger, "capturing output", func(err error) { c.err = err })
+	defer panics.Catch(ctx, d.tel, "capturing output", func(err error) { c.err = err })
 
 	if c.err = c.resume(ctx, d); c.err != nil {
 		return
@@ -112,7 +114,9 @@ func (c *capture) run(
 	}()
 
 	call := func() error {
-		err := authorizedErr(ctx, d, provider, func() error { return capturer.CaptureLogs(ctx, id, c.sink, c.ended) })
+		err := authorizedErr(ctx, d, provider, "capture_logs", func(ctx context.Context) error {
+			return capturer.CaptureLogs(ctx, id, c.sink, c.ended)
+		})
 		if err == nil {
 			err = c.sink.flush()
 		}
@@ -132,7 +136,7 @@ func (c *capture) resume(ctx context.Context, d *Dispatcher) error {
 			return nil
 		}
 
-		d.logger.WarnContext(ctx, "reading stored output back failed, retrying", "error", err)
+		d.tel.WarnContext(ctx, "reading stored output back failed, retrying", "error", err)
 
 		if err := d.sleep(ctx, backoff.Exponential(captureRetry, captureRetryMax, n)); err != nil {
 			return err
@@ -151,7 +155,7 @@ func (c *capture) calls(ctx context.Context, d *Dispatcher, call func() error) e
 			return why
 		}
 
-		d.logger.WarnContext(ctx, "capturing output failed", "error", err)
+		d.tel.WarnContext(ctx, "capturing output failed", "error", err)
 
 		if finished {
 			if failedAfterEnd++; failedAfterEnd >= captureAttempts {
@@ -258,7 +262,7 @@ func (d *Dispatcher) collectLogs(
 	}
 
 	if err != nil {
-		d.logger.WarnContext(ctx, "output left incomplete", "error", err)
+		d.tel.WarnContext(ctx, "output left incomplete", "error", err)
 	}
 
 	rec.LogsAt = d.now()
@@ -441,7 +445,7 @@ func (s *logSink) failed() error {
 // flushEvery stores what has arrived every flushInterval until ctx ends. A
 // failed write is left for the next write to report.
 func (s *logSink) flushEvery(ctx context.Context, d *Dispatcher) {
-	defer panics.Catch(ctx, d.logger, "storing output", nil)
+	defer panics.Catch(ctx, d.tel, "storing output", nil)
 
 	ticker := time.NewTicker(flushInterval)
 	defer ticker.Stop()
