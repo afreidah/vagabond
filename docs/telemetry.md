@@ -247,6 +247,9 @@ use, so pprof is off by default and should be reachable only by operators.
 
 `grafana/vagabond.json` is a Grafana dashboard over these families, reading
 a Prometheus data source with the UID `prometheus`, with the scrape job
-chosen from `vagabond_build_info`. Its rows: overview, dispatches,
+chosen from `vagabond_build_info`. Every release publishes it to the
+artifact bucket as `vagabond/grafana/<version>/vagabond.json`
+(`make grafana-publish`), where a deployment reads it back at the version it
+runs. Its rows: overview, dispatches,
 providers and quota, nodes and agents, store, upkeep, API, and the Go
 runtime.

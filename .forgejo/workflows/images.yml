@@ -1,6 +1,7 @@
 # -------------------------------------------------------------------------------
-# Build and push the container images on every merge to main, record the
-# released version, and start the deployment that rolls it out.
+# Build and push the container images on every merge to main, publish the
+# Grafana dashboard, record the released version, and start the deployment
+# that rolls it out.
 #
 # Author: Alex Freidah
 #
@@ -45,9 +46,19 @@ jobs:
           make push
           make web-push
 
+      # munchbox's Grafana dashboards read this back from the artifact bucket,
+      # under the version recorded next.
+      - name: Publish the Grafana dashboard
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: us-east-1
+        run: make grafana-publish
+
       # The deployments read their versions from these keys, so they are written
-      # only once the images above exist under that tag. The server and the
-      # agent speak one protocol version, so both move together.
+      # only once the images and the dashboard above exist under that version.
+      # The server and the agent speak one protocol version, so both move
+      # together.
       - name: Record the released version
         env:
           CONSUL_HTTP_ADDR: http://127.0.0.1:8500
