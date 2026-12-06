@@ -408,8 +408,9 @@ meta {
 ```
 
 - Attributes only; any key is allowed.
-- Every value must be a string. `cores = 4` is `Invalid provider tag: The value
-  for "cores" must be a string.` Write `cores = "4"`.
+- Values must be strings or convert to one, as in a job's `meta`: `cores = 4`
+  reads as `"4"`. A list or object is `Invalid value: The value for "cores"
+  must be a string: ...`.
 - Checked when the provider is built at startup, not at parse time.
 
 Matching them from a job: [job specification](job-specification.md).

@@ -17,7 +17,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -185,17 +184,8 @@ func (s *Executions) ListDispatches(_ context.Context, f execution.DispatchFilte
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	var out []*execution.Dispatch
-
-	for id := range s.dispatches {
-		if stored := s.dispatches[id]; f.Matches(&stored) {
-			out = append(out, dispatchCopy(&stored))
-		}
-	}
-
-	slices.SortFunc(out, func(a, b *execution.Dispatch) int {
-		return strings.Compare(b.ID.String(), a.ID.String())
-	})
+	out := collect(s.dispatches, f.Matches, dispatchCopy)
+	slices.Reverse(out)
 
 	return out[:min(f.Limit, len(out))], nil
 }
@@ -297,24 +287,29 @@ func (s *Executions) ListExecutions(_ context.Context, f execution.Filter) ([]*e
 	return out[:min(f.Limit, len(out))], nil
 }
 
-// matching returns copies of the records keep picks, oldest first. IDs are
-// UUIDv7, so their order is the order they were created in.
+// matching returns copies of the records keep picks, oldest first.
 func (s *Executions) matching(keep func(*execution.Record) bool) []*execution.Record {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	var out []*execution.Record
+	return collect(s.records, keep, func(r *execution.Record) *execution.Record {
+		out := clone(r)
 
-	for id := range s.records {
-		if stored := s.records[id]; keep(&stored) {
-			r := clone(&stored)
-			out = append(out, &r)
+		return &out
+	})
+}
+
+// collect returns copies of the values in m that keep picks, oldest first.
+// IDs are UUIDv7, so their order is the order the values were created in.
+// Callers hold the mutex.
+func collect[V any](m map[execution.ID]V, keep func(*V) bool, copyOf func(*V) *V) []*V {
+	var out []*V
+
+	for _, id := range slices.SortedFunc(maps.Keys(m), execution.ID.Compare) {
+		if v := m[id]; keep(&v) {
+			out = append(out, copyOf(&v))
 		}
 	}
-
-	slices.SortFunc(out, func(a, b *execution.Record) int {
-		return strings.Compare(a.ID.String(), b.ID.String())
-	})
 
 	return out
 }

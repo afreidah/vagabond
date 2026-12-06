@@ -38,7 +38,7 @@ import (
 // Registry is the part of the provider registry dispatch needs, declared here
 // so a test supplies it without constructing providers.
 type Registry interface {
-	Inputs(namespace string, usage func(namespace, provider string) (total, share quota.PoolUsage)) []scheduler.Input
+	Inputs(namespace string, standing func(namespace, provider string) quota.Standing) []scheduler.Input
 	Provider(name string) (plugin.Provider, bool)
 	Recredential(ctx context.Context, name string) (bool, error)
 }
@@ -54,7 +54,7 @@ type Ledger interface {
 	Reserved(ctx context.Context, id execution.ID) (bool, error)
 	Reap(ctx context.Context, orphaned ledger.Orphaned) (int, error)
 	Refresh(ctx context.Context) error
-	PoolUsage(namespace, provider string) (total, share quota.PoolUsage)
+	Standing(namespace, provider string) quota.Standing
 }
 
 // Executions is where every run and attempt is recorded, declared here for the
@@ -365,7 +365,7 @@ func (d *Dispatcher) RunTask(
 
 		_ = d.ledger.Refresh(ctx)
 
-		admitted := scheduler.Admit(req, d.registry.Inputs(origin.Namespace, d.ledger.PoolUsage))
+		admitted := scheduler.Admit(req, d.registry.Inputs(origin.Namespace, d.ledger.Standing))
 
 		for _, r := range admitted.Rejections {
 			d.tel.Metrics.Dispatch.Rejections.WithLabelValues(r.Provider, string(r.Reason)).Inc()

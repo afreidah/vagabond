@@ -28,6 +28,7 @@ import (
 	"github.com/hashicorp/cli"
 
 	"github.com/afreidah/vagabond/internal/api"
+	"github.com/afreidah/vagabond/internal/testkit"
 )
 
 // -------------------------------------------------------------------------
@@ -76,13 +77,7 @@ func stored(start int64, kept string) func(offset int64) logsAnswer {
 func awaitPrinted(t *testing.T, out *output) {
 	t.Helper()
 
-	for deadline := time.Now().Add(5 * time.Second); out.position() == 0; {
-		if time.Now().After(deadline) {
-			t.Fatal("nothing was printed")
-		}
-
-		time.Sleep(time.Millisecond)
-	}
+	testkit.Eventually(t, 5*time.Second, "something to be printed", func() bool { return out.position() > 0 })
 }
 
 // quickReconnects shortens a follow's wait between responses until the test

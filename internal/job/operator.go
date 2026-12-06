@@ -51,15 +51,6 @@ var operatorNames = []Operator{
 	OperatorIsNotSet,
 }
 
-// orderingOperators compare magnitude rather than identity, and so need both
-// sides to be comparable as numbers, durations, or text.
-var orderingOperators = []Operator{
-	OperatorLess,
-	OperatorLessEqual,
-	OperatorGreater,
-	OperatorGreaterEqual,
-}
-
 // presenceOperators ask only whether an attribute exists, so a job using one
 // writes no value.
 var presenceOperators = []Operator{OperatorIsSet, OperatorIsNotSet}
@@ -81,11 +72,6 @@ func (o Operator) Valid() bool {
 // String returns the operator as written in a job file.
 func (o Operator) String() string {
 	return string(o)
-}
-
-// Ordering reports whether the operator compares magnitude.
-func (o Operator) Ordering() bool {
-	return slices.Contains(orderingOperators, o)
 }
 
 // Presence reports whether the operator asks only whether an attribute exists,

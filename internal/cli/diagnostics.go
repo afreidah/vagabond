@@ -3,16 +3,15 @@
 //
 // Author: Alex Freidah
 //
-// Renders HCL diagnostics through HCL's own writer, which shows the offending
-// line and underlines the expression. Validation rules run against the decoded
-// specification, which carries no ranges, so those render as plain text rather
-// than with a position of "<nil>".
+// Renders every diagnostic, local or sent by the server, through HCL's own
+// writer: severity and summary, where it points with the line quoted when the
+// source is at hand, then the detail. One without a range, as a validation
+// rule's is, prints no position.
 // -------------------------------------------------------------------------------
 
 package cli
 
 import (
-	"bytes"
 	"fmt"
 	"io"
 	"os"
@@ -20,6 +19,8 @@ import (
 
 	"github.com/hashicorp/cli"
 	"github.com/hashicorp/hcl/v2"
+
+	"github.com/afreidah/vagabond/internal/api"
 )
 
 // -------------------------------------------------------------------------
@@ -35,78 +36,37 @@ const defaultWidth = 78
 // -------------------------------------------------------------------------
 
 // renderDiagnostics writes every problem found, where hcl.Diagnostics.Error
-// summarises the rest as a count, so a file can be fixed in one pass.
+// summarises the rest as a count, so a file can be fixed in one pass. Each is
+// its own message, so a prefixing UI can mark each.
 func renderDiagnostics(ui cli.Ui, files map[string]*hcl.File, diags hcl.Diagnostics, color bool) {
-	positioned, plain := splitByPosition(diags)
+	for _, d := range diags {
+		var b strings.Builder
 
-	for _, text := range renderPositioned(files, positioned, color) {
-		ui.Error(text)
-	}
+		// Only a nil diagnostic fails, and none is
+		_ = hcl.NewDiagnosticTextWriter(&b, files, defaultWidth, color).WriteDiagnostic(d)
 
-	for _, d := range plain {
-		ui.Error(formatDiagnostic(d))
+		ui.Error(strings.TrimRight(b.String(), "\n"))
 	}
 }
 
-// splitByPosition separates the diagnostics with a source range, which hcl's
-// writer renders, from those without.
-func splitByPosition(diags hcl.Diagnostics) (positioned, plain hcl.Diagnostics) {
-	for _, d := range diags {
-		if d.Subject != nil {
-			positioned = append(positioned, d)
-
-			continue
-		}
-
-		plain = append(plain, d)
+// fromAPI is a diagnostic the server sent, with its range read back from the
+// file:line,column text hcl wrote, so it renders as a local one does. A range
+// that does not read is left off.
+func fromAPI(d api.Diagnostic) *hcl.Diagnostic {
+	out := &hcl.Diagnostic{Severity: hcl.DiagError, Summary: d.Summary, Detail: d.Detail}
+	if d.Severity == "warning" {
+		out.Severity = hcl.DiagWarning
 	}
 
-	return positioned, plain
-}
+	var at hcl.Pos
 
-// renderPositioned runs hcl's writer over each ranged diagnostic separately, so
-// the UI receives one message per diagnostic and a prefixing UI can mark each.
-func renderPositioned(files map[string]*hcl.File, diags hcl.Diagnostics, color bool) []string {
-	if len(diags) == 0 {
-		return nil
-	}
-
-	out := make([]string, 0, len(diags))
-
-	for _, d := range diags {
-		var buf bytes.Buffer
-
-		writer := hcl.NewDiagnosticTextWriter(&buf, files, defaultWidth, color)
-		if err := writer.WriteDiagnostic(d); err != nil {
-			// A buffer cannot fail; fall back rather than lose the diagnostic
-			out = append(out, formatDiagnostic(d))
-
-			continue
+	if i := strings.LastIndex(d.Range, ":"); i > 0 {
+		if _, err := fmt.Sscanf(d.Range[i+1:], "%d,%d", &at.Line, &at.Column); err == nil {
+			out.Subject = &hcl.Range{Filename: d.Range[:i], Start: at, End: at}
 		}
-
-		out = append(out, strings.TrimRight(buf.String(), "\n"))
 	}
 
 	return out
-}
-
-// formatDiagnostic renders one diagnostic without a source excerpt, for
-// validation rules, whose messages name the job and task instead.
-func formatDiagnostic(d *hcl.Diagnostic) string {
-	var b strings.Builder
-
-	if d.Subject != nil {
-		fmt.Fprintf(&b, "%s: ", d.Subject)
-	}
-
-	b.WriteString(d.Summary)
-
-	if d.Detail != "" {
-		b.WriteString("\n  ")
-		b.WriteString(d.Detail)
-	}
-
-	return b.String()
 }
 
 // -------------------------------------------------------------------------

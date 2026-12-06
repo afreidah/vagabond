@@ -14,6 +14,7 @@ import (
 
 	"github.com/afreidah/vagabond/internal/backoff"
 	"github.com/afreidah/vagabond/internal/job"
+	"github.com/afreidah/vagabond/internal/ptr"
 )
 
 // -------------------------------------------------------------------------
@@ -60,9 +61,7 @@ func retryPolicy(task *job.Task) policy {
 		p.attempts = *task.Retry.Attempts
 	}
 
-	if task.Retry.Reroute != nil {
-		p.reroute = *task.Retry.Reroute
-	}
+	p.reroute = ptr.DerefOr(task.Retry.Reroute, p.reroute)
 
 	if task.Retry.Backoff == nil {
 		return p

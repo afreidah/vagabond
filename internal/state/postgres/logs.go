@@ -36,7 +36,7 @@ func (s *Store) AppendLog(
 		}
 
 		if !holds {
-			return heldWrite(0, id)
+			return held(0, id)
 		}
 
 		err = q.DropExecutionLogs(ctx, db.DropExecutionLogsParams{ExecutionID: id.String(), KeepFrom: keepFrom, Seq: seq})

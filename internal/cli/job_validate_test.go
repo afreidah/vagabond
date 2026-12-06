@@ -12,12 +12,11 @@ package cli
 
 import (
 	"bytes"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/hashicorp/hcl/v2"
+	"github.com/afreidah/vagabond/internal/testkit"
 )
 
 // -------------------------------------------------------------------------
@@ -39,26 +38,13 @@ job "build" {
 }
 `
 
-// writeJob puts a specification in a temporary file and returns its path.
-func writeJob(t *testing.T, src string) string {
-	t.Helper()
-
-	path := filepath.Join(t.TempDir(), "test.vagabond.hcl")
-
-	if err := os.WriteFile(path, []byte(src), 0o600); err != nil {
-		t.Fatalf("writing the job file: %v", err)
-	}
-
-	return path
-}
-
 // -------------------------------------------------------------------------
 // THE HAPPY PATH
 // -------------------------------------------------------------------------
 
 // A valid file exits zero and says so.
 func TestJobValidate_ValidFile(t *testing.T) {
-	code, stdout, stderr := run("job", "validate", writeJob(t, validJob))
+	code, stdout, stderr := run("job", "validate", testkit.JobFile(t, validJob))
 
 	if code != ExitSuccess {
 		t.Errorf("exit code = %d, want %d\n%s", code, ExitSuccess, stderr)
@@ -90,7 +76,7 @@ func TestJobValidate_MissingFile(t *testing.T) {
 
 // A syntax error fails and reports something.
 func TestJobValidate_SyntaxError(t *testing.T) {
-	code, _, stderr := run("job", "validate", writeJob(t, `job "broken" {`))
+	code, _, stderr := run("job", "validate", testkit.JobFile(t, `job "broken" {`))
 
 	if code != ExitFailure {
 		t.Errorf("exit code = %d, want %d", code, ExitFailure)
@@ -106,7 +92,7 @@ func TestJobValidate_SyntaxError(t *testing.T) {
 func TestJobValidate_ValidationError(t *testing.T) {
 	src := strings.Replace(validJob, `"container"`, `"oci-job"`, 1)
 
-	code, _, stderr := run("job", "validate", writeJob(t, src))
+	code, _, stderr := run("job", "validate", testkit.JobFile(t, src))
 
 	if code != ExitFailure {
 		t.Errorf("exit code = %d, want %d", code, ExitFailure)
@@ -135,7 +121,7 @@ job "broken" {
 }
 `
 
-	_, _, stderr := run("job", "validate", writeJob(t, src))
+	_, _, stderr := run("job", "validate", testkit.JobFile(t, src))
 
 	for _, want := range []string{"Unknown job type", "Unknown driver", "Invalid timeout"} {
 		if !strings.Contains(stderr, want) {
@@ -175,7 +161,7 @@ job "build" {
 
 // Required metadata supplied with -meta validates.
 func TestJobValidate_MetaSupplied(t *testing.T) {
-	path := writeJob(t, parameterizedFile)
+	path := testkit.JobFile(t, parameterizedFile)
 
 	code, stdout, stderr := run("job", "validate", "-meta", "version=1.4.2", path)
 
@@ -191,7 +177,7 @@ func TestJobValidate_MetaSupplied(t *testing.T) {
 // A job requiring metadata nobody supplied is refused rather than validating
 // and then interpolating nothing at submission.
 func TestJobValidate_MetaMissing(t *testing.T) {
-	code, _, stderr := run("job", "validate", writeJob(t, parameterizedFile))
+	code, _, stderr := run("job", "validate", testkit.JobFile(t, parameterizedFile))
 
 	if code != ExitFailure {
 		t.Errorf("exit code = %d, want %d", code, ExitFailure)
@@ -203,58 +189,6 @@ func TestJobValidate_MetaMissing(t *testing.T) {
 
 	if !strings.Contains(stderr, "-meta") {
 		t.Errorf("stderr does not say how to supply it:\n%s", stderr)
-	}
-}
-
-// -------------------------------------------------------------------------
-// RENDERING
-// -------------------------------------------------------------------------
-
-// A diagnostic with a position shows it; one without must not print "<nil>".
-func TestFormatDiagnostic(t *testing.T) {
-	positioned := &hcl.Diagnostic{
-		Severity: hcl.DiagError,
-		Summary:  "Something is wrong",
-		Detail:   "Here is why.",
-		Subject: &hcl.Range{
-			Filename: "test.vagabond.hcl",
-			Start:    hcl.Pos{Line: 4, Column: 2},
-			End:      hcl.Pos{Line: 4, Column: 9},
-		},
-	}
-
-	rendered := formatDiagnostic(positioned)
-
-	if !strings.Contains(rendered, "test.vagabond.hcl") {
-		t.Errorf("a positioned diagnostic omits its file:\n%s", rendered)
-	}
-
-	if !strings.Contains(rendered, "Here is why.") {
-		t.Errorf("the detail was dropped:\n%s", rendered)
-	}
-
-	unpositioned := &hcl.Diagnostic{
-		Severity: hcl.DiagError,
-		Summary:  "Something is wrong",
-		Detail:   "Here is why.",
-	}
-
-	rendered = formatDiagnostic(unpositioned)
-
-	if strings.Contains(rendered, "nil") {
-		t.Errorf("an unpositioned diagnostic printed a nil range:\n%s", rendered)
-	}
-}
-
-// A diagnostic with no detail renders its summary and nothing else.
-func TestFormatDiagnostic_SummaryOnly(t *testing.T) {
-	rendered := formatDiagnostic(&hcl.Diagnostic{
-		Severity: hcl.DiagError,
-		Summary:  "Terse",
-	})
-
-	if strings.TrimSpace(rendered) != "Terse" {
-		t.Errorf("rendered = %q, want just the summary", rendered)
 	}
 }
 
@@ -317,7 +251,7 @@ func TestJobValidate_SyntaxErrorShowsTheLine(t *testing.T) {
   task "x" {
 `
 
-	_, _, stderr := run("job", "validate", writeJob(t, src))
+	_, _, stderr := run("job", "validate", testkit.JobFile(t, src))
 
 	if !strings.Contains(stderr, `task "x" {`) {
 		t.Errorf("stderr does not show the offending line:\n%s", stderr)

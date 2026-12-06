@@ -16,71 +16,35 @@ import "github.com/hashicorp/cli"
 // command but job validate, server and agent talks to a server's API.
 func Commands(meta *Meta) map[string]cli.CommandFactory {
 	return map[string]cli.CommandFactory{
-		"job": func() (cli.Command, error) {
-			return &groupCommand{Meta: meta, synopsis: "Interact with jobs", help: jobHelp}, nil
-		},
-		"job validate": func() (cli.Command, error) {
-			return &JobValidateCommand{Meta: meta}, nil
-		},
-		"job plan": func() (cli.Command, error) {
-			return &JobPlanCommand{Meta: meta}, nil
-		},
-		"job run": func() (cli.Command, error) {
-			return &JobRunCommand{Meta: meta}, nil
-		},
-		"job register": func() (cli.Command, error) {
-			return &JobRegisterCommand{Meta: meta}, nil
-		},
-		"job dispatch": func() (cli.Command, error) {
-			return &JobDispatchCommand{Meta: meta}, nil
-		},
-		"job status": func() (cli.Command, error) {
-			return &JobStatusCommand{Meta: meta}, nil
-		},
-		"job stop": func() (cli.Command, error) {
-			return &JobStopCommand{Meta: meta}, nil
-		},
-		"agent": func() (cli.Command, error) {
-			return &AgentCommand{Meta: meta}, nil
-		},
-		"node": func() (cli.Command, error) {
-			return &groupCommand{Meta: meta, synopsis: "Interact with agent nodes", help: nodeHelp}, nil
-		},
-		"node status": func() (cli.Command, error) {
-			return &NodeStatusCommand{Meta: meta}, nil
-		},
-		"provider": func() (cli.Command, error) {
-			return &groupCommand{Meta: meta, synopsis: "Interact with providers", help: providerHelp}, nil
-		},
-		"provider status": func() (cli.Command, error) {
-			return &ProviderStatusCommand{Meta: meta}, nil
-		},
-		"provider disable": func() (cli.Command, error) {
-			return &ProviderSwitchCommand{Meta: meta}, nil
-		},
-		"provider enable": func() (cli.Command, error) {
-			return &ProviderSwitchCommand{Meta: meta, enable: true}, nil
-		},
-		"execution": func() (cli.Command, error) {
-			return &groupCommand{Meta: meta, synopsis: "Interact with executions", help: executionHelp}, nil
-		},
-		"execution list": func() (cli.Command, error) {
-			return &ExecutionListCommand{Meta: meta}, nil
-		},
-		"execution status": func() (cli.Command, error) {
-			return &ExecutionStatusCommand{Meta: meta}, nil
-		},
-		"dispatch": func() (cli.Command, error) {
-			return &groupCommand{Meta: meta, synopsis: "Interact with dispatches", help: dispatchHelp}, nil
-		},
-		"dispatch status": func() (cli.Command, error) {
-			return &DispatchStatusCommand{Meta: meta}, nil
-		},
-		"execution logs": func() (cli.Command, error) {
-			return &ExecutionLogsCommand{Meta: meta}, nil
-		},
-		"server": func() (cli.Command, error) {
-			return &ServerCommand{Meta: meta}, nil
-		},
+		"job":              factory(&groupCommand{Meta: meta, synopsis: "Interact with jobs", help: jobHelp}),
+		"job validate":     factory(&JobValidateCommand{Meta: meta}),
+		"job plan":         factory(&JobPlanCommand{Meta: meta}),
+		"job run":          factory(&JobRunCommand{Meta: meta}),
+		"job register":     factory(&JobRegisterCommand{Meta: meta}),
+		"job dispatch":     factory(&JobDispatchCommand{Meta: meta}),
+		"job status":       factory(&JobStatusCommand{Meta: meta}),
+		"job stop":         factory(&JobStopCommand{Meta: meta}),
+		"agent":            factory(&AgentCommand{Meta: meta}),
+		"node":             factory(&groupCommand{Meta: meta, synopsis: "Interact with agent nodes", help: nodeHelp}),
+		"node status":      factory(&NodeStatusCommand{Meta: meta}),
+		"provider":         factory(&groupCommand{Meta: meta, synopsis: "Interact with providers", help: providerHelp}),
+		"provider status":  factory(&ProviderStatusCommand{Meta: meta}),
+		"provider disable": factory(&ProviderSwitchCommand{Meta: meta}),
+		"provider enable":  factory(&ProviderSwitchCommand{Meta: meta, enable: true}),
+		"execution":        factory(&groupCommand{Meta: meta, synopsis: "Interact with executions", help: executionHelp}),
+		"execution list":   factory(&ExecutionListCommand{Meta: meta}),
+		"execution status": factory(&ExecutionStatusCommand{Meta: meta}),
+		"execution logs":   factory(&ExecutionLogsCommand{Meta: meta}),
+		"dispatch":         factory(&groupCommand{Meta: meta, synopsis: "Interact with dispatches", help: dispatchHelp}),
+		"dispatch status":  factory(&DispatchStatusCommand{Meta: meta}),
+		"server":           factory(&ServerCommand{Meta: meta}),
+	}
+}
+
+// factory hands out a command already built. Each is a few fields around
+// meta, so building every one costs nothing worth deferring.
+func factory(c cli.Command) cli.CommandFactory {
+	return func() (cli.Command, error) {
+		return c, nil
 	}
 }

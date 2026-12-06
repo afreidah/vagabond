@@ -204,7 +204,9 @@ func (p *Provider) Reserve(id execution.ID, task *job.Task) error {
 		return fmt.Errorf("%w: node %s is not connected", plugin.ErrNoRoom, p.node)
 	}
 
-	if err := p.conns.Reserve(p.node, id.String(), agentrpc.Charge(resourcesOf(task), p.overhead(conn))); err != nil {
+	size := resourcesOf(plugin.Declared(task).Or(defaultResources))
+
+	if err := p.conns.Reserve(p.node, id.String(), agentrpc.Charge(size, p.overhead(conn))); err != nil {
 		return fmt.Errorf("%w: %w", plugin.ErrNoRoom, err)
 	}
 

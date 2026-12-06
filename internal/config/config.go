@@ -12,15 +12,15 @@ package config
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"time"
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/gohcl"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
-	"github.com/zclconf/go-cty/cty"
 
 	"github.com/afreidah/vagabond/internal/execution"
 	"github.com/afreidah/vagabond/internal/hclx"
@@ -33,7 +33,8 @@ import (
 // TYPES
 // -------------------------------------------------------------------------
 
-// File is the decoded contents of one configuration file.
+// File is the decoded contents of one configuration file, or of a directory's
+// merged. sources holds each parsed file by name, for a diagnostic to quote.
 type File struct {
 	Server     *ServerBlock     `hcl:"server,block"`
 	Store      *StoreBlock      `hcl:"store,block"`
@@ -41,6 +42,17 @@ type File struct {
 	Providers  []Provider       `hcl:"provider,block"`
 	Namespaces []Namespace      `hcl:"namespace,block"`
 	Tokens     []Token          `hcl:"token,block"`
+	sources    map[string]*hcl.File
+}
+
+// Files returns each parsed file by name, so a diagnostic can show the line it
+// points at. Nil for a nil file.
+func (f *File) Files() map[string]*hcl.File {
+	if f == nil {
+		return nil
+	}
+
+	return f.sources
 }
 
 // SchedulingBlock sets how the server orders the providers admission passed.
@@ -124,13 +136,11 @@ func (s *ServerBlock) MaxLogBytes() int64 {
 // nil block or an unset one is the default; validation has proved a set one
 // parses.
 func (s *ServerBlock) RetainLogs() time.Duration {
-	if s == nil || s.LogRetention == nil {
+	if s == nil {
 		return execution.DefaultLogRetention
 	}
 
-	retain, _ := s.LogRetention.Std()
-
-	return retain
+	return s.LogRetention.StdOr(execution.DefaultLogRetention)
 }
 
 // Namespace is an owner of jobs and, optionally, of its own share of each
@@ -168,6 +178,8 @@ type StoreBlock struct {
 // undecoded because its shape belongs to the plugin, which decodes and reports
 // on its own block. Vault lets the provider take tasks that read secrets from
 // Vault; which platforms keep a task's environment is the operator's call.
+// Meta is the operator's own tags, reaching admission as provider.meta.*
+// attributes Vagabond never interprets.
 type Provider struct {
 	Name    string `hcl:"name,label"`
 	Type    string `hcl:"type"`
@@ -177,7 +189,7 @@ type Provider struct {
 
 	Config      *job.RawBlock     `hcl:"config,block"`
 	Credentials *CredentialsBlock `hcl:"credentials,block"`
-	Meta        *MetaBlock        `hcl:"meta,block"`
+	Meta        *job.RawBlock     `hcl:"meta,block"`
 	Pools       []PoolBlock       `hcl:"pool,block"`
 }
 
@@ -185,18 +197,14 @@ type Provider struct {
 // unit that provider itself meters.
 //
 // Nothing ships a default, since the limit encodes how much an operator is
-// willing to use. A provider with no pools enforces nothing.
+// willing to use. A provider with no pools enforces nothing. Block is where
+// it was written, for a diagnostic to point at.
 type PoolBlock struct {
-	Name   string `hcl:"name,label"`
-	Meter  string `hcl:"meter"`
-	Limit  int64  `hcl:"limit"`
-	Period string `hcl:"period"`
-}
-
-// MetaBlock holds an operator's own tags for a provider. They reach admission
-// as provider.meta.* attributes, which Vagabond never interprets.
-type MetaBlock struct {
-	Body hcl.Body `hcl:",remain"`
+	Name   string    `hcl:"name,label"`
+	Meter  string    `hcl:"meter"`
+	Limit  int64     `hcl:"limit"`
+	Period string    `hcl:"period"`
+	Block  hcl.Range `hcl:",def_range"`
 }
 
 // -------------------------------------------------------------------------
@@ -234,7 +242,7 @@ func loadDir(dir string) (*File, hcl.Diagnostics) {
 		}}
 	}
 
-	sort.Strings(names)
+	slices.Sort(names)
 
 	if len(names) == 0 {
 		return nil, hcl.Diagnostics{{
@@ -245,10 +253,9 @@ func loadDir(dir string) (*File, hcl.Diagnostics) {
 		}}
 	}
 
-	var (
-		merged File
-		diags  hcl.Diagnostics
-	)
+	var diags hcl.Diagnostics
+
+	merged := File{sources: make(map[string]*hcl.File, len(names))}
 
 	for _, name := range names {
 		// Unvalidated, so a cross-file duplicate is reported once below
@@ -259,6 +266,7 @@ func loadDir(dir string) (*File, hcl.Diagnostics) {
 			continue
 		}
 
+		maps.Copy(merged.sources, file.sources)
 		merged.Providers = append(merged.Providers, file.Providers...)
 		merged.Namespaces = append(merged.Namespaces, file.Namespaces...)
 		merged.Tokens = append(merged.Tokens, file.Tokens...)
@@ -335,7 +343,7 @@ func decodeSource(filename string, src []byte) (*File, hcl.Diagnostics) {
 		return nil, diags
 	}
 
-	var file File
+	file := File{sources: map[string]*hcl.File{filename: f}}
 
 	return &file, append(diags, gohcl.DecodeBody(f.Body, nil, &file)...)
 }
@@ -481,43 +489,23 @@ func (p *Provider) validate() hcl.Diagnostics {
 	return diags
 }
 
-// validatePools reports budgets that cannot be enforced, owner naming whose
-// they are. Every attribute is required, since no default is safe to assume.
+// validatePools reports budgets that cannot be enforced, each at its own
+// block, owner naming whose they are. The rules are quota's own.
 func validatePools(owner string, pools []PoolBlock) hcl.Diagnostics {
 	var diags hcl.Diagnostics
 
-	seen := make(map[string]bool, len(pools))
-
-	for i := range pools {
-		pool := &pools[i]
-
-		switch {
-		case seen[pool.Name]:
-			diags = append(diags, poolDiag(owner, pool.Name, "is declared twice. A pool "+
-				"name is what its usage is counted under, so it must identify one budget."))
-		case !quota.Meter(pool.Meter).Valid():
-			diags = append(diags, poolDiag(owner, pool.Name, fmt.Sprintf(
-				"meters %q, which is not something Vagabond counts. Known meters are %s.",
-				pool.Meter, hclx.Join(quota.Meters()))))
-		case !quota.Period(pool.Period).Valid():
-			diags = append(diags, poolDiag(owner, pool.Name, fmt.Sprintf(
-				"resets %q. Known periods are %s.", pool.Period, hclx.Join(quota.Periods()))))
-		case pool.Limit <= 0:
-			diags = append(diags, poolDiag(owner, pool.Name, fmt.Sprintf(
-				"has a limit of %d. A pool exists to refuse an execution, so its limit "+
-					"must be positive.", pool.Limit)))
+	for i, err := range quota.Check(poolSpecs(pools)) {
+		if err != nil {
+			diags = append(diags, &hcl.Diagnostic{
+				Severity: hcl.DiagError,
+				Summary:  "Invalid quota pool",
+				Detail:   fmt.Sprintf("%s %s.", owner, err),
+				Subject:  pools[i].Block.Ptr(),
+			})
 		}
-
-		seen[pool.Name] = true
 	}
 
 	return diags
-}
-
-// poolDiag builds one pool diagnostic, since each names the owner and the pool
-// the same way.
-func poolDiag(owner, pool, problem string) *hcl.Diagnostic {
-	return hclx.Error("Invalid quota pool", fmt.Sprintf("%s pool %q %s", owner, pool, problem))
 }
 
 // -------------------------------------------------------------------------
@@ -575,44 +563,4 @@ func poolSpecs(pools []PoolBlock) []quota.PoolSpec {
 	}
 
 	return specs
-}
-
-// Tags returns the operator's own labels for this provider.
-func (p *Provider) Tags() (map[string]string, hcl.Diagnostics) {
-	if p.Meta == nil || p.Meta.Body == nil {
-		return nil, nil
-	}
-
-	attrs, diags := p.Meta.Body.JustAttributes()
-	if attrs == nil {
-		return nil, diags
-	}
-
-	tags := make(map[string]string, len(attrs))
-
-	for name, attr := range attrs {
-		value, valueDiags := attr.Expr.Value(nil)
-
-		// A value that did not evaluate is reported once, by its own diagnostics
-		if valueDiags.HasErrors() {
-			diags = append(diags, valueDiags...)
-
-			continue
-		}
-
-		if value.IsNull() || !value.IsKnown() || value.Type() != cty.String {
-			diags = append(diags, &hcl.Diagnostic{
-				Severity: hcl.DiagError,
-				Summary:  "Invalid provider tag",
-				Detail:   fmt.Sprintf("The value for %q must be a string.", name),
-				Subject:  attr.Expr.Range().Ptr(),
-			})
-
-			continue
-		}
-
-		tags[name] = value.AsString()
-	}
-
-	return tags, diags
 }

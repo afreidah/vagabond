@@ -405,7 +405,7 @@ func TestLogsWithNoBuild(t *testing.T) {
 func TestNew(t *testing.T) {
 	t.Parallel()
 
-	p, diags := New(t.Context(), "gcp-cloud-build", plugintest.Body(t, gcptest.Config), []byte(gcptest.Key))
+	p, diags := New(t.Context(), "gcp-cloud-build", testkit.Body(t, gcptest.Config), []byte(gcptest.Key))
 	if diags.HasErrors() {
 		t.Fatalf("New() failed: %s", diags.Error())
 	}

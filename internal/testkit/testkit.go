@@ -5,7 +5,8 @@
 //
 // Helpers the tests of every package share: waiting for a condition that comes
 // to hold, minting an execution ID, a buffer a test reads while something else
-// still writes it, an HCL body parsed from a snippet, and a loopback port.
+// still writes it, an HCL body parsed from a snippet, a job file on disk, and
+// a loopback port.
 // -------------------------------------------------------------------------------
 
 package testkit
@@ -13,6 +14,8 @@ package testkit
 import (
 	"bytes"
 	"net"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -65,6 +68,19 @@ func Body(t testing.TB, src string) hcl.Body {
 	}
 
 	return f.Body
+}
+
+// JobFile writes src as test.vagabond.hcl in a directory of the test's own
+// and returns its path, for a command that reads a job file.
+func JobFile(t testing.TB, src string) string {
+	t.Helper()
+
+	path := filepath.Join(t.TempDir(), "test.vagabond.hcl")
+	if err := os.WriteFile(path, []byte(src), 0o600); err != nil {
+		t.Fatalf("writing the job file: %v", err)
+	}
+
+	return path
 }
 
 // Loopback opens a listener on a free loopback port and closes it when the

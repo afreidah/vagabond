@@ -72,18 +72,19 @@ func Take(root fs.FS, caps Caps) (Node, error) {
 		return Node{}, err
 	}
 
-	node.CPU = smallest(node.CPU, limitCPU, caps.CPU)
-	node.Memory = smallest(node.Memory, limitMemory, caps.Memory)
+	node.CPU = tighter(node.CPU, limitCPU, caps.CPU)
+	node.Memory = tighter(node.Memory, limitMemory, caps.Memory)
 
 	return node, nil
 }
 
-// smallest returns the least of the values that are set, zero meaning unset.
-func smallest(first int64, rest ...int64) int64 {
-	least := first
+// tighter returns the least of the limits that are set, zero meaning unset,
+// and zero when none is.
+func tighter(limits ...int64) int64 {
+	var least int64
 
-	for _, v := range rest {
-		if v > 0 && v < least {
+	for _, v := range limits {
+		if v > 0 && (least == 0 || v < least) {
 			least = v
 		}
 	}
@@ -163,18 +164,6 @@ func cgroupLimits(root fs.FS, cgroup string) (cpu, memory int64, err error) {
 		if dir == "/" || dir == "." {
 			return cpu, memory, nil
 		}
-	}
-}
-
-// tighter returns the smaller of two limits, zero meaning unlimited.
-func tighter(a, b int64) int64 {
-	switch {
-	case a == 0:
-		return b
-	case b == 0:
-		return a
-	default:
-		return min(a, b)
 	}
 }
 

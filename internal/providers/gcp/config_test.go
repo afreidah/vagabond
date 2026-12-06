@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/afreidah/vagabond/internal/plugin/plugintest"
+	"github.com/afreidah/vagabond/internal/testkit"
 )
 
 // -------------------------------------------------------------------------
@@ -26,7 +26,7 @@ import (
 func TestDecodeConfig(t *testing.T) {
 	t.Parallel()
 
-	cfg, diags := decodeConfig("gcp", "cloud-run", plugintest.Body(t, `
+	cfg, diags := decodeConfig("gcp", "cloud-run", testkit.Body(t, `
 project                 = "munchbox-66afc"
 region                  = "us-central1"
 runtime_service_account = "vagabond-runtime@munchbox-66afc.iam.gserviceaccount.com"
@@ -60,7 +60,7 @@ func TestDecodeConfigWithNoBlock(t *testing.T) {
 func TestDecodeConfigRejectsEmptySettings(t *testing.T) {
 	t.Parallel()
 
-	_, diags := decodeConfig("gcp", "cloud-run", plugintest.Body(t, `
+	_, diags := decodeConfig("gcp", "cloud-run", testkit.Body(t, `
 project                 = ""
 region                  = "us-central1"
 runtime_service_account = "  "
@@ -84,7 +84,7 @@ runtime_service_account = "  "
 func TestDecodeConfigReportsUnknownAttributes(t *testing.T) {
 	t.Parallel()
 
-	_, diags := decodeConfig("gcp", "cloud-run", plugintest.Body(t, `
+	_, diags := decodeConfig("gcp", "cloud-run", testkit.Body(t, `
 project                 = "p"
 region                  = "r"
 runtime_service_account = "sa"

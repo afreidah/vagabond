@@ -40,16 +40,14 @@ const (
 func meteredInput(t *testing.T, usage quota.PoolUsage) *scheduler.Input {
 	t.Helper()
 
-	limits, err := quota.NewLimits([]quota.PoolSpec{
-		{Name: "cpu", Meter: quota.MeterCPUSeconds, Limit: 1000, Period: quota.PeriodMonthly},
-		{Name: "memory", Meter: quota.MeterGBSeconds, Limit: 2000, Period: quota.PeriodDaily},
-	})
-	if err != nil {
-		t.Fatalf("NewLimits() = %v", err)
-	}
+	limits := quota.MustLimits(
+		quota.PoolSpec{Name: "cpu", Meter: quota.MeterCPUSeconds, Limit: 1000, Period: quota.PeriodMonthly},
+		quota.PoolSpec{Name: "memory", Meter: quota.MeterGBSeconds, Limit: 2000, Period: quota.PeriodDaily},
+	)
 
 	return &scheduler.Input{
-		Provider: "gcp", Tier: 2, Enabled: true, Healthy: true, Limits: limits, Usage: usage,
+		Provider: "gcp", Tier: 2, Enabled: true, Healthy: true,
+		Quota: quota.Standing{Total: quota.Layer{Limits: limits, Usage: usage}},
 	}
 }
 

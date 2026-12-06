@@ -27,15 +27,10 @@ import (
 // setFreePercent gives in one pool of a hundred executions with percent left.
 // Every execution charges it, so FreePercent reads percent whatever the task.
 func setFreePercent(in *Input, percent int) {
-	limits, err := quota.NewLimits([]quota.PoolSpec{
-		{Name: "requests", Meter: quota.MeterExecutions, Limit: 100, Period: quota.PeriodMonthly},
-	})
-	if err != nil {
-		panic(err)
+	in.Quota.Total = quota.Layer{
+		Limits: quota.MustLimits(quota.PoolSpec{Name: "requests", Meter: quota.MeterExecutions, Limit: 100, Period: quota.PeriodMonthly}),
+		Usage:  quota.PoolUsage{"requests": int64(100 - percent)},
 	}
-
-	in.Limits = limits
-	in.Usage = quota.PoolUsage{"requests": int64(100 - percent)}
 }
 
 // -------------------------------------------------------------------------

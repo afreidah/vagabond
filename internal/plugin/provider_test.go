@@ -298,13 +298,8 @@ func TestProvider_ResultForUnknownExecution(t *testing.T) {
 		t.Fatal("expected an error for an unknown execution")
 	}
 
-	var classified *Error
-	if !errors.As(err, &classified) {
-		t.Fatalf("errors.As did not yield *Error, got %T", err)
-	}
-
-	if classified.Class != ClassInternal {
-		t.Errorf("Class = %q, want %q", classified.Class, ClassInternal)
+	if classified, ok := errors.AsType[*Error](err); !ok || classified.Class != ClassInternal {
+		t.Errorf("Result() = %v, want an internal *Error", err)
 	}
 }
 
@@ -315,13 +310,9 @@ func TestProvider_UnsupportedIsInternalAndNotReroutable(t *testing.T) {
 
 	err := p.Cancel(t.Context(), testkit.NewID(t))
 
-	var classified *Error
-	if !errors.As(err, &classified) {
-		t.Fatalf("errors.As did not yield *Error, got %T", err)
-	}
-
-	if classified.Class != ClassInternal {
-		t.Errorf("Class = %q, want %q", classified.Class, ClassInternal)
+	classified, ok := errors.AsType[*Error](err)
+	if !ok || classified.Class != ClassInternal {
+		t.Fatalf("Cancel() = %v, want an internal *Error", err)
 	}
 
 	if classified.Reroutable() {
@@ -475,6 +466,10 @@ func TestFakeContainerProvider_UnknownExecution(t *testing.T) {
 
 	if err := p.Advance(id, execution.StateRunning); err == nil {
 		t.Error("Advance on an unknown execution returned no error")
+	}
+
+	if err := p.Finish(id); err == nil {
+		t.Error("Finish on an unknown execution returned no error")
 	}
 }
 

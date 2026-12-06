@@ -22,18 +22,17 @@ import (
 
 // Container is a container task as a platform runs it. An empty Command keeps
 // the image's entrypoint, and Args follow it, or the image's own command when
-// both are empty. CPU and Memory are what it declared, or the provider's
-// defaults, and a zero Timeout is none set. Files are what its templates wrote,
-// which only a provider with FeatureFiles is given.
+// both are empty. Its size is what it declared, or the provider's defaults,
+// and a zero Timeout is none set. Files are what its templates wrote, which
+// only a provider with FeatureFiles is given.
 type Container struct {
+	Resources
 	Image      string
 	Command    []string
 	Args       []string
 	Env        map[string]string
 	Files      []job.RenderedFile
 	WorkingDir string
-	CPU        int // millicores
-	Memory     int // MiB
 	Timeout    time.Duration
 }
 
@@ -52,8 +51,7 @@ func ContainerOf(task *job.Task, defaults Resources) (Container, error) {
 		return Container{}, err
 	}
 
-	size := Declared(task).Or(defaults)
-	out := Container{Image: image, Env: env, Files: task.Files(), CPU: size.CPU, Memory: size.Memory}
+	out := Container{Resources: Declared(task).Or(defaults), Image: image, Env: env, Files: task.Files()}
 
 	if command, ok := task.ConfigString("command"); ok {
 		out.Command = []string{command}

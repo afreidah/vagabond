@@ -21,7 +21,7 @@ var errNoIdentities = errors.New("this server signs no identities: its configura
 
 // jwks answers with the public signing keys: 404 on a server without Vault,
 // and 503 before its first read of the keys.
-func (s *Server) jwks(_ http.ResponseWriter, _ *http.Request) (any, error) {
+func (s *Server) jwks(*http.Request) (any, error) {
 	if s.keys == nil {
 		return nil, refuse(http.StatusNotFound, errNoIdentities)
 	}

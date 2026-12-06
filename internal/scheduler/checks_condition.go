@@ -16,8 +16,6 @@ import (
 	"cmp"
 	"fmt"
 	"time"
-
-	"github.com/afreidah/vagabond/internal/quota"
 )
 
 // -------------------------------------------------------------------------
@@ -60,29 +58,9 @@ func checkQuota(req *Request, in *Input) string {
 		return ""
 	}
 
-	if detail := exhausted("Pool", in.Limits, in.Usage, req.Execution); detail != "" {
-		return detail
+	if short := in.Quota.Exceeded(req.Execution); short != nil {
+		return fmt.Sprintf("The %s, and the job will not pay for capacity beyond it.", short)
 	}
 
-	return exhausted(fmt.Sprintf("Namespace %q's pool", in.Namespace), in.Share, in.ShareUsage, req.Execution)
-}
-
-// exhausted says why e does not fit one layer of pools, or nothing when it
-// does. owner opens the message, naming whose pool it is.
-func exhausted(owner string, limits quota.Limits, usage quota.PoolUsage, e quota.Execution) string {
-	pool := limits.Exceeded(usage, e)
-	if pool == nil {
-		return ""
-	}
-
-	return fmt.Sprintf(
-		"%s %q has %s of %s %s left and this task needs %s, and the job will "+
-			"not pay for capacity beyond it.",
-		owner,
-		pool.Name,
-		pool.Meter.Amount(pool.Remaining(usage[pool.Name])),
-		pool.Meter.Amount(pool.Limit),
-		pool.Meter.Unit(),
-		pool.Meter.Amount(limits.Deltas(e)[pool.Name]),
-	)
+	return ""
 }

@@ -42,7 +42,7 @@ const maxBody = 1 << 20
 
 // handler is a route that returns what to encode, or an error that wrap maps
 // to a status.
-type handler func(w http.ResponseWriter, r *http.Request) (any, error)
+type handler func(r *http.Request) (any, error)
 
 // statusError is an error that carries the status and body to answer with.
 type statusError struct {
@@ -92,27 +92,30 @@ func invalidJob(diags hcl.Diagnostics) error {
 	return &statusError{status: http.StatusBadRequest, body: body}
 }
 
-// failure maps err to a status and body. Anything unrecognised is a 500 and is
-// logged, since it is the server's fault rather than the request's.
-func (s *Server) failure(r *http.Request, err error) (int, api.Error) {
+// fail answers err with its status and body. Anything unrecognised is a 500
+// and is logged, since it is the server's fault rather than the request's.
+func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	if known, ok := errors.AsType[*statusError](err); ok {
-		return known.status, known.body
+		write(w, known.status, known.body)
+
+		return
 	}
+
+	status := http.StatusInternalServerError
 
 	switch {
 	case errors.Is(err, jobs.ErrNotFound), errors.Is(err, execution.ErrNotFound):
-		return http.StatusNotFound, api.Error{Error: err.Error()}
+		status = http.StatusNotFound
 	case errors.Is(err, jobs.ErrStopped), errors.Is(err, execution.ErrStale):
-		return http.StatusConflict, api.Error{Error: err.Error()}
+		status = http.StatusConflict
 	case errors.Is(err, state.ErrUnavailable):
+		status = http.StatusServiceUnavailable
 		s.tel.WarnContext(r.Context(), "store unreachable", "method", r.Method, "path", r.URL.Path, "error", err)
-
-		return http.StatusServiceUnavailable, api.Error{Error: err.Error()}
 	default:
 		s.tel.ErrorContext(r.Context(), "request failed", "method", r.Method, "path", r.URL.Path, "error", err)
-
-		return http.StatusInternalServerError, api.Error{Error: err.Error()}
 	}
+
+	write(w, status, api.Error{Error: err.Error()})
 }
 
 // -------------------------------------------------------------------------
@@ -125,10 +128,9 @@ func (s *Server) wrap(h handler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		r.Body = http.MaxBytesReader(w, r.Body, maxBody)
 
-		out, err := h(w, r)
+		out, err := h(r)
 		if err != nil {
-			status, body := s.failure(r, err)
-			write(w, status, body)
+			s.fail(w, r, err)
 
 			return
 		}

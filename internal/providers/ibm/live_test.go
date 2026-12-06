@@ -58,7 +58,7 @@ func liveProvider(t *testing.T) *Provider {
 		t.Fatal("VAGABOND_IBM_PROJECT and VAGABOND_IBM_REGION are required")
 	}
 
-	p, diags := New(t.Context(), "ibm-live", plugintest.Body(t, `
+	p, diags := New(t.Context(), "ibm-live", testkit.Body(t, `
 region     = "`+region+`"
 project_id = "`+project+`"
 `), []byte(key))

@@ -17,8 +17,6 @@ import (
 	"bytes"
 	"context"
 	"net"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -197,34 +195,26 @@ func run(args ...string) (int, string, string) {
 func await(t *testing.T, client *api.Client, id string) *api.Dispatch {
 	t.Helper()
 
-	deadline := time.Now().Add(runTimeout)
+	var d *api.Dispatch
 
-	for time.Now().Before(deadline) {
-		d, err := client.DispatchStatus(context.Background(), id)
-		if err != nil {
-			t.Fatalf("DispatchStatus() = %v", err)
-		}
+	testkit.Eventually(t, runTimeout, "dispatch "+id+" to end", func() bool {
+		d = dispatchStatus(t, client, id)
 
-		if d.State != string(execution.DispatchRunning) {
-			return d
-		}
+		return d.State != string(execution.DispatchRunning)
+	})
 
-		time.Sleep(100 * time.Millisecond)
-	}
-
-	t.Fatalf("dispatch %s did not end within %s", id, runTimeout)
-
-	return nil
+	return d
 }
 
-// writeJob puts a job file in a temporary directory and returns its path.
-func writeJob(t *testing.T, src string) string {
+// dispatchStatus reads a dispatch as it stands, failing the test if the
+// server cannot say.
+func dispatchStatus(t *testing.T, client *api.Client, id string) *api.Dispatch {
 	t.Helper()
 
-	path := filepath.Join(t.TempDir(), "job.vagabond.hcl")
-	if err := os.WriteFile(path, []byte(src), 0o600); err != nil {
-		t.Fatalf("writing the job: %v", err)
+	d, err := client.DispatchStatus(context.Background(), id)
+	if err != nil {
+		t.Fatalf("DispatchStatus() = %v", err)
 	}
 
-	return path
+	return d
 }

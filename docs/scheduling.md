@@ -124,7 +124,7 @@ placeholders filled from the task and the provider:
 | `duration-exceeded` | `The task's <timeout> timeout exceeds the <max> this provider allows.` |
 | `attribute-unknown` | `Nothing publishes "<attribute>". Provider attributes are <every published attribute>, and an operator's own tags live under provider.meta.` |
 | `constraint-unmet` | `The job requires <attribute> <operator> "<value>" and this provider publishes "<value>".` (or `publishes nothing for it.` when the attribute is absent) |
-| `quota-exhausted` | `Pool "<pool>" has <left> of <limit> <unit> left and this task needs <charge>, and the job will not pay for capacity beyond it.` For a namespace share the detail begins `Namespace "<ns>"'s pool "<pool>"`. |
+| `quota-exhausted` | `The pool "<pool>" has <left> of <limit> <unit> left and this task needs <charge>, and the job will not pay for capacity beyond it.` For a namespace share the detail begins `The pool "<pool>" of namespace "<ns>"`. |
 
 Durations print in Go form (`15m0s`). Quota amounts print in the pool's unit,
 written out in full (`1000000`, `0.5`).

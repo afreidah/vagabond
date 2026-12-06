@@ -162,7 +162,7 @@ func podList(pods ...map[string]any) map[string]any {
 func TestNew_BuildsWithAKey(t *testing.T) {
 	t.Parallel()
 
-	p, diags := New(t.Context(), "ibm-code-engine", plugintest.Body(t, `
+	p, diags := New(t.Context(), "ibm-code-engine", testkit.Body(t, `
 region     = "us-east"
 project_id = "`+testProject+`"
 `), []byte(testKey))
@@ -187,7 +187,7 @@ project_id = "`+testProject+`"
 func TestNew_RejectsAnEmptyKey(t *testing.T) {
 	t.Parallel()
 
-	_, diags := New(t.Context(), "ibm-code-engine", plugintest.Body(t, `
+	_, diags := New(t.Context(), "ibm-code-engine", testkit.Body(t, `
 region     = "us-east"
 project_id = "`+testProject+`"
 `), nil)

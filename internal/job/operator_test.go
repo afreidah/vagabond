@@ -70,36 +70,6 @@ func TestOperator_Valid(t *testing.T) {
 	}
 }
 
-// Ordering decides whether both sides have to be comparable as magnitudes,
-// which is what makes a duration or a number meaningful.
-func TestOperator_Ordering(t *testing.T) {
-	ordering := map[Operator]bool{
-		OperatorLess:         true,
-		OperatorLessEqual:    true,
-		OperatorGreater:      true,
-		OperatorGreaterEqual: true,
-
-		OperatorEqual:       false,
-		OperatorNotEqual:    false,
-		OperatorSetContains: false,
-		OperatorIsSet:       false,
-		OperatorIsNotSet:    false,
-	}
-
-	if len(ordering) != len(Operators()) {
-		t.Fatalf("the ordering table covers %d operators, but %d exist",
-			len(ordering), len(Operators()))
-	}
-
-	for op, want := range ordering {
-		t.Run(op.String(), func(t *testing.T) {
-			if got := op.Ordering(); got != want {
-				t.Errorf("%q.Ordering() = %v, want %v", op, got, want)
-			}
-		})
-	}
-}
-
 // A presence operator takes no value, which is what lets validation report a
 // value alongside one as the misunderstanding it is.
 func TestOperator_Presence(t *testing.T) {

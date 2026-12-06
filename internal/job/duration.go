@@ -44,6 +44,21 @@ func (d Duration) Std() (time.Duration, error) {
 	return parsed, nil
 }
 
+// StdOr parses d, or returns fallback for a nil d or one that does not parse,
+// which validation has already reported.
+func (d *Duration) StdOr(fallback time.Duration) time.Duration {
+	if d == nil {
+		return fallback
+	}
+
+	parsed, err := d.Std()
+	if err != nil {
+		return fallback
+	}
+
+	return parsed
+}
+
 // Valid reports whether the value parses as a non-negative duration.
 func (d Duration) Valid() bool {
 	_, err := d.Std()

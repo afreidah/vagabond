@@ -31,8 +31,8 @@ import (
 
 // listProviders answers with every configured provider and its budgets. These
 // are provider totals, so any namespace reads the same.
-func (s *Server) listProviders(_ http.ResponseWriter, _ *http.Request) (any, error) {
-	inputs := s.registry.Inputs(job.DefaultNamespace, s.ledger.PoolUsage)
+func (s *Server) listProviders(*http.Request) (any, error) {
+	inputs := s.registry.Inputs(job.DefaultNamespace, s.ledger.Standing)
 
 	out := api.ProviderList{
 		Refreshed: s.ledger.Refreshed().UTC(),
@@ -49,7 +49,7 @@ func (s *Server) listProviders(_ http.ResponseWriter, _ *http.Request) (any, err
 // providerStub translates one provider's admission input for the wire, each
 // pool converted from base units to the unit its meter is written in.
 func providerStub(in *scheduler.Input) api.ProviderListStub {
-	pools := in.Limits.Pools()
+	pools := in.Quota.Total.Limits.Pools()
 
 	out := api.ProviderListStub{
 		Name:    in.Provider,
@@ -65,7 +65,7 @@ func providerStub(in *scheduler.Input) api.ProviderListStub {
 
 	for i := range pools {
 		p := &pools[i]
-		used := in.Usage[p.Name]
+		used := in.Quota.Total.Usage[p.Name]
 
 		out.Pools = append(out.Pools, api.ProviderPool{
 			Name:        p.Name,
@@ -88,7 +88,7 @@ func providerStub(in *scheduler.Input) api.ProviderListStub {
 // disableProvider stops new work going to a provider and answers with it as
 // it now stands. Executions already running on it are left to finish. A
 // provider already disabled keeps the time and name of its first disable.
-func (s *Server) disableProvider(_ http.ResponseWriter, r *http.Request) (any, error) {
+func (s *Server) disableProvider(r *http.Request) (any, error) {
 	name := r.PathValue("name")
 
 	if _, err := s.provider(name); err != nil {
@@ -108,7 +108,7 @@ func (s *Server) disableProvider(_ http.ResponseWriter, r *http.Request) (any, e
 // enableProvider lets new work go to a provider an operator disabled, and
 // answers with it as it now stands. A provider the configuration file turns
 // off is refused, since only the file can turn it on.
-func (s *Server) enableProvider(_ http.ResponseWriter, r *http.Request) (any, error) {
+func (s *Server) enableProvider(r *http.Request) (any, error) {
 	name := r.PathValue("name")
 
 	in, err := s.provider(name)
@@ -149,7 +149,7 @@ func (s *Server) switched(ctx context.Context, name string) (any, error) {
 // provider returns the named provider's admission input, with its usage as
 // the list shows it, or a 404 when no provider has that name.
 func (s *Server) provider(name string) (*scheduler.Input, error) {
-	inputs := s.registry.Inputs(job.DefaultNamespace, s.ledger.PoolUsage)
+	inputs := s.registry.Inputs(job.DefaultNamespace, s.ledger.Standing)
 
 	for i := range inputs {
 		if inputs[i].Provider == name {

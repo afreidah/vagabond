@@ -58,10 +58,8 @@ func (h *harness) succeed(t *testing.T, exec *api.Execution) {
 		t.Fatalf("ParseID() = %v", err)
 	}
 
-	for _, next := range []execution.State{execution.StateRunning, execution.StateSucceeded} {
-		if err := h.box.Advance(id, next); err != nil {
-			t.Fatalf("Advance(%s) = %v", next, err)
-		}
+	if err := h.box.Finish(id); err != nil {
+		t.Fatalf("Finish() = %v", err)
 	}
 }
 

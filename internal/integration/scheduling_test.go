@@ -18,6 +18,7 @@ import (
 
 	"github.com/afreidah/vagabond/internal/api"
 	"github.com/afreidah/vagabond/internal/cli"
+	"github.com/afreidah/vagabond/internal/testkit"
 )
 
 // -------------------------------------------------------------------------
@@ -93,7 +94,7 @@ func TestPlan_RanksByHeadroom(t *testing.T) {
 		t.Errorf("scores = %d, %d; want b's headroom to score higher", task.Candidates[0].Score, task.Candidates[1].Score)
 	}
 
-	code, stdout, stderr := run("job", "plan", writeJob(t, source))
+	code, stdout, stderr := run("job", "plan", testkit.JobFile(t, source))
 	if code != cli.ExitSuccess || !strings.Contains(stdout, "Selected: b") {
 		t.Errorf("job plan: exit %d\n%s%s", code, stdout, stderr)
 	}
@@ -150,7 +151,7 @@ provider "a" {
 	h.spend("a", "runtime", 500*second, 1000*second)
 	h.serve()
 
-	path := writeJob(t, containerJob("10m"))
+	path := testkit.JobFile(t, containerJob("10m"))
 
 	code, stdout, _ := run("job", "plan", path)
 	if code != cli.ExitFailure || !strings.Contains(stdout, "quota-exhausted") {

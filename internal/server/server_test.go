@@ -299,23 +299,15 @@ func (h *harness) call(t *testing.T, method, path string, body, out any) int {
 func (h *harness) awaitExecution(t *testing.T, dispatch, state string) api.Execution {
 	t.Helper()
 
-	deadline := time.Now().Add(5 * time.Second)
+	var d api.Dispatch
 
-	for time.Now().Before(deadline) {
-		var d api.Dispatch
-
+	testkit.Eventually(t, 5*time.Second, "dispatch "+dispatch+" to reach "+state, func() bool {
 		h.call(t, http.MethodGet, "/v1/dispatch/"+dispatch, nil, &d)
 
-		if len(d.Executions) > 0 && d.Executions[0].State == state {
-			return d.Executions[0]
-		}
+		return len(d.Executions) > 0 && d.Executions[0].State == state
+	})
 
-		time.Sleep(20 * time.Millisecond)
-	}
-
-	t.Fatalf("dispatch %s never reached %s", dispatch, state)
-
-	return api.Execution{}
+	return d.Executions[0]
 }
 
 // -------------------------------------------------------------------------
@@ -485,25 +477,17 @@ func TestRun_RefusedRunIsVisible(t *testing.T) {
 		t.Fatalf("status = %d", status)
 	}
 
-	deadline := time.Now().Add(5 * time.Second)
+	var d api.Dispatch
 
-	for time.Now().Before(deadline) {
-		var d api.Dispatch
-
+	testkit.Eventually(t, 5*time.Second, "the refused run to read as unanswered", func() bool {
 		h.call(t, http.MethodGet, "/v1/dispatch/"+started.DispatchID, nil, &d)
 
-		if d.State == "unanswered" {
-			if d.Error == "" || len(d.Executions) != 0 || d.Ended == nil {
-				t.Errorf("dispatch = %+v, want a reason, an end, and no executions", d)
-			}
+		return d.State == "unanswered"
+	})
 
-			return
-		}
-
-		time.Sleep(20 * time.Millisecond)
+	if d.Error == "" || len(d.Executions) != 0 || d.Ended == nil {
+		t.Errorf("dispatch = %+v, want a reason, an end, and no executions", d)
 	}
-
-	t.Fatal("the refused run never read as unanswered")
 }
 
 // A dispatch nothing recorded is a 404.
@@ -990,10 +974,8 @@ func TestServeListener_ResumesAnAbandonedDispatch(t *testing.T) {
 		t.Fatalf("Submit() = %v", err)
 	}
 
-	for _, next := range []execution.State{execution.StateRunning, execution.StateSucceeded} {
-		if err := box.(*plugin.FakeContainerProvider).Advance(id, next); err != nil {
-			t.Fatalf("Advance(%s) = %v", next, err)
-		}
+	if err := box.(*plugin.FakeContainerProvider).Finish(id); err != nil {
+		t.Fatalf("Finish() = %v", err)
 	}
 
 	err := executions.Create(ctx, &execution.Record{
@@ -1012,22 +994,19 @@ func TestServeListener_ResumesAnAbandonedDispatch(t *testing.T) {
 
 	go func() { _ = srv.ServeListener(serveCtx, listener, nil) }()
 
-	deadline := time.Now().Add(10 * time.Second)
+	var got *execution.Dispatch
 
-	for time.Now().Before(deadline) {
-		got, err := executions.GetDispatch(ctx, d.ID)
-		if err == nil && got.State != execution.DispatchRunning {
-			if got.State != execution.DispatchSucceeded || got.Owner != srv.owner {
-				t.Errorf("dispatch = %+v, want succeeded under this server", got)
-			}
+	testkit.Eventually(t, 10*time.Second, "the abandoned dispatch to finish", func() bool {
+		var err error
 
-			return
-		}
+		got, err = executions.GetDispatch(ctx, d.ID)
 
-		time.Sleep(50 * time.Millisecond)
+		return err == nil && got.State != execution.DispatchRunning
+	})
+
+	if got.State != execution.DispatchSucceeded || got.Owner != srv.owner {
+		t.Errorf("dispatch = %+v, want succeeded under this server", got)
 	}
-
-	t.Fatal("the abandoned dispatch was never finished")
 }
 
 // The server reads which providers are disabled before serving, and stops

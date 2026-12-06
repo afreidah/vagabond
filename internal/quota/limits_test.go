@@ -54,22 +54,22 @@ func TestNewLimits_Rejects(t *testing.T) {
 		{
 			name:  "unknown meter",
 			input: []PoolSpec{{Name: "cpu", Meter: Meter("vcpu_seconds"), Limit: 1, Period: PeriodMonthly}},
-			want:  "unknown",
+			want:  "known meters are executions",
 		},
 		{
 			name:  "unknown period",
 			input: []PoolSpec{{Name: "requests", Meter: MeterExecutions, Limit: 1, Period: Period("weekly")}},
-			want:  "unknown period",
+			want:  "known periods are daily, monthly",
 		},
 		{
 			name:  "negative limit",
 			input: []PoolSpec{{Name: "requests", Meter: MeterExecutions, Limit: -1, Period: PeriodMonthly}},
-			want:  "no positive limit",
+			want:  "must be positive",
 		},
 		{
 			name:  "no limit at all",
 			input: []PoolSpec{{Name: "requests", Meter: MeterExecutions, Period: PeriodMonthly}},
-			want:  "no positive limit",
+			want:  "must be positive",
 		},
 		{
 			name:  "limit too large to count",
@@ -89,6 +89,18 @@ func TestNewLimits_Rejects(t *testing.T) {
 				t.Errorf("NewLimits() error = %q, want it to mention %q", err, tt.want)
 			}
 		})
+	}
+}
+
+// Check answers for every spec in order, so each bad pool can be pointed at,
+// and a pool named twice is wrong the second time.
+func TestCheck_AnswersPerSpec(t *testing.T) {
+	good := PoolSpec{Name: "requests", Meter: MeterExecutions, Limit: 1, Period: PeriodMonthly}
+
+	errs := Check([]PoolSpec{good, {Name: "bad", Meter: MeterExecutions, Period: PeriodMonthly}, good})
+
+	if len(errs) != 3 || errs[0] != nil || errs[1] == nil || errs[2] == nil {
+		t.Errorf("Check() = %v, want only the second and third refused", errs)
 	}
 }
 
@@ -406,13 +418,10 @@ func TestMeter_Amount(t *testing.T) {
 // Pools are additive: two pools may meter the same thing over different
 // periods, and whichever runs out first refuses the execution.
 func TestLimits_WithinAdditivePools(t *testing.T) {
-	limits, err := NewLimits([]PoolSpec{
-		{Name: "daily-requests", Meter: MeterExecutions, Limit: 10, Period: PeriodDaily},
-		{Name: "monthly-requests", Meter: MeterExecutions, Limit: 100, Period: PeriodMonthly},
-	})
-	if err != nil {
-		t.Fatalf("NewLimits() = %v", err)
-	}
+	limits := MustLimits(
+		PoolSpec{Name: "daily-requests", Meter: MeterExecutions, Limit: 10, Period: PeriodDaily},
+		PoolSpec{Name: "monthly-requests", Meter: MeterExecutions, Limit: 100, Period: PeriodMonthly},
+	)
 
 	one := Execution{Memory: 128, Duration: time.Second}
 
@@ -432,12 +441,7 @@ func TestLimits_WithinAdditivePools(t *testing.T) {
 // An exhausted pool the execution does not charge cannot refuse it. Without
 // this, a spent compute budget would block a job declaring no duration.
 func TestLimits_WithinIgnoresUntouchedPools(t *testing.T) {
-	limits, err := NewLimits([]PoolSpec{
-		{Name: "compute", Meter: MeterGBSeconds, Limit: 400_000, Period: PeriodMonthly},
-	})
-	if err != nil {
-		t.Fatalf("NewLimits() = %v", err)
-	}
+	limits := MustLimits(PoolSpec{Name: "compute", Meter: MeterGBSeconds, Limit: 400_000, Period: PeriodMonthly})
 
 	spent := PoolUsage{"compute": 400_000 * gbSeconds}
 

@@ -122,12 +122,10 @@ func TestFixtureLoadsIntoInputs(t *testing.T) {
 		t.Errorf("drivers mismatch (-want +got):\n%s", diff)
 	}
 
-	if !container.Limits.Unlimited() {
+	if budgets := r.Budgets(); !budgets.Total("container-primary").Unlimited() {
 		t.Error("container-primary declared no pools but enforces some")
-	}
-
-	if inputs[1].Limits.Unlimited() {
-		t.Error("function-primary declared a pool that did not reach admission")
+	} else if budgets.Total("function-primary").Unlimited() {
+		t.Error("function-primary declared a pool that did not reach the budgets")
 	}
 
 	// The operator's tags have to arrive where a constraint can see them.
@@ -217,7 +215,7 @@ provider "mystery" { type = "fake-quantum" }
 	}
 }
 
-// A tag that is not a string fails construction.
+// A tag no string can stand for fails construction.
 func TestNewRejectsBadTags(t *testing.T) {
 	t.Parallel()
 
@@ -226,7 +224,7 @@ provider "tagged" {
   type = "fake-container"
 
   meta {
-    replicas = 3
+    replicas = ["a"]
   }
 }
 `))
@@ -235,7 +233,7 @@ provider "tagged" {
 	}
 
 	if _, diags := New(t.Context(), cfg); !diags.HasErrors() {
-		t.Fatal("expected a non-string tag to fail construction")
+		t.Fatal("expected a list tag to fail construction")
 	}
 }
 
@@ -259,66 +257,40 @@ provider "mike"   { type = "fake-worker" }
 // QUOTA
 // -------------------------------------------------------------------------
 
-// Usage comes from whatever the caller reads it through, so plan and run see
-// the same ledger. Limits are what the ledger is built over.
-func TestInputsCarryLimitsAndUsage(t *testing.T) {
+// The quota comes from whatever the caller reads it through, so plan and run
+// see the same ledger; with no reader there are no pools.
+func TestInputsCarryTheStanding(t *testing.T) {
 	t.Parallel()
 
 	r := build(t, `
-provider "metered" {
-  type = "fake-function"
-
-  pool "requests" {
-    meter  = "executions"
-    limit  = 100
-    period = "monthly"
-  }
-}
-
-provider "unmetered" { type = "fake-container" }
+provider "a" { type = "fake-container" }
+provider "b" { type = "fake-function" }
 `)
 
-	usage := func(_, provider string) (quota.PoolUsage, quota.PoolUsage) {
-		if provider == "metered" {
-			return quota.PoolUsage{"requests": 40}, nil
+	standing := func(namespace, provider string) quota.Standing {
+		return quota.Standing{Namespace: namespace + "/" + provider}
+	}
+
+	for _, in := range r.Inputs("ci", standing) {
+		if want := "ci/" + in.Provider; in.Quota.Namespace != want {
+			t.Errorf("%s read the quota of %q, want %q", in.Provider, in.Quota.Namespace, want)
 		}
-
-		return nil, nil
 	}
 
-	inputs := r.Inputs(job.DefaultNamespace, usage)
-	byName := make(map[string]scheduler.Input, len(inputs))
-
-	for _, in := range inputs {
-		byName[in.Provider] = in
-	}
-
-	metered := byName["metered"]
-
-	if got := metered.Usage["requests"]; got != 40 {
-		t.Errorf("metered requests = %d, want 40", got)
-	}
-
-	if got := metered.FreePercent(quota.Execution{}); got != 60 {
-		t.Errorf("metered FreePercent() = %d, want 60", got)
-	}
-
-	if !byName["unmetered"].Limits.Unlimited() {
-		t.Error("a provider with no pools enforces some")
-	}
-
-	budgets := r.Budgets()
-	if len(budgets.Totals) != 2 || budgets.Total("metered").Unlimited() {
-		t.Errorf("Budgets().Totals = %v, want both providers with metered's pool", budgets.Totals)
+	if q := r.Inputs("ci", nil)[0].Quota; !q.Unlimited() {
+		t.Errorf("Quota without a reader = %+v, want no pools", q)
 	}
 }
 
-// A namespace's share reaches admission beside the provider's total, and a
-// namespace with none leaves the total as the only limit.
-func TestInputsCarryTheNamespaceShare(t *testing.T) {
+// The budgets a ledger is built over carry each provider's pools and each
+// namespace's share, and a namespace with none leaves the total as the only
+// limit.
+func TestBudgetsCarryTotalsAndShares(t *testing.T) {
 	t.Parallel()
 
 	r := build(t, `
+provider "unmetered" { type = "fake-container" }
+
 provider "fn" {
   type = "fake-function"
 
@@ -342,22 +314,12 @@ namespace "ci" {
 namespace "empty" {}
 `)
 
-	usage := func(_, _ string) (quota.PoolUsage, quota.PoolUsage) {
-		return quota.PoolUsage{"requests": 5}, quota.PoolUsage{"requests": 9}
-	}
-
-	ci := r.Inputs("ci", usage)[0]
-
-	if ci.Share.Unlimited() || ci.ShareUsage["requests"] != 9 {
-		t.Errorf("ci input = %+v, want its share and share usage", ci)
-	}
-
-	// The share has 1 of 10 left, tighter than the total's 95 of 100.
-	if got := ci.FreePercent(quota.Execution{}); got != 10 {
-		t.Errorf("FreePercent() = %d, want the share's 10", got)
-	}
-
-	if empty := r.Inputs("empty", nil)[0]; !empty.Share.Unlimited() {
+	switch budgets := r.Budgets(); {
+	case len(budgets.Totals) != 2 || budgets.Total("fn").Unlimited() || !budgets.Total("unmetered").Unlimited():
+		t.Errorf("Budgets().Totals = %v, want both providers, with fn's pool", budgets.Totals)
+	case budgets.Share("ci", "fn").Unlimited():
+		t.Error("ci's share of fn did not reach the budgets")
+	case !budgets.Share("empty", "fn").Unlimited():
 		t.Error("a namespace with no quotas has a share")
 	}
 
@@ -369,18 +331,6 @@ namespace "empty" {}
 
 	if r.HasNamespace("undeclared") {
 		t.Error("HasNamespace() accepted an undeclared namespace")
-	}
-}
-
-// A nil reader is a ledger with nothing charged, which is what plan reads
-// before any store exists.
-func TestInputsWithoutUsage(t *testing.T) {
-	t.Parallel()
-
-	r := build(t, `provider "p" { type = "fake-container" }`)
-
-	if got := r.Inputs(job.DefaultNamespace, nil)[0].Usage; got != nil {
-		t.Errorf("Usage = %v, want nil", got)
 	}
 }
 

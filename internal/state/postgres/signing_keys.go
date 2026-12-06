@@ -27,12 +27,9 @@ func (s *Store) SigningKeys(ctx context.Context) ([]state.SigningKey, error) {
 		return nil, fmt.Errorf("list signing keys: %w", err)
 	}
 
-	out := make([]state.SigningKey, 0, len(rows))
-	for _, row := range rows {
-		out = append(out, state.SigningKey{ID: row.ID, Created: row.CreatedAt, Private: row.PrivateKey})
-	}
-
-	return out, nil
+	return mapRows(rows, func(row *db.SigningKey) (state.SigningKey, error) {
+		return state.SigningKey{ID: row.ID, Created: row.CreatedAt, Private: row.PrivateKey}, nil
+	})
 }
 
 // RotateSigningKey stores key unless a stored key was created at or after

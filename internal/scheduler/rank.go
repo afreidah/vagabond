@@ -171,7 +171,7 @@ func baseScorer(strategy job.Strategy) func(*Candidate, quota.Execution) float64
 // allowance left in the pools this task charges, so scarce allowance is kept
 // for workloads with nowhere else to go.
 func headroomScore(candidate *Candidate, e quota.Execution) float64 {
-	return clamp(float64(candidate.FreePercent(e)) / 100)
+	return clamp(float64(candidate.Quota.FreePercent(e)) / 100)
 }
 
 // -------------------------------------------------------------------------

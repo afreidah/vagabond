@@ -40,7 +40,7 @@ func workloadOf(task *job.Task) (*agentrpc.Workload, error) {
 		Args:           c.Args,
 		Env:            c.Env,
 		WorkingDir:     c.WorkingDir,
-		Resources:      &agentrpc.Resources{Cpu: int64(c.CPU), Memory: int64(c.Memory)},
+		Resources:      resourcesOf(c.Resources),
 		PrivateNetwork: task.Network.NeedsPrivate(),
 	}
 
@@ -55,10 +55,8 @@ func workloadOf(task *job.Task) (*agentrpc.Workload, error) {
 	return w, nil
 }
 
-// resourcesOf is the size a task runs at on a node: what it declared, with
-// defaults for what it did not.
-func resourcesOf(task *job.Task) *agentrpc.Resources {
-	size := plugin.Declared(task).Or(defaultResources)
-
+// resourcesOf is a size as the agent protocol carries it, so a workload and
+// its reservation never convert it differently.
+func resourcesOf(size plugin.Resources) *agentrpc.Resources {
 	return &agentrpc.Resources{Cpu: int64(size.CPU), Memory: int64(size.Memory)}
 }

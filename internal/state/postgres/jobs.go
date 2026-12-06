@@ -106,12 +106,7 @@ func (s *Store) PeriodicJobs(ctx context.Context) ([]*jobs.Job, error) {
 		return nil, fmt.Errorf("list periodic jobs: %w", err)
 	}
 
-	out := make([]*jobs.Job, 0, len(rows))
-	for i := range rows {
-		out = append(out, jobOf(new(db.GetJobRow(rows[i]))))
-	}
-
-	return out, nil
+	return mapRows(rows, jobOf)
 }
 
 // ClaimLaunch moves j's last launch from j.Launched to now, and reports whether
@@ -131,15 +126,11 @@ func (s *Store) ClaimLaunch(ctx context.Context, j *jobs.Job, now time.Time) (bo
 // Job returns a registered job's standing, stopped or not.
 func (s *Store) Job(ctx context.Context, namespace, name string) (*jobs.Job, error) {
 	row, err := s.queries.GetJob(ctx, db.GetJobParams{Namespace: namespace, Name: name})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, fmt.Errorf("%w: %q in namespace %q", jobs.ErrNotFound, name, namespace)
-	}
-
 	if err != nil {
-		return nil, fmt.Errorf("get job %s: %w", name, err)
+		return nil, readErr(err, jobs.ErrNotFound, fmt.Sprintf("%q in namespace %q", name, namespace))
 	}
 
-	return jobOf(&row), nil
+	return jobOf(&row)
 }
 
 // Jobs returns every job registered in namespace, by name.
@@ -149,12 +140,7 @@ func (s *Store) Jobs(ctx context.Context, namespace string) ([]*jobs.Job, error)
 		return nil, fmt.Errorf("list jobs: %w", err)
 	}
 
-	out := make([]*jobs.Job, 0, len(rows))
-	for i := range rows {
-		out = append(out, jobOf(new(db.GetJobRow(rows[i]))))
-	}
-
-	return out, nil
+	return mapRows(rows, jobOf)
 }
 
 // Version returns one version of a job, source included.
@@ -162,12 +148,8 @@ func (s *Store) Version(ctx context.Context, namespace, name string, version int
 	row, err := s.queries.GetJobVersion(ctx, db.GetJobVersionParams{
 		Namespace: namespace, Name: name, Version: version,
 	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, fmt.Errorf("%w: %q version %d", jobs.ErrNotFound, name, version)
-	}
-
 	if err != nil {
-		return nil, fmt.Errorf("get job %s version %d: %w", name, version, err)
+		return nil, readErr(err, jobs.ErrNotFound, fmt.Sprintf("%q version %d", name, version))
 	}
 
 	return &jobs.Version{
@@ -187,19 +169,15 @@ func (s *Store) Versions(ctx context.Context, namespace, name string) ([]*jobs.V
 		return nil, fmt.Errorf("list versions of %s: %w", name, err)
 	}
 
-	out := make([]*jobs.Version, 0, len(rows))
-
-	for i := range rows {
-		out = append(out, &jobs.Version{
-			Namespace:   rows[i].Namespace,
-			Name:        rows[i].Name,
-			Version:     rows[i].Version,
-			Fingerprint: rows[i].Fingerprint,
-			Created:     rows[i].CreatedAt,
-		})
-	}
-
-	return out, nil
+	return mapRows(rows, func(row *db.ListJobVersionsRow) (*jobs.Version, error) {
+		return &jobs.Version{
+			Namespace:   row.Namespace,
+			Name:        row.Name,
+			Version:     row.Version,
+			Fingerprint: row.Fingerprint,
+			Created:     row.CreatedAt,
+		}, nil
+	})
 }
 
 // Stop deregisters a job. Its versions are kept; registering it again revives
@@ -211,11 +189,7 @@ func (s *Store) Stop(ctx context.Context, namespace, name string, now time.Time)
 			return fmt.Errorf("stop job %s: %w", name, err)
 		}
 
-		if stopped == 0 {
-			return fmt.Errorf("%w: %q in namespace %q", jobs.ErrNotFound, name, namespace)
-		}
-
-		return nil
+		return affected(stopped, jobs.ErrNotFound, fmt.Sprintf("%q in namespace %q", name, namespace))
 	})
 }
 
@@ -223,9 +197,16 @@ func (s *Store) Stop(ctx context.Context, namespace, name string, now time.Time)
 // MAPPING
 // -------------------------------------------------------------------------
 
-// jobOf maps a job's row, which every job read selects alike. Only a job with
-// crons has a schedule, and only a schedule has a last launch.
-func jobOf(row *db.GetJobRow) *jobs.Job {
+// jobRow is any row a job read selects, which all carry the same columns.
+type jobRow interface {
+	db.GetJobRow | db.ListJobsRow | db.ListPeriodicJobsRow
+}
+
+// jobOf maps a job's row. Only a job with crons has a schedule, and only a
+// schedule has a last launch. It never fails; the error is mapRows' shape.
+func jobOf[R jobRow](r *R) (*jobs.Job, error) {
+	row := db.GetJobRow(*r)
+
 	j := &jobs.Job{
 		Namespace: row.Namespace,
 		Name:      row.Name,
@@ -243,5 +224,5 @@ func jobOf(row *db.GetJobRow) *jobs.Job {
 		j.Launched = ptr.Deref(row.LaunchedAt)
 	}
 
-	return j
+	return j, nil
 }

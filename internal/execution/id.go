@@ -12,6 +12,7 @@
 package execution
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"time"
@@ -69,6 +70,12 @@ func (id ID) String() string {
 // execution.
 func (id ID) IsZero() bool {
 	return id == ID{}
+}
+
+// Compare orders two IDs by their bytes, which for UUIDv7 is the order they
+// were minted in, in the form slices.SortFunc takes.
+func (id ID) Compare(other ID) int {
+	return bytes.Compare(id[:], other[:])
 }
 
 // Created returns when the ID was minted, read from the UUIDv7 timestamp: when

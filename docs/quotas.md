@@ -62,15 +62,17 @@ namespace "ci" {
 - A limit is the most you are willing to use, not a published figure. A limit
   above a provider's free tier permits paid usage up to that limit.
 
-Configuration errors, reported when the server loads the file:
+Configuration errors, reported when the server loads the file, each as
+`Invalid quota pool` at the pool's own block:
 
 | Condition | Diagnostic |
 |---|---|
-| Pool name repeated | `Provider "<p>" pool "<name>" is declared twice. ...` |
-| Unknown meter | `... meters "<m>", which is not something Vagabond counts. Known meters are ...` |
-| Unknown period | `... resets "<p>". Known periods are ...` |
-| `limit <= 0` | `... has a limit of <n>. A pool exists to refuse an execution, so its limit must be positive.` |
-| Limit overflows the counter | `quota pool "<name>" limit of <n> <unit> is too large to count` |
+| Empty pool name | `Provider "<p>" pool has no name.` |
+| Pool name repeated | `Provider "<p>" pool "<name>" is declared twice; ...` |
+| Unknown meter | `... meters "<m>", which is not something Vagabond counts; known meters are ...` |
+| Unknown period | `... resets "<p>"; known periods are ...` |
+| `limit <= 0` | `... has a limit of <n>; a pool exists to refuse an execution, so its limit must be positive.` |
+| Limit overflows the counter | `... has a limit of <n> <unit>, too large to count.` |
 | Namespace share of an unconfigured provider | `Unknown provider in namespace quota` |
 | Two shares of one provider in one namespace | `Duplicate namespace quota` |
 | Namespace declared twice | `Duplicate namespace` |
@@ -170,8 +172,8 @@ provider with `quota-exhausted` when the task's charge does not fit a pool:
 limit fits.
 
 ```
-Pool "compute" has 1000 of 200000 GB-seconds left and this task needs 1800, and the job will not pay for capacity beyond it.
-Namespace "ci"'s pool "compute" has 100 of 100000 GB-seconds left and this task needs 150, and the job will not pay for capacity beyond it.
+The pool "compute" has 1000 of 200000 GB-seconds left and this task needs 1800, and the job will not pay for capacity beyond it.
+The pool "compute" of namespace "ci" has 100 of 100000 GB-seconds left and this task needs 150, and the job will not pay for capacity beyond it.
 ```
 
 Amounts print in the pool's unit, written out in full: one million prints as
@@ -221,8 +223,8 @@ A refused reservation reads usage in the same transaction and reports the pool,
 provider total first:
 
 ```
-pool "compute" of provider "aws-lambda" has 1000 of 400000 GB-seconds left; this task needs 1800
-pool "compute" of namespace "ci" on provider "aws-lambda" has 100 of 100000 GB-seconds left; this task needs 150
+provider "aws-lambda": pool "compute" has 1000 of 400000 GB-seconds left and this task needs 1800
+provider "aws-lambda": pool "compute" of namespace "ci" has 100 of 100000 GB-seconds left and this task needs 150
 ```
 
 Dispatch then moves to the next ranked provider without spending a retry
@@ -360,7 +362,7 @@ task "resize" {
 0.00, and admission rejects `aws-lambda`:
 
 ```
-aws-lambda  rejected  quota-exhausted  Namespace "ci"'s pool "compute" has 100 of 100000 GB-seconds left and this task needs 150, and the job will not pay for capacity beyond it.
+aws-lambda  rejected  quota-exhausted  The pool "compute" of namespace "ci" has 100 of 100000 GB-seconds left and this task needs 150, and the job will not pay for capacity beyond it.
 ```
 
 **In namespace `default`**, which has no share, `free_quota_percent` is

@@ -15,6 +15,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/afreidah/vagabond/internal/testkit"
 )
 
 // -------------------------------------------------------------------------
@@ -74,7 +76,7 @@ provider "aws-lambda" {
 func plan(t *testing.T, job, cfg string, extra ...string) (int, string, string) {
 	t.Helper()
 
-	return serve(t, cfg).at([]string{"job", "plan"}, append(extra, writeJob(t, job))...)
+	return serve(t, cfg).at([]string{"job", "plan"}, append(extra, testkit.JobFile(t, job))...)
 }
 
 // -------------------------------------------------------------------------
@@ -202,27 +204,13 @@ func TestJobPlan_WeightedTiersShowTheScore(t *testing.T) {
 // A job nothing can run exits non-zero, because that is what a CI system gates
 // on, and names every provider with the reason it was refused.
 func TestJobPlan_NothingAdmitted(t *testing.T) {
-	const impossible = `
-job "ci" {
-  type = "batch"
-
-  task "test" {
-    driver = "container"
-
-    config {
-      image = "golang:1.27"
-    }
-  }
-}
-`
-
 	const functionsOnly = `
 provider "aws-lambda" {
   type = "fake-function"
 }
 `
 
-	code, stdout, _ := plan(t, impossible, functionsOnly)
+	code, stdout, _ := plan(t, containerJob, functionsOnly)
 
 	if code != ExitFailure {
 		t.Errorf("exit code = %d, want %d\n%s", code, ExitFailure, stdout)
@@ -302,21 +290,7 @@ provider "cloudflare-workers" {
 }
 `
 
-	const anywhere = `
-job "ci" {
-  type = "batch"
-
-  task "test" {
-    driver = "container"
-
-    config {
-      image = "golang:1.27"
-    }
-  }
-}
-`
-
-	_, stdout, _ := plan(t, anywhere, mixed)
+	_, stdout, _ := plan(t, containerJob, mixed)
 
 	for _, want := range []string{"provider-disabled", "driver-unsupported"} {
 		if !strings.Contains(stdout, want) {
@@ -371,7 +345,7 @@ func TestJobPlan_NamespaceShareRefuses(t *testing.T) {
 		t.Errorf("exit code = %d, want %d", code, ExitFailure)
 	}
 
-	if !strings.Contains(stdout, `Namespace "ci"'s pool "runtime"`) {
+	if !strings.Contains(stdout, `pool "runtime" of namespace "ci"`) {
 		t.Errorf("the refusal does not name the namespace's pool:\n%s", stdout)
 	}
 }
@@ -429,7 +403,7 @@ func TestJobPlan_AddressFromEnvironment(t *testing.T) {
 	s := serve(t, planConfig)
 	t.Setenv(addressEnv, s.address)
 
-	code, stdout, stderr := run("job", "plan", writeJob(t, planJob))
+	code, stdout, stderr := run("job", "plan", testkit.JobFile(t, planJob))
 
 	if code != ExitSuccess || !strings.Contains(stdout, "Selected: gcp-cloud-run") {
 		t.Errorf("exit %d, the plan did not reach the server:\n%s%s", code, stdout, stderr)
@@ -440,7 +414,7 @@ func TestJobPlan_AddressFromEnvironment(t *testing.T) {
 func TestJobPlan_NoServer(t *testing.T) {
 	t.Setenv(addressEnv, "")
 
-	code, _, stderr := run("job", "plan", "-address", "127.0.0.1:1", writeJob(t, planJob))
+	code, _, stderr := run("job", "plan", "-address", "127.0.0.1:1", testkit.JobFile(t, planJob))
 
 	if code != ExitFailure || !strings.Contains(stderr, "http://127.0.0.1:1") {
 		t.Errorf("exit %d, stderr:\n%s", code, stderr)
@@ -451,7 +425,7 @@ func TestJobPlan_NoServer(t *testing.T) {
 func TestJobPlan_RegisteredJob(t *testing.T) {
 	s := serve(t, planConfig)
 
-	if code, _, stderr := s.at([]string{"job", "register"}, writeJob(t, planJob)); code != ExitSuccess {
+	if code, _, stderr := s.at([]string{"job", "register"}, testkit.JobFile(t, planJob)); code != ExitSuccess {
 		t.Fatalf("register: exit %d\n%s", code, stderr)
 	}
 
@@ -490,9 +464,8 @@ func TestJobPlan_InvalidJob(t *testing.T) {
 	}
 }
 
-// A parameterized job planned without its required metadata names the key.
-func TestJobPlan_MissingRequiredMeta(t *testing.T) {
-	const parameterized = `
+// parameterizedJob takes its image tag from the version a dispatch supplies.
+const parameterizedJob = `
 job "ci" {
   type = "batch"
 
@@ -510,7 +483,9 @@ job "ci" {
 }
 `
 
-	code, _, stderr := plan(t, parameterized, planConfig)
+// A parameterized job planned without its required metadata names the key.
+func TestJobPlan_MissingRequiredMeta(t *testing.T) {
+	code, _, stderr := plan(t, parameterizedJob, planConfig)
 
 	if code != ExitFailure {
 		t.Errorf("exit code = %d, want %d", code, ExitFailure)
@@ -524,25 +499,7 @@ job "ci" {
 // Metadata reaches the image the same way it would at submission, so a plan
 // describes the job that would actually run.
 func TestJobPlan_MetaIsSubstituted(t *testing.T) {
-	const parameterized = `
-job "ci" {
-  type = "batch"
-
-  parameterized {
-    meta_required = ["version"]
-  }
-
-  task "test" {
-    driver = "container"
-
-    config {
-      image = "golang:${meta.version}"
-    }
-  }
-}
-`
-
-	code, stdout, stderr := plan(t, parameterized, planConfig, "-meta", "version=1.27")
+	code, stdout, stderr := plan(t, parameterizedJob, planConfig, "-meta", "version=1.27")
 
 	if code != ExitSuccess {
 		t.Fatalf("exit code = %d, want %d\n%s%s", code, ExitSuccess, stdout, stderr)
