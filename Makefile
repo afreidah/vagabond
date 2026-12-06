@@ -393,6 +393,25 @@ web-docker: ## Build the site image for the local architecture
 web-push: builder ## Build and push the multi-arch site image
 	$(call image,$(WEB_IMAGE),web/Dockerfile,,$(PLATFORMS))
 
+##@ Artifacts
+
+# -------------------------------------------------------------------------
+# ARTIFACTS
+# -------------------------------------------------------------------------
+
+# Whatever deploys the Grafana dashboard reads it back from the artifact bucket
+# under a key carrying the version, so a republish cannot change a deployment
+# on an unrelated apply. text/plain because Terraform's S3 object data source
+# only exposes a body it considers textual.
+ARTIFACT_ENDPOINT ?= http://s3-orchestrator.service.consul:9000
+ARTIFACT_BUCKET   ?= artifacts
+DASHBOARD_KEY     := vagabond/grafana/$(VERSION)/vagabond.json
+
+grafana-publish: ## Upload the Grafana dashboard to the artifact bucket
+	aws --endpoint-url $(ARTIFACT_ENDPOINT) s3 cp grafana/vagabond.json \
+		s3://$(ARTIFACT_BUCKET)/$(DASHBOARD_KEY) --content-type text/plain
+	@echo "published s3://$(ARTIFACT_BUCKET)/$(DASHBOARD_KEY)"
+
 ##@ Tools
 
 # -------------------------------------------------------------------------
@@ -418,4 +437,4 @@ clean: ## Remove build and coverage artifacts
 	rm -f coverage.out integration-coverage.out executor-coverage.out vagabond rust-coverage.lcov firecracker-coverage.lcov
 	rm -rf bin
 
-.PHONY: help build install uninstall builder docker scan push fmt fmt-check vet lint rust-fmt rust-fmt-check rust-lint test test-fast rust-test rust-audit integration-test coverage integration-coverage rust-coverage firecracker-init firecracker-test firecracker-coverage firecracker-daemon executor-env executor-env-down executor-test executor-coverage govulncheck check generate generate-check web-serve web-build web-docker web-push tools clean
+.PHONY: help build install uninstall builder docker scan push fmt fmt-check vet lint rust-fmt rust-fmt-check rust-lint test test-fast rust-test rust-audit integration-test coverage integration-coverage rust-coverage firecracker-init firecracker-test firecracker-coverage firecracker-daemon executor-env executor-env-down executor-test executor-coverage govulncheck check generate generate-check web-serve web-build web-docker web-push grafana-publish tools clean
