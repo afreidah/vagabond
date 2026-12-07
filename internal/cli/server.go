@@ -230,7 +230,7 @@ func (m *Meta) loadRegistry(
 
 	cfg, diags := config.LoadPath(path)
 	if diags.HasErrors() {
-		renderDiagnostics(m.Ui, nil, diags, m.color())
+		renderDiagnostics(m.Ui, cfg.Files(), diags, m.color())
 
 		return nil, nil, ExitFailure
 	}
@@ -239,7 +239,7 @@ func (m *Meta) loadRegistry(
 
 	// Warnings are shown too, alongside the errors or ahead of the start
 	if diags = append(diags, regDiags...); len(diags) > 0 {
-		renderDiagnostics(m.Ui, nil, diags, m.color())
+		renderDiagnostics(m.Ui, cfg.Files(), diags, m.color())
 	}
 
 	if diags.HasErrors() {

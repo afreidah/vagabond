@@ -31,16 +31,12 @@ import (
 // the configuration file turns it on. Disabled is set when an operator turned
 // it off through the API, and says when and by whom. Healthy is kept apart from
 // both, because an operator's decision and a failing health check have
-// different fixes. Share and ShareUsage are the namespace's own slice, zero
-// when it declared none; both layers must have room.
+// different fixes. Quota is the provider's pools and the namespace's share of
+// them; both must have room.
 type Input struct {
 	Provider     string
 	Capabilities plugin.Capabilities
-	Limits       quota.Limits
-	Usage        quota.PoolUsage
-	Namespace    string
-	Share        quota.Limits
-	ShareUsage   quota.PoolUsage
+	Quota        quota.Standing
 	Tags         map[string]string // the operator's labels, matched as provider.meta.*
 	Labels       map[string]string // a node's labels, set while that node is judged
 	Tier         int               // the operator's preference, lower first
@@ -49,19 +45,13 @@ type Input struct {
 	Healthy      bool
 }
 
-// FreePercent is the tightest remaining allowance among the pools e charges,
-// across the provider's total and the namespace's share.
-func (in *Input) FreePercent(e quota.Execution) int {
-	return min(in.Limits.FreePercent(in.Usage, e), in.Share.FreePercent(in.ShareUsage, e))
-}
-
 // Attributes returns everything a constraint or affinity can match on for this
 // provider, merging the quota-derived ones into the capability snapshot.
 // provider.free_quota_percent depends on the task, since a pool the task does
 // not charge cannot constrain it.
 func (in *Input) Attributes(e quota.Execution) map[string]string {
 	attrs := in.Capabilities.Attributes()
-	attrs[plugin.AttrFreeQuotaPercent] = strconv.Itoa(in.FreePercent(e))
+	attrs[plugin.AttrFreeQuotaPercent] = strconv.Itoa(in.Quota.FreePercent(e))
 	attrs[plugin.AttrTier] = strconv.Itoa(in.Tier)
 
 	// Tags sit under their own prefix, so they cannot shadow a capability

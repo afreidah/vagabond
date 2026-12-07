@@ -12,8 +12,10 @@
 package config
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -451,7 +453,8 @@ server {
 	}
 }
 
-// A provider's meta block reads back as its string tags.
+// A provider's meta block reads back as string tags, a number converted as a
+// job's meta converts it, and an absent block as nil.
 func TestTags(t *testing.T) {
 	t.Parallel()
 
@@ -461,76 +464,43 @@ provider "tagged" {
 
   meta {
     region = "us-south"
-    tier   = "lite"
+    cores  = 4
   }
 }
 
 provider "untagged" { type = "fake-container" }
 `)
 
-	tags, diags := file.Providers[0].Tags()
+	tags, diags := file.Providers[0].Meta.Attributes(nil)
 	if diags.HasErrors() {
 		t.Fatalf("reading tags failed: %s", diags.Error())
 	}
 
-	want := map[string]string{"region": "us-south", "tier": "lite"}
+	want := map[string]string{"region": "us-south", "cores": "4"}
 	if diff := cmp.Diff(want, tags); diff != "" {
 		t.Errorf("tags mismatch (-want +got):\n%s", diff)
 	}
 
 	// Nil rather than empty, so an untagged provider contributes no attributes
-	untagged, diags := file.Providers[1].Tags()
-	if diags.HasErrors() {
-		t.Fatalf("reading absent tags failed: %s", diags.Error())
-	}
-
-	if untagged != nil {
+	if untagged, _ := file.Providers[1].Meta.Attributes(nil); untagged != nil {
 		t.Errorf("untagged provider produced %v, want nil", untagged)
 	}
 }
 
-// A tag that is not a string is refused by name.
-func TestTagsRejectsNonStrings(t *testing.T) {
+// A tag no string can stand for, and one that cannot be evaluated at all, are
+// each reported once, naming why.
+func TestTagsRejectsWhatIsNotAString(t *testing.T) {
 	t.Parallel()
 
-	file := load(t, `
-provider "tagged" {
-  type = "fake-container"
+	for src, want := range map[string]string{
+		`replicas = ["a"]`: `The value for "replicas" must be a string`,
+		`x = foo`:          "Variables not allowed",
+	} {
+		file := load(t, "provider \"p\" {\n  type = \"fake-container\"\n  meta {\n    "+src+"\n  }\n}\n")
 
-  meta {
-    replicas = 3
-  }
-}
-`)
-
-	// A constraint compares strings, and a number's rendering is unpredictable
-	_, diags := file.Providers[0].Tags()
-	if !diags.HasErrors() {
-		t.Fatal("expected a non-string tag to be rejected")
-	}
-
-	if !strings.Contains(diags.Error(), "replicas") {
-		t.Errorf("diagnostics do not name the tag: %s", diags.Error())
-	}
-}
-
-// A tag whose value cannot be evaluated, as a bare word is not, is reported
-// once, for why it failed, and not again as a tag that is not a string.
-func TestTagsReportsAnUnevaluableValueOnce(t *testing.T) {
-	t.Parallel()
-
-	file := load(t, `
-provider "tagged" {
-  type = "fake-container"
-
-  meta {
-    x = foo
-  }
-}
-`)
-
-	if _, diags := file.Providers[0].Tags(); len(diags) != 1 || strings.Contains(diags.Error(), "Invalid provider tag") {
-		t.Errorf("diagnostics = %s, want one, about the expression", diags.Error())
+		if _, diags := file.Providers[0].Meta.Attributes(nil); len(diags) != 1 || !strings.Contains(diags.Error(), want) {
+			t.Errorf("%s: diagnostics = %s, want one mentioning %q", src, diags.Error(), want)
+		}
 	}
 }
 
@@ -582,6 +552,12 @@ func TestLoadPathMergesADirectory(t *testing.T) {
 
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Errorf("providers mismatch (-want +got):\n%s", diff)
+	}
+
+	// Every file's source is kept, so a diagnostic in either can quote its line
+	sources := slices.Sorted(maps.Keys(file.Files()))
+	if diff := cmp.Diff([]string{filepath.Join(dir, "ibm.hcl"), filepath.Join(dir, "lambda.hcl")}, sources); diff != "" {
+		t.Errorf("sources mismatch (-want +got):\n%s", diff)
 	}
 }
 
@@ -902,7 +878,33 @@ func TestPoolValidation(t *testing.T) {
     period = "daily"
   }
 }`,
-			want: "declared twice",
+			want: `test.hcl:10,3-18: Invalid quota pool; Provider "p" pool "requests" is declared twice`,
+		},
+		{
+			name: "empty pool name",
+			src: `provider "p" {
+  type = "fake-function"
+
+  pool "" {
+    meter  = "executions"
+    limit  = 100
+    period = "monthly"
+  }
+}`,
+			want: `test.hcl:4,3-10: Invalid quota pool; Provider "p" pool has no name.`,
+		},
+		{
+			name: "limit too large to count",
+			src: `provider "p" {
+  type = "fake-function"
+
+  pool "compute" {
+    meter  = "gb_seconds"
+    limit  = 9223372036854775807
+    period = "monthly"
+  }
+}`,
+			want: "too large to count",
 		},
 	}
 

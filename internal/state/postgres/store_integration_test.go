@@ -437,12 +437,7 @@ func TestLedgerSurvivesARestart(t *testing.T) {
 	pgtest.Each(t, func(t *testing.T, _ *pgtest.Engine, store *postgres.Store) {
 		ctx := t.Context()
 
-		share, err := quota.NewLimits([]quota.PoolSpec{
-			{Name: "compute", Meter: quota.MeterGBSeconds, Limit: 1000, Period: quota.PeriodMonthly},
-		})
-		if err != nil {
-			t.Fatalf("NewLimits() = %v", err)
-		}
+		share := quota.MustLimits(quota.PoolSpec{Name: "compute", Meter: quota.MeterGBSeconds, Limit: 1000, Period: quota.PeriodMonthly})
 
 		budgets := quota.Budgets{
 			Totals:     map[string]quota.Limits{"fn": quota.FixtureFunction()},
@@ -462,20 +457,20 @@ func TestLedgerSurvivesARestart(t *testing.T) {
 			t.Fatalf("Refresh() = %v", err)
 		}
 
-		wantTotal, wantShare := before.PoolUsage("ci", "fn")
+		want := before.Standing("ci", "fn")
 
 		after, err := ledger.New(ctx, budgets, store)
 		if err != nil {
 			t.Fatalf("New() = %v", err)
 		}
 
-		gotTotal, gotShare := after.PoolUsage("ci", "fn")
+		got := after.Standing("ci", "fn")
 
-		if diff := cmp.Diff(wantTotal, gotTotal); diff != "" {
+		if diff := cmp.Diff(want.Total.Usage, got.Total.Usage); diff != "" {
 			t.Errorf("total after restart (-want +got):\n%s", diff)
 		}
 
-		if diff := cmp.Diff(wantShare, gotShare); diff != "" || gotShare["compute"] == 0 {
+		if diff := cmp.Diff(want.Share.Usage, got.Share.Usage); diff != "" || got.Share.Usage["compute"] == 0 {
 			t.Errorf("share after restart (-want +got):\n%s", diff)
 		}
 	})

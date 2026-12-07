@@ -16,30 +16,13 @@ import (
 	"time"
 
 	"github.com/hashicorp/hcl/v2"
-	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/zclconf/go-cty/cty"
 
 	"github.com/afreidah/vagabond/internal/job"
 	"github.com/afreidah/vagabond/internal/plugin"
+	"github.com/afreidah/vagabond/internal/plugin/plugintest"
 	"github.com/afreidah/vagabond/internal/quota"
 )
-
-// -------------------------------------------------------------------------
-// HELPERS
-// -------------------------------------------------------------------------
-
-// configBlock parses a driver config the way the job parser leaves it: decoded
-// as a block, with its attributes still expressions.
-func configBlock(t *testing.T, src string) *job.RawBlock {
-	t.Helper()
-
-	f, diags := hclsyntax.ParseConfig([]byte(src), "test.hcl", hcl.InitialPos)
-	if diags.HasErrors() {
-		t.Fatalf("parsing config failed: %s", diags.Error())
-	}
-
-	return &job.RawBlock{Body: f.Body}
-}
 
 // -------------------------------------------------------------------------
 // DERIVATION
@@ -52,7 +35,7 @@ func TestNewRequestDerivesImage(t *testing.T) {
 	task := &job.Task{
 		Name:   "test",
 		Driver: job.DriverContainer,
-		Config: configBlock(t, `
+		Config: plugintest.RawBlock(t, `
 image   = "golang:1.27"
 command = "go test ./..."
 `),
@@ -76,7 +59,7 @@ func TestNewRequestInterpolatesImage(t *testing.T) {
 	task := &job.Task{
 		Name:   "test",
 		Driver: job.DriverContainer,
-		Config: configBlock(t, `image = "golang:${tag}"`),
+		Config: plugintest.RawBlock(t, `image = "golang:${tag}"`),
 		Vars: &hcl.EvalContext{
 			Variables: map[string]cty.Value{"tag": cty.StringVal("1.27")},
 		},
@@ -100,7 +83,7 @@ func TestNewRequestWithoutImage(t *testing.T) {
 	task := &job.Task{
 		Name:   "test",
 		Driver: job.DriverFunction,
-		Config: configBlock(t, `handler = "main.handler"`),
+		Config: plugintest.RawBlock(t, `handler = "main.handler"`),
 	}
 
 	req, diags := NewRequest(task, nil, "")
@@ -216,7 +199,7 @@ func TestQuotaRefusalNamesThePool(t *testing.T) {
 		t.Fatalf("reason = %s, want %s", rejection.Reason, ReasonQuotaExhausted)
 	}
 
-	if !strings.Contains(rejection.Detail, `Pool "requests"`) {
+	if !strings.Contains(rejection.Detail, `pool "requests"`) {
 		t.Errorf("detail does not name the pool: %s", rejection.Detail)
 	}
 }
@@ -227,8 +210,7 @@ func TestProviderWithoutPoolsIsAdmitted(t *testing.T) {
 	t.Parallel()
 
 	unmetered := baseInput()
-	unmetered.Limits = quota.Limits{}
-	unmetered.Usage = nil
+	unmetered.Quota = quota.Standing{}
 
 	if !admitOnly(t, baseRequest(), &unmetered).Admitted() {
 		t.Error("a provider with no pools was refused")

@@ -18,6 +18,8 @@ import (
 	"github.com/hashicorp/cli"
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
+
+	"github.com/afreidah/vagabond/internal/api"
 )
 
 // -------------------------------------------------------------------------
@@ -135,6 +137,25 @@ func TestRenderDiagnostics_MixedKinds(t *testing.T) {
 		if !strings.Contains(output, want) {
 			t.Errorf("output is missing %q:\n%s", want, output)
 		}
+	}
+}
+
+// -------------------------------------------------------------------------
+// SERVER DIAGNOSTICS
+// -------------------------------------------------------------------------
+
+// A diagnostic the server sent renders as a local one does, its range read
+// back to a file and line; one whose range does not read prints none.
+func TestFromAPI(t *testing.T) {
+	output := rendered(t, nil, hcl.Diagnostics{
+		fromAPI(api.Diagnostic{Summary: "Invalid value", Detail: "Here is why.", Range: "build (version 3):4,3-9"}),
+		fromAPI(api.Diagnostic{Summary: "Advice", Severity: "warning", Range: "nonsense"}),
+	}, false)
+
+	want := "Error: Invalid value\n\n  on build (version 3) line 4:\n  (source code not available)\n\nHere is why.\n" +
+		"Warning: Advice\n"
+	if output != want {
+		t.Errorf("output = %q, want %q", output, want)
 	}
 }
 

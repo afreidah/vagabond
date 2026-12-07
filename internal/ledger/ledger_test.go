@@ -61,14 +61,7 @@ func fixtures() quota.Budgets {
 
 // computeShare is a monthly GB-seconds pool named compute, as the total's is.
 func computeShare(limit int64) quota.Limits {
-	limits, err := quota.NewLimits([]quota.PoolSpec{
-		{Name: "compute", Meter: quota.MeterGBSeconds, Limit: limit, Period: quota.PeriodMonthly},
-	})
-	if err != nil {
-		panic(err)
-	}
-
-	return limits
+	return quota.MustLimits(quota.PoolSpec{Name: "compute", Meter: quota.MeterGBSeconds, Limit: limit, Period: quota.PeriodMonthly})
 }
 
 // total re-reads the store and returns a provider's total usage in ns.
@@ -85,7 +78,9 @@ func usage(l *Ledger, namespace, provider string) (total, share quota.PoolUsage)
 		panic(err)
 	}
 
-	return l.PoolUsage(namespace, provider)
+	standing := l.Standing(namespace, provider)
+
+	return standing.Total.Usage, standing.Share.Usage
 }
 
 // newLedger builds a ledger over the fixtures and a memory store holding used,
@@ -188,13 +183,13 @@ func TestReserve_RefusedChargesNothing(t *testing.T) {
 
 	err := l.Reserve(t.Context(), testkit.NewID(t), ns, "fn", quota.Execution{Memory: 1024, Duration: 10 * time.Second}, false)
 
-	var refusal *Refusal
-	if !errors.As(err, &refusal) {
+	refusal, ok := errors.AsType[*Refusal](err)
+	if !ok {
 		t.Fatalf("Reserve() = %v, want *Refusal", err)
 	}
 
-	if refusal.Pool != "compute" {
-		t.Errorf("Refusal.Pool = %q, want compute", refusal.Pool)
+	if refusal.Pool.Name != "compute" {
+		t.Errorf("Refusal.Pool = %q, want compute", refusal.Pool.Name)
 	}
 
 	if got := total(l, "fn")["requests"]; got != 0 {
@@ -396,7 +391,7 @@ func TestReserve_ChargesTheTotalAndTheShare(t *testing.T) {
 		t.Errorf("total = %v, share = %v; want 10 GB-seconds in both", totalUsage, share)
 	}
 
-	if _, other := l.PoolUsage("batch", "fn"); other["compute"] != 0 {
+	if other := l.Standing("batch", "fn").Share.Usage; other["compute"] != 0 {
 		t.Errorf("batch share = %v, charged for ci's run", other)
 	}
 }
@@ -410,8 +405,7 @@ func TestReserve_ShareRefusesItsOwnNamespaceOnly(t *testing.T) {
 
 	err := l.Reserve(t.Context(), testkit.NewID(t), "ci", "fn", tenGBSeconds, false)
 
-	var refusal *Refusal
-	if !errors.As(err, &refusal) || refusal.Namespace != "ci" {
+	if refusal, ok := errors.AsType[*Refusal](err); !ok || refusal.Namespace != "ci" {
 		t.Fatalf("Reserve() = %v, want a refusal from ci's share", err)
 	}
 
@@ -431,8 +425,7 @@ func TestReserve_TotalBindsAcrossShares(t *testing.T) {
 
 	err := l.Reserve(t.Context(), testkit.NewID(t), "ci", "fn", tenGBSeconds, false)
 
-	var refusal *Refusal
-	if !errors.As(err, &refusal) || refusal.Namespace != Total {
+	if refusal, ok := errors.AsType[*Refusal](err); !ok || refusal.Namespace != Total {
 		t.Errorf("Reserve() = %v, want a refusal from the provider's total", err)
 	}
 }
@@ -624,12 +617,7 @@ func TestRefusal_ErrorFloorsWhatIsLeftAtZero(t *testing.T) {
 // Reserving is the only thing that has to be exact. A pool with room for five
 // admits five, whatever arrives at once.
 func TestReserve_ConcurrentReservationsStopAtTheLimit(t *testing.T) {
-	limits, err := quota.NewLimits([]quota.PoolSpec{
-		{Name: "requests", Meter: quota.MeterExecutions, Limit: 5, Period: quota.PeriodMonthly},
-	})
-	if err != nil {
-		t.Fatalf("NewLimits() = %v", err)
-	}
+	limits := quota.MustLimits(quota.PoolSpec{Name: "requests", Meter: quota.MeterExecutions, Limit: 5, Period: quota.PeriodMonthly})
 
 	l, _ := newLedger(t, midSeptember, nil)
 	l.budgets = quota.Budgets{Totals: map[string]quota.Limits{"fn": limits}}

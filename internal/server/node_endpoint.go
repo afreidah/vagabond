@@ -62,7 +62,7 @@ func (s *Server) releasable(ctx context.Context, id string) bool {
 }
 
 // listNodes answers with every connected node, by name.
-func (s *Server) listNodes(_ http.ResponseWriter, _ *http.Request) (any, error) {
+func (s *Server) listNodes(*http.Request) (any, error) {
 	conns := s.nodeConns.All()
 	out := make([]api.NodeListStub, 0, len(conns))
 

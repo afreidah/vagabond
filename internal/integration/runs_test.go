@@ -28,6 +28,7 @@ import (
 	"github.com/afreidah/vagabond/internal/execution"
 	"github.com/afreidah/vagabond/internal/plugin"
 	"github.com/afreidah/vagabond/internal/quota"
+	"github.com/afreidah/vagabond/internal/testkit"
 )
 
 // -------------------------------------------------------------------------
@@ -91,7 +92,7 @@ func TestRun_EndToEnd(t *testing.T) {
 	h := newHarness(t, functionProvider)
 	client := h.serve()
 
-	code, _, stderr := run("job", "run", writeJob(t, functionJob))
+	code, _, stderr := run("job", "run", testkit.JobFile(t, functionJob))
 	if code != cli.ExitSuccess {
 		t.Fatalf("job run: exit %d\n%s", code, stderr)
 	}
@@ -129,7 +130,7 @@ func TestRun_TaskFailure(t *testing.T) {
 	h.exitWith(3)
 	h.serve()
 
-	code, _, stderr := run("job", "run", writeJob(t, functionJob))
+	code, _, stderr := run("job", "run", testkit.JobFile(t, functionJob))
 	if code != cli.ExitFailure || !strings.Contains(stderr, "failed (exit 3)") {
 		t.Errorf("job run: exit %d, want %d:\n%s", code, cli.ExitFailure, stderr)
 	}
@@ -144,7 +145,7 @@ func TestRegisteredJob_Lifecycle(t *testing.T) {
 	h := newHarness(t, functionProvider)
 	client := h.serve()
 
-	path := writeJob(t, functionJob)
+	path := testkit.JobFile(t, functionJob)
 
 	if code, stdout, _ := run("job", "register", path); code != cli.ExitSuccess || !strings.Contains(stdout, "version 1") {
 		t.Fatalf("job register: exit %d\n%s", code, stdout)
@@ -172,10 +173,8 @@ func TestRegisteredJob_Lifecycle(t *testing.T) {
 		t.Errorf("dispatch of a stopped job: exit %d\n%s", code, stderr)
 	}
 
-	var failure *api.ResponseError
-
 	_, err = client.Dispatch(context.Background(), "", "hello", nil)
-	if !errors.As(err, &failure) || failure.Status != http.StatusConflict {
+	if failure, ok := errors.AsType[*api.ResponseError](err); !ok || failure.Status != http.StatusConflict {
 		t.Errorf("Dispatch() = %v, want 409", err)
 	}
 }

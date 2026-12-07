@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/hashicorp/cli"
+	"github.com/hashicorp/hcl/v2"
 
 	"github.com/afreidah/vagabond/internal/api"
 	"github.com/afreidah/vagabond/internal/telemetry"
@@ -253,18 +254,12 @@ func (m *Meta) apiFailure(err error) int {
 		return m.Errorf("Error: %s", err)
 	}
 
+	diags := make(hcl.Diagnostics, 0, len(failure.Body.Diagnostics))
 	for _, d := range failure.Body.Diagnostics {
-		line := fmt.Sprintf("Error: %s", d.Summary)
-		if d.Range != "" {
-			line += fmt.Sprintf("\n\n  on %s", d.Range)
-		}
-
-		if d.Detail != "" {
-			line += "\n\n" + d.Detail
-		}
-
-		m.Ui.Error(line)
+		diags = append(diags, fromAPI(d))
 	}
+
+	renderDiagnostics(m.Ui, nil, diags, m.color())
 
 	return ExitFailure
 }

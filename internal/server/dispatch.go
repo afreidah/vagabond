@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/hashicorp/hcl/v2"
 	"go.opentelemetry.io/otel/attribute"
 
 	"github.com/afreidah/vagabond/internal/api"
@@ -22,6 +23,7 @@ import (
 	"github.com/afreidah/vagabond/internal/execution"
 	"github.com/afreidah/vagabond/internal/job"
 	"github.com/afreidah/vagabond/internal/jobs"
+	"github.com/afreidah/vagabond/internal/jobspec"
 	"github.com/afreidah/vagabond/internal/panics"
 	"github.com/afreidah/vagabond/internal/telemetry"
 )
@@ -32,7 +34,7 @@ import (
 
 // dispatchJob starts a run of a registered job's current version, with its
 // metadata checked against what the job declares.
-func (s *Server) dispatchJob(_ http.ResponseWriter, r *http.Request) (any, error) {
+func (s *Server) dispatchJob(r *http.Request) (any, error) {
 	var req api.DispatchRequest
 	if err := decode(r, &req); err != nil {
 		return nil, err
@@ -49,7 +51,7 @@ func (s *Server) dispatchJob(_ http.ResponseWriter, r *http.Request) (any, error
 // runJob starts a run of a job file without registering it, the API's
 // equivalent of job run. A periodic job is refused: only its schedule
 // launches it, once it is registered.
-func (s *Server) runJob(_ http.ResponseWriter, r *http.Request) (any, error) {
+func (s *Server) runJob(r *http.Request) (any, error) {
 	var req api.RunRequest
 	if err := decode(r, &req); err != nil {
 		return nil, err
@@ -69,7 +71,7 @@ func (s *Server) runJob(_ http.ResponseWriter, r *http.Request) (any, error) {
 
 // dispatchStatus answers with a run's record, including why it got no answer,
 // and every execution it has created so far, oldest first.
-func (s *Server) dispatchStatus(_ http.ResponseWriter, r *http.Request) (any, error) {
+func (s *Server) dispatchStatus(r *http.Request) (any, error) {
 	rec, err := s.dispatchRecord(r)
 	if err != nil {
 		return nil, err
@@ -86,7 +88,7 @@ func (s *Server) dispatchStatus(_ http.ResponseWriter, r *http.Request) (any, er
 // listDispatches answers with a namespace's most recent dispatches, newest
 // first, narrowed by ?job= and ?state=, as many as listLimit allows, without
 // their executions, and with their metadata only for ?meta=true.
-func (s *Server) listDispatches(_ http.ResponseWriter, r *http.Request) (any, error) {
+func (s *Server) listDispatches(r *http.Request) (any, error) {
 	ns, err := s.namespace(r, nil)
 	if err != nil {
 		return nil, err
@@ -115,7 +117,7 @@ func (s *Server) listDispatches(_ http.ResponseWriter, r *http.Request) (any, er
 
 // cancelDispatch stops a run wherever it stands, waiting out a retry's
 // backoff included, and answers with it as it stands once asked.
-func (s *Server) cancelDispatch(w http.ResponseWriter, r *http.Request) (any, error) {
+func (s *Server) cancelDispatch(r *http.Request) (any, error) {
 	rec, err := s.dispatchRecord(r)
 	if err != nil {
 		return nil, err
@@ -125,27 +127,13 @@ func (s *Server) cancelDispatch(w http.ResponseWriter, r *http.Request) (any, er
 		return nil, err
 	}
 
-	return s.dispatchStatus(w, r)
+	return s.dispatchStatus(r)
 }
 
-// dispatchRecord reads the dispatch the request names, refused to a caller
-// without the route's access to its namespace.
+// dispatchRecord reads the dispatch the {id} path value names, refused to a
+// caller without the route's access to its namespace.
 func (s *Server) dispatchRecord(r *http.Request) (*execution.Dispatch, error) {
-	id, err := executionID(r)
-	if err != nil {
-		return nil, err
-	}
-
-	rec, err := s.executions.GetDispatch(r.Context(), id)
-	if err != nil {
-		return nil, err
-	}
-
-	if err := s.permit(r, rec.Namespace); err != nil {
-		return nil, err
-	}
-
-	return rec, nil
+	return owned(s, r, s.executions.GetDispatch, func(d *execution.Dispatch) string { return d.Namespace })
 }
 
 // -------------------------------------------------------------------------
@@ -174,21 +162,29 @@ func (s *Server) registered(r *http.Request, name string, meta map[string]string
 }
 
 // fromSource loads a job file sent with the request, with meta, and resolves
-// the namespace it runs in: its own, else the one the request names.
+// the namespace it runs in.
 func (s *Server) fromSource(r *http.Request, source string, meta map[string]string) (*job.Job, dispatch.Origin, error) {
 	parsed, diags := jobs.Load("job", []byte(source), meta)
+	j, ns, err := s.submitted(r, parsed, diags)
+
+	return j, dispatch.Origin{Namespace: ns}, err
+}
+
+// submitted is the job in a file sent with the request, as it parsed, and the
+// namespace it goes to: its own, else the one the request names.
+func (s *Server) submitted(r *http.Request, parsed *jobspec.Parsed, diags hcl.Diagnostics) (*job.Job, string, error) {
 	if diags.HasErrors() {
-		return nil, dispatch.Origin{}, invalidJob(diags)
+		return nil, "", invalidJob(diags)
 	}
 
 	j := &parsed.Spec.Jobs[0]
 
 	ns, err := s.namespace(r, j)
 	if err != nil {
-		return nil, dispatch.Origin{}, err
+		return nil, "", err
 	}
 
-	return j, dispatch.Origin{Namespace: ns}, nil
+	return j, ns, nil
 }
 
 // loadVersion loads a registered version of a job with meta, refusing

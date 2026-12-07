@@ -26,6 +26,7 @@ import (
 	"github.com/afreidah/vagabond/internal/execution"
 	"github.com/afreidah/vagabond/internal/server"
 	"github.com/afreidah/vagabond/internal/state/postgres/pgtest"
+	"github.com/afreidah/vagabond/internal/testkit"
 )
 
 // -------------------------------------------------------------------------
@@ -78,9 +79,13 @@ func TestStoreOutage_RefusesNewWorkAndRecovers(t *testing.T) {
 
 	proxy.Cut()
 
-	var failure *api.ResponseError
+	unavailable := func(err error) bool {
+		failure, ok := errors.AsType[*api.ResponseError](err)
 
-	if _, err := client.Run(ctx, "", sleepyJob, nil); !errors.As(err, &failure) || failure.Status != http.StatusServiceUnavailable {
+		return ok && failure.Status == http.StatusServiceUnavailable
+	}
+
+	if _, err := client.Run(ctx, "", sleepyJob, nil); !unavailable(err) {
 		t.Errorf("Run() during the outage = %v, want 503", err)
 	}
 
@@ -92,7 +97,7 @@ func TestStoreOutage_RefusesNewWorkAndRecovers(t *testing.T) {
 	}
 
 	for name, read := range reads {
-		if err := read(); !errors.As(err, &failure) || failure.Status != http.StatusServiceUnavailable {
+		if err := read(); !unavailable(err) {
 			t.Errorf("%s() during the outage = %v, want 503", name, err)
 		}
 	}
@@ -105,10 +110,8 @@ func TestStoreOutage_RefusesNewWorkAndRecovers(t *testing.T) {
 		t.Errorf("Plan() during the outage = %v, want an answer from the snapshot", err)
 	}
 
-	for _, next := range []execution.State{execution.StateRunning, execution.StateSucceeded} {
-		if err := h.box().Advance(id, next); err != nil {
-			t.Fatalf("Advance(%s) = %v", next, err)
-		}
+	if err := h.box().Finish(id); err != nil {
+		t.Fatalf("Finish() = %v", err)
 	}
 
 	// Long enough for the next poll to see it finish and fail to record it.
@@ -139,27 +142,18 @@ func TestStoreOutage_RefusesNewWorkAndRecovers(t *testing.T) {
 func submitted(t *testing.T, client *api.Client, dispatch string) execution.ID {
 	t.Helper()
 
-	deadline := time.Now().Add(runTimeout)
+	var d *api.Dispatch
 
-	for time.Now().Before(deadline) {
-		d, err := client.DispatchStatus(context.Background(), dispatch)
-		if err != nil {
-			t.Fatalf("DispatchStatus() = %v", err)
-		}
+	testkit.Eventually(t, runTimeout, "dispatch "+dispatch+" to submit an execution", func() bool {
+		d = dispatchStatus(t, client, dispatch)
 
-		if len(d.Executions) > 0 && d.Executions[0].State != string(execution.StatePending) {
-			id, err := execution.ParseID(d.Executions[0].ID)
-			if err != nil {
-				t.Fatalf("ParseID() = %v", err)
-			}
+		return len(d.Executions) > 0 && d.Executions[0].State != string(execution.StatePending)
+	})
 
-			return id
-		}
-
-		time.Sleep(100 * time.Millisecond)
+	id, err := execution.ParseID(d.Executions[0].ID)
+	if err != nil {
+		t.Fatalf("ParseID() = %v", err)
 	}
 
-	t.Fatalf("dispatch %s submitted nothing within %s", dispatch, runTimeout)
-
-	return execution.ID{}
+	return id
 }

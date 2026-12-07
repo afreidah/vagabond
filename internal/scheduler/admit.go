@@ -123,14 +123,10 @@ func admitProvider(req *Request, in *Input) ([]Candidate, *Rejection) {
 	return nil, closest
 }
 
-// candidateOf is in admitted as it stood, on node when it is one. Its
-// capabilities are cloned, since the registry reuses its snapshots across
-// plans.
+// candidateOf is in admitted as it stood, on node when it is one. The
+// registry hands each call its own snapshot, so nothing is copied here.
 func candidateOf(in *Input, node string) Candidate {
-	admitted := *in
-	admitted.Capabilities = in.Capabilities.Clone()
-
-	return Candidate{Input: admitted, EstimatedCost: in.Capabilities.EstimatedCost, Node: node}
+	return Candidate{Input: *in, EstimatedCost: in.Capabilities.EstimatedCost, Node: node}
 }
 
 // admitOne runs every check against one provider, or returns nil if it can

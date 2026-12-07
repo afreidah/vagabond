@@ -12,6 +12,7 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"net/http"
 
@@ -25,7 +26,7 @@ import (
 // listExecutions answers with a namespace's most recent executions, newest
 // first, narrowed by ?job=, ?state= and ?provider=, and as many as listLimit
 // allows.
-func (s *Server) listExecutions(_ http.ResponseWriter, r *http.Request) (any, error) {
+func (s *Server) listExecutions(r *http.Request) (any, error) {
 	ns, err := s.namespace(r, nil)
 	if err != nil {
 		return nil, err
@@ -58,7 +59,7 @@ func (s *Server) listExecutions(_ http.ResponseWriter, r *http.Request) (any, er
 
 // executionStatus answers with one execution's record, result fields included
 // once it has one.
-func (s *Server) executionStatus(_ http.ResponseWriter, r *http.Request) (any, error) {
+func (s *Server) executionStatus(r *http.Request) (any, error) {
 	rec, err := s.record(r)
 	if err != nil {
 		return nil, err
@@ -67,24 +68,35 @@ func (s *Server) executionStatus(_ http.ResponseWriter, r *http.Request) (any, e
 	return executionOf(rec), nil
 }
 
-// record reads the execution the {id} path value names, and refuses with a
-// 403 a token without the route's access in the execution's namespace.
+// record reads the execution the {id} path value names, refused to a caller
+// without the route's access to its namespace.
 func (s *Server) record(r *http.Request) (*execution.Record, error) {
+	return owned(s, r, s.executions.Get, func(rec *execution.Record) string { return rec.Namespace })
+}
+
+// owned reads what the {id} path value names with get, and refuses with a
+// 403 a token without the route's access in the namespace it belongs to.
+func owned[T any](
+	s *Server,
+	r *http.Request,
+	get func(context.Context, execution.ID) (*T, error),
+	namespace func(*T) string,
+) (*T, error) {
 	id, err := executionID(r)
 	if err != nil {
 		return nil, err
 	}
 
-	rec, err := s.executions.Get(r.Context(), id)
+	v, err := get(r.Context(), id)
 	if err != nil {
 		return nil, err
 	}
 
-	if err := s.permit(r, rec.Namespace); err != nil {
+	if err := s.permit(r, namespace(v)); err != nil {
 		return nil, err
 	}
 
-	return rec, nil
+	return v, nil
 }
 
 // -------------------------------------------------------------------------
@@ -99,8 +111,7 @@ func (s *Server) record(r *http.Request) (*execution.Record, error) {
 func (s *Server) executionLogs(w http.ResponseWriter, r *http.Request) {
 	rec, offset, err := s.logsRequest(r)
 	if err != nil {
-		status, body := s.failure(r, err)
-		write(w, status, body)
+		s.fail(w, r, err)
 
 		return
 	}
@@ -113,8 +124,7 @@ func (s *Server) executionLogs(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case err == nil, errors.Is(err, errMoved):
 	case !out.wrote:
-		status, body := s.failure(r, err)
-		write(w, status, body)
+		s.fail(w, r, err)
 	case r.Context().Err() == nil:
 		s.tel.WarnContext(r.Context(), "reading stored output ended early", "execution_id", rec.ID, "error", err)
 	}
@@ -139,7 +149,7 @@ func (s *Server) logsRequest(r *http.Request) (*execution.Record, int64, error) 
 
 // cancelExecution stops an execution's dispatch and answers with its record as
 // it stands. One already ended leaves its dispatch to carry on.
-func (s *Server) cancelExecution(_ http.ResponseWriter, r *http.Request) (any, error) {
+func (s *Server) cancelExecution(r *http.Request) (any, error) {
 	rec, err := s.record(r)
 	if err != nil {
 		return nil, err

@@ -34,19 +34,19 @@ type inputsOnly struct {
 	in []scheduler.Input
 }
 
-// Inputs returns the fixed inputs, whatever the namespace and usage.
-func (r inputsOnly) Inputs(string, func(string, string) (quota.PoolUsage, quota.PoolUsage)) []scheduler.Input {
+// Inputs returns the fixed inputs, whatever the namespace and quota.
+func (r inputsOnly) Inputs(string, func(string, string) quota.Standing) []scheduler.Input {
 	return r.in
 }
 
-// noUsage is a ledger that answers only PoolUsage, with nothing charged.
+// noUsage is a ledger that answers only Standing, with no pools.
 type noUsage struct {
 	serverLedger
 }
 
-// PoolUsage reports nothing charged.
-func (noUsage) PoolUsage(string, string) (total, share quota.PoolUsage) {
-	return nil, nil
+// Standing reports no pools.
+func (noUsage) Standing(string, string) quota.Standing {
+	return quota.Standing{}
 }
 
 // A connected node reads its pool, its capacity and room in millicores and

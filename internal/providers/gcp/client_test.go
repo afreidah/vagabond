@@ -25,9 +25,9 @@ import (
 	"testing"
 
 	"github.com/afreidah/vagabond/internal/plugin"
-	"github.com/afreidah/vagabond/internal/plugin/plugintest"
 	"github.com/afreidah/vagabond/internal/providers/gcp"
 	"github.com/afreidah/vagabond/internal/providers/gcp/gcptest"
+	"github.com/afreidah/vagabond/internal/testkit"
 )
 
 // -------------------------------------------------------------------------
@@ -39,7 +39,7 @@ import (
 func TestNewAPI_BuildsWithAKey(t *testing.T) {
 	t.Parallel()
 
-	api, diags := gcp.NewAPI(t.Context(), "gcp-cloud-run", "cloud-run", plugintest.Body(t, gcptest.Config), []byte(gcptest.Key))
+	api, diags := gcp.NewAPI(t.Context(), "gcp-cloud-run", "cloud-run", testkit.Body(t, gcptest.Config), []byte(gcptest.Key))
 	if diags.HasErrors() {
 		t.Fatalf("NewAPI() failed: %s", diags.Error())
 	}
@@ -56,7 +56,7 @@ func TestNewAPI_RejectsAnUnusableKey(t *testing.T) {
 	t.Parallel()
 
 	for _, key := range [][]byte{[]byte(`not json`), nil} {
-		_, diags := gcp.NewAPI(t.Context(), "gcp-cloud-run", "cloud-run", plugintest.Body(t, gcptest.Config), key)
+		_, diags := gcp.NewAPI(t.Context(), "gcp-cloud-run", "cloud-run", testkit.Body(t, gcptest.Config), key)
 		if !diags.HasErrors() || !strings.Contains(diags.Error(), "Unusable credential") {
 			t.Errorf("NewAPI(%q) = %v, want an unusable credential", key, diags)
 		}
@@ -72,7 +72,7 @@ func TestNewAPI_RejectsAnUnusableKey(t *testing.T) {
 func TestRecredential_ReplacesTheClient(t *testing.T) {
 	t.Parallel()
 
-	api, diags := gcp.NewAPI(t.Context(), "gcp-cloud-run", "cloud-run", plugintest.Body(t, gcptest.Config), []byte(gcptest.Key))
+	api, diags := gcp.NewAPI(t.Context(), "gcp-cloud-run", "cloud-run", testkit.Body(t, gcptest.Config), []byte(gcptest.Key))
 	if diags.HasErrors() {
 		t.Fatalf("NewAPI() failed: %s", diags.Error())
 	}
@@ -134,7 +134,7 @@ func TestCall_ARefusedKeyIsUnauthorized(t *testing.T) {
 			}))
 			t.Cleanup(tokens.Close)
 
-			api, diags := gcp.NewAPI(t.Context(), "gcp-cloud-run", "cloud-run", plugintest.Body(t, gcptest.Config), signingKey(t, tokens.URL))
+			api, diags := gcp.NewAPI(t.Context(), "gcp-cloud-run", "cloud-run", testkit.Body(t, gcptest.Config), signingKey(t, tokens.URL))
 			if diags.HasErrors() {
 				t.Fatalf("NewAPI() failed: %s", diags.Error())
 			}

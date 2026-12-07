@@ -231,6 +231,47 @@ func isSerializationFailure(err error) bool {
 }
 
 // -------------------------------------------------------------------------
+// ROWS
+// -------------------------------------------------------------------------
+
+// readErr is the error for a failed read of what: notFound when no row
+// matched, the database's own error otherwise.
+func readErr(err, notFound error, what string) error {
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("%w: %s", notFound, what)
+	}
+
+	return fmt.Errorf("read %s: %w", what, err)
+}
+
+// affected is the error for a conditional write to what that changed n rows:
+// none when it changed nothing, because its condition no longer held.
+func affected(n int64, none error, what string) error {
+	if n == 0 {
+		return fmt.Errorf("%w: %s", none, what)
+	}
+
+	return nil
+}
+
+// mapRows maps each row through to, in order, stopping at the first row it
+// cannot map.
+func mapRows[R, T any](rows []R, to func(*R) (T, error)) ([]T, error) {
+	out := make([]T, 0, len(rows))
+
+	for i := range rows {
+		v, err := to(&rows[i])
+		if err != nil {
+			return nil, err
+		}
+
+		out = append(out, v)
+	}
+
+	return out, nil
+}
+
+// -------------------------------------------------------------------------
 // SCHEMA
 // -------------------------------------------------------------------------
 

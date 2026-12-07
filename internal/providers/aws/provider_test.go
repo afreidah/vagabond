@@ -256,8 +256,7 @@ func TestSubmit_TaskNamingNoFunction(t *testing.T) {
 
 	_, err := p.Submit(t.Context(), testkit.NewID(t), plugintest.FunctionTask(t, `args = ["x"]`, ""))
 
-	var classified *plugin.Error
-	if !errors.As(err, &classified) || classified.Class != plugin.ClassInternal {
+	if classified, ok := errors.AsType[*plugin.Error](err); !ok || classified.Class != plugin.ClassInternal {
 		t.Errorf("Submit() = %v, want an internal failure", err)
 	}
 
@@ -343,7 +342,7 @@ func TestNew_BuildsWithACredential(t *testing.T) {
 
 	credential := []byte(`{"Version": 1, "AccessKeyId": "AKIA", "SecretAccessKey": "s", "SessionToken": "t"}`)
 
-	p, diags := New(t.Context(), "aws-lambda", plugintest.Body(t, `region = "us-east-1"`), credential)
+	p, diags := New(t.Context(), "aws-lambda", testkit.Body(t, `region = "us-east-1"`), credential)
 	if diags.HasErrors() {
 		t.Fatalf("New() failed: %s", diags.Error())
 	}
@@ -352,7 +351,7 @@ func TestNew_BuildsWithACredential(t *testing.T) {
 		t.Errorf("New() = %+v, want the name and a client", p)
 	}
 
-	if _, diags := New(t.Context(), "aws-lambda", plugintest.Body(t, `region = "us-east-1"`), []byte(`not json`)); !diags.HasErrors() {
+	if _, diags := New(t.Context(), "aws-lambda", testkit.Body(t, `region = "us-east-1"`), []byte(`not json`)); !diags.HasErrors() {
 		t.Error("an unreadable credential was accepted")
 	}
 }
@@ -364,7 +363,7 @@ func TestRecredential_ReplacesTheClient(t *testing.T) {
 
 	credential := []byte(`{"Version": 1, "AccessKeyId": "AKIA", "SecretAccessKey": "s", "SessionToken": "t"}`)
 
-	p, diags := New(t.Context(), "aws-lambda", plugintest.Body(t, `region = "us-east-1"`), credential)
+	p, diags := New(t.Context(), "aws-lambda", testkit.Body(t, `region = "us-east-1"`), credential)
 	if diags.HasErrors() {
 		t.Fatalf("New() failed: %s", diags.Error())
 	}

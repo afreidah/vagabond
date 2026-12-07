@@ -168,7 +168,7 @@ func compileNamespaces(namespaces []config.Namespace) (map[string]map[string]quo
 
 // newEntry constructs one provider from its configuration.
 func newEntry(ctx context.Context, cfg *config.Provider, conns *nodes.Conns) (*entry, hcl.Diagnostics) {
-	tags, diags := cfg.Tags()
+	tags, diags := cfg.Meta.Attributes(nil)
 	if diags.HasErrors() {
 		return nil, diags
 	}
@@ -287,11 +287,9 @@ func (r *Registry) Refresh(ctx context.Context) error {
 // -------------------------------------------------------------------------
 
 // Inputs returns what admission reads for a job in namespace, one per
-// provider in name order. usage reads each provider's total and namespace
-// share, so plan and run price from one ledger; nil reads as nothing charged.
-func (r *Registry) Inputs(
-	namespace string, usage func(namespace, provider string) (total, share quota.PoolUsage),
-) []scheduler.Input {
+// provider in name order. standing reads each provider's quota, so plan and
+// run price from one ledger, the one built over Budgets; nil reads as no pools.
+func (r *Registry) Inputs(namespace string, standing func(namespace, provider string) quota.Standing) []scheduler.Input {
 	inputs := make([]scheduler.Input, 0, len(r.entries))
 
 	r.mu.RLock()
@@ -319,9 +317,6 @@ func (r *Registry) Inputs(
 		in := scheduler.Input{
 			Provider:     e.name,
 			Capabilities: caps,
-			Limits:       e.limits,
-			Namespace:    namespace,
-			Share:        r.namespaces[namespace][e.name],
 			Tags:         e.tags,
 			Tier:         e.tier,
 			Enabled:      e.enabled,
@@ -332,8 +327,8 @@ func (r *Registry) Inputs(
 			in.Disabled = &d
 		}
 
-		if usage != nil {
-			in.Usage, in.ShareUsage = usage(namespace, e.name)
+		if standing != nil {
+			in.Quota = standing(namespace, e.name)
 		}
 
 		inputs = append(inputs, in)

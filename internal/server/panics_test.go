@@ -132,14 +132,7 @@ func TestEvery_RunsOnAfterAPanicOrAnError(t *testing.T) {
 		}
 	})
 
-	deadline := time.Now().Add(5 * time.Second)
-	for calls.Load() < 3 && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
-
-	if calls.Load() < 3 {
-		t.Errorf("called %d times, want the loop to go on after the panic", calls.Load())
-	}
+	testkit.Eventually(t, 5*time.Second, "the loop to go on after the panic", func() bool { return calls.Load() >= 3 })
 
 	runs := s.tel.Metrics.Upkeep.Runs
 

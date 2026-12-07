@@ -15,6 +15,8 @@ import (
 	"github.com/hashicorp/hcl/v2"
 
 	"github.com/afreidah/vagabond/internal/job"
+	"github.com/afreidah/vagabond/internal/plugin"
+	"github.com/afreidah/vagabond/internal/ptr"
 	"github.com/afreidah/vagabond/internal/quota"
 )
 
@@ -56,25 +58,9 @@ func NewRequest(task *job.Task, routing *job.Routing, tiers job.TierMode) (*Requ
 // before anything runs. An unparseable timeout counts as none, since jobspec
 // validation reports it.
 func executionOf(task *job.Task) quota.Execution {
-	var e quota.Execution
+	size := plugin.Declared(task)
 
-	if task.Resources != nil {
-		if task.Resources.CPU != nil {
-			e.CPU = *task.Resources.CPU
-		}
-
-		if task.Resources.Memory != nil {
-			e.Memory = *task.Resources.Memory
-		}
-	}
-
-	if task.Timeout != nil {
-		if timeout, err := task.Timeout.Std(); err == nil {
-			e.Duration = timeout
-		}
-	}
-
-	return e
+	return quota.Execution{CPU: size.CPU, Memory: size.Memory, Duration: task.Timeout.StdOr(0)}
 }
 
 // -------------------------------------------------------------------------
@@ -94,11 +80,11 @@ func (r *Request) Providers() []string {
 // MaxCost returns the most the job will pay for one execution: zero when it
 // did not say, so paying is a deliberate act.
 func (r *Request) MaxCost() job.Cost {
-	if r.Routing == nil || r.Routing.MaxCost == nil {
+	if r.Routing == nil {
 		return 0
 	}
 
-	return *r.Routing.MaxCost
+	return ptr.Deref(r.Routing.MaxCost)
 }
 
 // WillPay reports whether the job accepts capacity that costs money, which
@@ -110,11 +96,11 @@ func (r *Request) WillPay() bool {
 // Strategy returns how the job wants its candidates ordered, free-first when
 // it did not say.
 func (r *Request) Strategy() job.Strategy {
-	if r.Routing == nil || r.Routing.Strategy == nil {
+	if r.Routing == nil {
 		return job.StrategyFreeFirst
 	}
 
-	return *r.Routing.Strategy
+	return ptr.DerefOr(r.Routing.Strategy, job.StrategyFreeFirst)
 }
 
 // Tiers returns how provider tiers order candidates: the job's own mode, else

@@ -120,10 +120,8 @@ func (s *testServer) finishRun(t *testing.T, stderr string) {
 
 	p, _ := s.registry.Provider("box")
 
-	for _, next := range []execution.State{execution.StateRunning, execution.StateSucceeded} {
-		if err := p.(*plugin.FakeContainerProvider).Advance(id, next); err != nil {
-			t.Fatalf("Advance(%s) = %v", next, err)
-		}
+	if err := p.(*plugin.FakeContainerProvider).Finish(id); err != nil {
+		t.Fatalf("Finish() = %v", err)
 	}
 }
 
@@ -156,7 +154,7 @@ func TestJobRun_ExitsWithTheTaskResult(t *testing.T) {
 			s := serve(t, functionConfig)
 			s.exitWith(t, tt.exitCode)
 
-			code, _, stderr := s.at([]string{"job", "run"}, writeJob(t, functionJob))
+			code, _, stderr := s.at([]string{"job", "run"}, testkit.JobFile(t, functionJob))
 
 			if code != tt.want || !strings.Contains(stderr, tt.verdict) {
 				t.Errorf("exit %d, want %d with %q:\n%s", code, tt.want, tt.verdict, stderr)
@@ -169,7 +167,7 @@ func TestJobRun_ExitsWithTheTaskResult(t *testing.T) {
 // when the task ends, and exits with its result.
 func TestJobRun_StreamsOutputWhileTheTaskRuns(t *testing.T) {
 	s := serve(t, containerConfig)
-	cmd := start("job", "run", "-address", s.address, writeJob(t, containerJob))
+	cmd := start("job", "run", "-address", s.address, testkit.JobFile(t, containerJob))
 
 	cmd.awaitOutput(t, "fake execution output\n")
 
@@ -183,7 +181,7 @@ func TestJobRun_StreamsOutputWhileTheTaskRuns(t *testing.T) {
 
 // A run nothing can take never ran, and says to plan it.
 func TestJobRun_NothingCanRunIt(t *testing.T) {
-	code, _, stderr := serve(t, functionConfig).at([]string{"job", "run"}, writeJob(t, containerJob))
+	code, _, stderr := serve(t, functionConfig).at([]string{"job", "run"}, testkit.JobFile(t, containerJob))
 
 	if code != ExitNoCapacity || !strings.Contains(stderr, "job plan") {
 		t.Errorf("exit %d, want %d:\n%s", code, ExitNoCapacity, stderr)
@@ -194,7 +192,7 @@ func TestJobRun_NothingCanRunIt(t *testing.T) {
 // reported against its source.
 func TestJobRun_InvalidJobIsNotSent(t *testing.T) {
 	code, _, stderr := serve(t, functionConfig).at([]string{"job", "run"},
-		writeJob(t, `job "ci" {`))
+		testkit.JobFile(t, `job "ci" {`))
 
 	if code != ExitFailure || !strings.Contains(stderr, "test.vagabond.hcl") {
 		t.Errorf("exit %d, stderr:\n%s", code, stderr)
@@ -224,7 +222,7 @@ func TestJobRun_RendersTemplates(t *testing.T) {
       data = "`+tt.data+`"
     }`, 1)
 
-			code, _, stderr := serve(t, functionConfig).at([]string{"job", "run"}, writeJob(t, job))
+			code, _, stderr := serve(t, functionConfig).at([]string{"job", "run"}, testkit.JobFile(t, job))
 
 			unrun := tt.want != ExitSuccess && (strings.Contains(stderr, "s3cret") || strings.Contains(stderr, "job plan"))
 
@@ -239,7 +237,7 @@ func TestJobRun_RendersTemplates(t *testing.T) {
 func TestJobDispatch_RegisteredAndStopped(t *testing.T) {
 	s := serve(t, functionConfig)
 
-	code, stdout, stderr := s.at([]string{"job", "register"}, writeJob(t, functionJob))
+	code, stdout, stderr := s.at([]string{"job", "register"}, testkit.JobFile(t, functionJob))
 	if code != ExitSuccess || !strings.Contains(stdout, `"hello" registered as version 1`) {
 		t.Fatalf("register: exit %d\n%s%s", code, stdout, stderr)
 	}
@@ -263,7 +261,7 @@ func TestJobDispatch_RegisteredAndStopped(t *testing.T) {
 // would first launch.
 func TestPeriodicJob_RegisterStatusRunPlan(t *testing.T) {
 	s := serve(t, functionConfig)
-	path := writeJob(t, strings.Replace(functionJob, `type = "batch"`,
+	path := testkit.JobFile(t, strings.Replace(functionJob, `type = "batch"`,
 		"type = \"batch\"\n\n  periodic {\n    crons = [\"@yearly\"]\n  }", 1))
 	nextYear := stamp(time.Date(time.Now().UTC().Year()+1, 1, 1, 0, 0, 0, 0, time.UTC))
 
@@ -314,7 +312,7 @@ func TestRelative(t *testing.T) {
 // Registering the same job again is not a new version.
 func TestJobRegister_UnchangedIsNotAVersion(t *testing.T) {
 	s := serve(t, functionConfig)
-	path := writeJob(t, functionJob)
+	path := testkit.JobFile(t, functionJob)
 
 	s.at([]string{"job", "register"}, path)
 
@@ -333,7 +331,7 @@ func TestJobRegister_UnchangedIsNotAVersion(t *testing.T) {
 func TestStatus_JobAndExecution(t *testing.T) {
 	s := serve(t, functionConfig)
 
-	s.at([]string{"job", "register"}, writeJob(t, functionJob))
+	s.at([]string{"job", "register"}, testkit.JobFile(t, functionJob))
 	_, _, dispatched := s.at([]string{"job", "dispatch"}, "hello")
 
 	_, list, _ := s.at([]string{"job", "status"})
@@ -375,7 +373,7 @@ func TestExecutionStatus_Unknown(t *testing.T) {
 func TestExecutionList_FindsARun(t *testing.T) {
 	s := serve(t, functionConfig)
 
-	_, _, stderr := s.at([]string{"job", "run", "-meta", "commit=4f1c2ab"}, writeJob(t, functionJob))
+	_, _, stderr := s.at([]string{"job", "run", "-meta", "commit=4f1c2ab"}, testkit.JobFile(t, functionJob))
 
 	ids := uuid.FindAllString(stderr, -1)
 	if len(ids) != 2 || !strings.Contains(stderr, "(execution "+ids[1]+")") {
@@ -430,7 +428,7 @@ var uuid = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[
 func executionID(t *testing.T, s *testServer) string {
 	t.Helper()
 
-	_, _, stderr := s.at([]string{"job", "run"}, writeJob(t, functionJob))
+	_, _, stderr := s.at([]string{"job", "run"}, testkit.JobFile(t, functionJob))
 
 	return s.firstExecution(t, stderr)
 }
@@ -451,20 +449,15 @@ func (s *testServer) firstExecution(t *testing.T, stderr string) string {
 	}
 
 	// A run just started may not have recorded its execution yet.
-	deadline := time.Now().Add(5 * time.Second)
+	var d *api.Dispatch
 
-	for {
-		d, err := client.DispatchStatus(t.Context(), dispatch)
-		if err == nil && len(d.Executions) > 0 {
-			return d.Executions[0].ID
-		}
+	testkit.Eventually(t, 5*time.Second, "dispatch "+dispatch+" to record an execution", func() bool {
+		d, err = client.DispatchStatus(t.Context(), dispatch)
 
-		if time.Now().After(deadline) {
-			t.Fatalf("DispatchStatus() = %+v, %v", d, err)
-		}
+		return err == nil && len(d.Executions) > 0
+	})
 
-		time.Sleep(10 * time.Millisecond)
-	}
+	return d.Executions[0].ID
 }
 
 // execution logs -f streams a running execution's output, prints it once, and

@@ -13,15 +13,20 @@ package executor
 
 import (
 	"context"
+	"net/netip"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/containerd/containerd/v2/client"
 	"github.com/containerd/containerd/v2/core/containers"
 	"github.com/containerd/containerd/v2/core/snapshots"
 	"github.com/containerd/containerd/v2/pkg/oci"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
+	"google.golang.org/protobuf/proto"
+
+	"github.com/afreidah/vagabond/internal/agentrpc"
 )
 
 // Added capabilities join the defaults once each, in any case and with or
@@ -68,6 +73,31 @@ func TestLabelsOf_NoIDRange(t *testing.T) {
 
 	if got := labelsOf(t.Context(), labelled{labels: map[string]string{}}); got.idRange != -1 {
 		t.Errorf("labelsOf() range = %d, want -1", got.idRange)
+	}
+}
+
+// Every label comes back as encode wrote it, so a write and a read never
+// disagree on a format.
+func TestLabels_RoundTrip(t *testing.T) {
+	t.Parallel()
+
+	want := workloadLabels{
+		started: time.Date(2026, 12, 6, 10, 0, 0, 5, time.UTC), timeout: 90 * time.Second, cancelled: true,
+		declared: &agentrpc.Resources{Cpu: 1500, Memory: 2048}, private: true,
+		address: netip.MustParseAddr("10.88.0.7"), idRange: 3,
+	}
+
+	got := labelsOf(t.Context(), labelled{labels: want.encode(labelStarted, labelTimeout, labelCancelled,
+		labelCPU, labelMemory, labelPrivate, labelAddress, labelIDRange)})
+
+	if !proto.Equal(got.declared, want.declared) {
+		t.Errorf("declared = %v, want %v", got.declared, want.declared)
+	}
+
+	got.declared, want.declared = nil, nil
+
+	if got != want {
+		t.Errorf("labelsOf(encode()) = %+v, want %+v", got, want)
 	}
 }
 

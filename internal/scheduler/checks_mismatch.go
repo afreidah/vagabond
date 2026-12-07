@@ -142,16 +142,11 @@ func asks(declared int) string {
 }
 
 // checkDuration rejects a provider whose limit is below the task's declared
-// timeout, so a provider never kills a task early. An unparseable timeout is
-// passed over, since jobspec validation reports it, naming the task.
+// timeout, so a provider never kills a task early. An unparseable timeout
+// reads as none, since jobspec validation reports it, naming the task.
 func checkDuration(req *Request, in *Input) string {
-	limit := in.Capabilities.MaxDuration
-	if limit == 0 || req.Task.Timeout == nil {
-		return ""
-	}
-
-	timeout, err := req.Task.Timeout.Std()
-	if err != nil || timeout <= limit {
+	limit, timeout := in.Capabilities.MaxDuration, req.Execution.Duration
+	if limit == 0 || timeout <= limit {
 		return ""
 	}
 

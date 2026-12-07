@@ -48,7 +48,7 @@ func liveProvider(t *testing.T) (*Provider, string) {
 		t.Fatalf("reading VAGABOND_OCI_KEY_FILE: %v", err)
 	}
 
-	p, diags := New(t.Context(), "oci-live", plugintest.Body(t, `
+	p, diags := New(t.Context(), "oci-live", testkit.Body(t, `
 region      = "`+os.Getenv("VAGABOND_OCI_REGION")+`"
 tenancy     = "`+os.Getenv("VAGABOND_OCI_TENANCY")+`"
 user        = "`+os.Getenv("VAGABOND_OCI_USER")+`"

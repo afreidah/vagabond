@@ -29,12 +29,12 @@ func (s *Server) watch() {
 		emit(one(in.Enabled && in.Disabled == nil), in.Provider)
 	}))
 	providers.QuotaUsed.Watch(s.eachProvider(func(emit telemetry.Emit, in *scheduler.Input) {
-		for _, p := range in.Limits.Pools() {
-			emit(p.Meter.Natural(in.Usage[p.Name]), in.Provider, p.Name, string(p.Meter))
+		for _, p := range in.Quota.Total.Limits.Pools() {
+			emit(p.Meter.Natural(in.Quota.Total.Usage[p.Name]), in.Provider, p.Name, string(p.Meter))
 		}
 	}))
 	providers.QuotaLimit.Watch(s.eachProvider(func(emit telemetry.Emit, in *scheduler.Input) {
-		for _, p := range in.Limits.Pools() {
+		for _, p := range in.Quota.Total.Limits.Pools() {
 			emit(p.Meter.Natural(p.Limit), in.Provider, p.Name, string(p.Meter))
 		}
 	}))
@@ -66,7 +66,7 @@ func (s *Server) watch() {
 // pools' usage, and hands each to read.
 func (s *Server) eachProvider(read func(emit telemetry.Emit, in *scheduler.Input)) func(telemetry.Emit) {
 	return func(emit telemetry.Emit) {
-		inputs := s.registry.Inputs(job.DefaultNamespace, s.ledger.PoolUsage)
+		inputs := s.registry.Inputs(job.DefaultNamespace, s.ledger.Standing)
 
 		for i := range inputs {
 			read(emit, &inputs[i])

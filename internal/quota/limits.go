@@ -15,6 +15,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
+
+	"github.com/afreidah/vagabond/internal/hclx"
 )
 
 // -------------------------------------------------------------------------
@@ -77,19 +79,38 @@ func NewLimits(specs []PoolSpec) (Limits, error) {
 	return Limits{pools: pools}, nil
 }
 
-// compile validates one spec and converts its limit to base units.
+// Check reports what is wrong with each spec, in order and nil for a good one,
+// so a caller can point at each bad pool where it was written. NewLimits
+// applies the same rules.
+func Check(specs []PoolSpec) []error {
+	errs := make([]error, len(specs))
+	seen := make(map[string]bool, len(specs))
+
+	for i, spec := range specs {
+		_, errs[i] = compile(spec, seen)
+		seen[spec.Name] = true
+	}
+
+	return errs
+}
+
+// compile validates one spec and converts its limit to base units. Every
+// attribute is required, since no default is safe to assume.
 func compile(spec PoolSpec, seen map[string]bool) (Pool, error) {
 	switch {
 	case spec.Name == "":
-		return Pool{}, errors.New("quota pool has no name")
+		return Pool{}, errors.New("pool has no name")
 	case seen[spec.Name]:
-		return Pool{}, fmt.Errorf("quota pool %q declared twice", spec.Name)
+		return Pool{}, fmt.Errorf("pool %q is declared twice; a pool name is what its usage is counted "+
+			"under, so it must identify one budget", spec.Name)
 	case !spec.Meter.Valid():
-		return Pool{}, fmt.Errorf("quota pool %q meters unknown %q", spec.Name, spec.Meter)
+		return Pool{}, fmt.Errorf("pool %q meters %q, which is not something Vagabond counts; known "+
+			"meters are %s", spec.Name, spec.Meter, hclx.Join(Meters()))
 	case !spec.Period.Valid():
-		return Pool{}, fmt.Errorf("quota pool %q resets on unknown period %q", spec.Name, spec.Period)
+		return Pool{}, fmt.Errorf("pool %q resets %q; known periods are %s", spec.Name, spec.Period, hclx.Join(Periods()))
 	case spec.Limit <= 0:
-		return Pool{}, fmt.Errorf("quota pool %q has no positive limit", spec.Name)
+		return Pool{}, fmt.Errorf("pool %q has a limit of %d; a pool exists to refuse an execution, so "+
+			"its limit must be positive", spec.Name, spec.Limit)
 	}
 
 	limit, err := baseLimit(spec)
@@ -110,10 +131,7 @@ func compile(spec PoolSpec, seen map[string]bool) (Pool, error) {
 func baseLimit(spec PoolSpec) (int64, error) {
 	scale := spec.Meter.scale()
 	if spec.Limit > math.MaxInt64/scale {
-		return 0, fmt.Errorf(
-			"quota pool %q limit of %d %s is too large to count",
-			spec.Name, spec.Limit, spec.Meter.Unit(),
-		)
+		return 0, fmt.Errorf("pool %q has a limit of %d %s, too large to count", spec.Name, spec.Limit, spec.Meter.Unit())
 	}
 
 	return spec.Limit * scale, nil

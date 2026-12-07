@@ -17,7 +17,7 @@ import (
 
 	"github.com/hashicorp/hcl/v2"
 
-	"github.com/afreidah/vagabond/internal/plugin/plugintest"
+	"github.com/afreidah/vagabond/internal/testkit"
 )
 
 // -------------------------------------------------------------------------
@@ -28,7 +28,7 @@ import (
 func TestDecodeConfig(t *testing.T) {
 	t.Parallel()
 
-	cfg, diags := decodeConfig("lambda", plugintest.Body(t, `region = "us-east-1"`))
+	cfg, diags := decodeConfig("lambda", testkit.Body(t, `region = "us-east-1"`))
 	if diags.HasErrors() {
 		t.Fatalf("decode failed: %s", diags.Error())
 	}
@@ -48,9 +48,9 @@ func TestDecodeConfig_Refusals(t *testing.T) {
 		want string
 	}{
 		{name: "no block", body: nil, want: "Missing provider configuration"},
-		{name: "empty region", body: plugintest.Body(t, `region = " "`), want: "Empty provider setting"},
-		{name: "no region", body: plugintest.Body(t, ``), want: "Missing required argument"},
-		{name: "typo", body: plugintest.Body(t, "region = \"us-east-1\"\nregoin = \"x\""), want: "Unsupported argument"},
+		{name: "empty region", body: testkit.Body(t, `region = " "`), want: "Empty provider setting"},
+		{name: "no region", body: testkit.Body(t, ``), want: "Missing required argument"},
+		{name: "typo", body: testkit.Body(t, "region = \"us-east-1\"\nregoin = \"x\""), want: "Unsupported argument"},
 	}
 
 	for _, tt := range tests {

@@ -12,14 +12,11 @@ package postgres
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"math"
 	"strings"
 	"time"
 	"unicode/utf8"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/afreidah/vagabond/internal/execution"
 	"github.com/afreidah/vagabond/internal/ptr"
@@ -43,7 +40,7 @@ func (s *Store) Create(ctx context.Context, r *execution.Record, lease execution
 			return fmt.Errorf("create execution %s: %w", r.ID, err)
 		}
 
-		return heldWrite(created, r.ID)
+		return held(created, r.ID)
 	})
 }
 
@@ -80,18 +77,14 @@ func (s *Store) Save(ctx context.Context, r *execution.Record, lease execution.L
 			return fmt.Errorf("save execution %s: %w", r.ID, err)
 		}
 
-		return heldWrite(saved, r.ID)
+		return held(saved, r.ID)
 	})
 }
 
-// heldWrite turns a write that changed nothing into execution.ErrStale: the
+// held turns a write to id that changed nothing into execution.ErrStale: its
 // dispatch is no longer held under the caller's lease.
-func heldWrite(changed int64, id execution.ID) error {
-	if changed == 0 {
-		return fmt.Errorf("%w: %s is no longer held under this lease", execution.ErrStale, id)
-	}
-
-	return nil
+func held(changed int64, id execution.ID) error {
+	return affected(changed, execution.ErrStale, id.String()+" is no longer held under this lease")
 }
 
 // -------------------------------------------------------------------------
@@ -101,12 +94,8 @@ func heldWrite(changed int64, id execution.ID) error {
 // Get reads the record for id.
 func (s *Store) Get(ctx context.Context, id execution.ID) (*execution.Record, error) {
 	row, err := s.queries.GetExecution(ctx, id.String())
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, fmt.Errorf("%w: %s", execution.ErrNotFound, id)
-	}
-
 	if err != nil {
-		return nil, fmt.Errorf("get execution %s: %w", id, err)
+		return nil, readErr(err, execution.ErrNotFound, "execution "+id.String())
 	}
 
 	return recordOf(&row)
@@ -126,7 +115,7 @@ func (s *Store) ListExecutions(ctx context.Context, f execution.Filter) ([]*exec
 		return nil, fmt.Errorf("list executions in %s: %w", f.Namespace, err)
 	}
 
-	return recordsOf(rows)
+	return mapRows(rows, recordOf)
 }
 
 // DispatchExecutions returns every execution of one dispatch, oldest first.
@@ -136,23 +125,7 @@ func (s *Store) DispatchExecutions(ctx context.Context, dispatch execution.ID) (
 		return nil, fmt.Errorf("list executions of dispatch %s: %w", dispatch, err)
 	}
 
-	return recordsOf(rows)
-}
-
-// recordsOf maps a list of rows.
-func recordsOf(rows []db.Execution) ([]*execution.Record, error) {
-	records := make([]*execution.Record, 0, len(rows))
-
-	for i := range rows {
-		r, err := recordOf(&rows[i])
-		if err != nil {
-			return nil, err
-		}
-
-		records = append(records, r)
-	}
-
-	return records, nil
+	return mapRows(rows, recordOf)
 }
 
 // -------------------------------------------------------------------------

@@ -20,20 +20,15 @@ import (
 // registerJob stores a job's source as a new version when it changed, and
 // answers with the version it is at and, for a periodic job, when it next
 // launches.
-func (s *Server) registerJob(_ http.ResponseWriter, r *http.Request) (any, error) {
+func (s *Server) registerJob(r *http.Request) (any, error) {
 	var req api.RegisterRequest
 	if err := decode(r, &req); err != nil {
 		return nil, err
 	}
 
 	parsed, diags := jobs.ForRegister("job", []byte(req.Source))
-	if diags.HasErrors() {
-		return nil, invalidJob(diags)
-	}
 
-	j := &parsed.Spec.Jobs[0]
-
-	ns, err := s.namespace(r, j)
+	j, ns, err := s.submitted(r, parsed, diags)
 	if err != nil {
 		return nil, err
 	}
@@ -62,7 +57,7 @@ func (s *Server) registerJob(_ http.ResponseWriter, r *http.Request) (any, error
 
 // listJobs answers with every job registered in the namespace, stopped ones
 // included.
-func (s *Server) listJobs(_ http.ResponseWriter, r *http.Request) (any, error) {
+func (s *Server) listJobs(r *http.Request) (any, error) {
 	ns, err := s.namespace(r, nil)
 	if err != nil {
 		return nil, err
@@ -83,7 +78,7 @@ func (s *Server) listJobs(_ http.ResponseWriter, r *http.Request) (any, error) {
 
 // jobStatus answers with a job, its versions newest first, and its most recent
 // dispatches, without their metadata, and executions.
-func (s *Server) jobStatus(_ http.ResponseWriter, r *http.Request) (any, error) {
+func (s *Server) jobStatus(r *http.Request) (any, error) {
 	ns, err := s.namespace(r, nil)
 	if err != nil {
 		return nil, err
@@ -127,7 +122,7 @@ func (s *Server) jobStatus(_ http.ResponseWriter, r *http.Request) (any, error) 
 
 // stopJob deregisters a job and answers with its standing. Versions are kept,
 // and registering it again revives it.
-func (s *Server) stopJob(_ http.ResponseWriter, r *http.Request) (any, error) {
+func (s *Server) stopJob(r *http.Request) (any, error) {
 	ns, err := s.namespace(r, nil)
 	if err != nil {
 		return nil, err

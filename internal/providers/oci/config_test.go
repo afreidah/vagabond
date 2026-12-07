@@ -16,7 +16,7 @@ import (
 
 	"github.com/hashicorp/hcl/v2"
 
-	"github.com/afreidah/vagabond/internal/plugin/plugintest"
+	"github.com/afreidah/vagabond/internal/testkit"
 )
 
 // -------------------------------------------------------------------------
@@ -27,7 +27,7 @@ import (
 func TestDecodeConfig(t *testing.T) {
 	t.Parallel()
 
-	cfg, diags := decodeConfig("oci", plugintest.Body(t, testConfig))
+	cfg, diags := decodeConfig("oci", testkit.Body(t, testConfig))
 	if diags.HasErrors() {
 		t.Fatalf("decode failed: %s", diags.Error())
 	}
@@ -47,9 +47,9 @@ func TestDecodeConfig_Refusals(t *testing.T) {
 		want string
 	}{
 		{name: "no block", body: nil, want: "Missing provider configuration"},
-		{name: "empty user", body: plugintest.Body(t, strings.Replace(testConfig, testUser, " ", 1)), want: "sets user to an empty string"},
-		{name: "no fingerprint", body: plugintest.Body(t, strings.Split(testConfig, "fingerprint")[0]), want: "Missing required argument"},
-		{name: "typo", body: plugintest.Body(t, testConfig+"regoin = \"x\"\n"), want: "Unsupported argument"},
+		{name: "empty user", body: testkit.Body(t, strings.Replace(testConfig, testUser, " ", 1)), want: "sets user to an empty string"},
+		{name: "no fingerprint", body: testkit.Body(t, strings.Split(testConfig, "fingerprint")[0]), want: "Missing required argument"},
+		{name: "typo", body: testkit.Body(t, testConfig+"regoin = \"x\"\n"), want: "Unsupported argument"},
 	}
 
 	for _, tt := range tests {
@@ -73,7 +73,7 @@ func TestDecodeConfig_Refusals(t *testing.T) {
 func TestNew(t *testing.T) {
 	t.Parallel()
 
-	p, diags := New(t.Context(), "oci", plugintest.Body(t, testConfig), testKeyPEM(t))
+	p, diags := New(t.Context(), "oci", testkit.Body(t, testConfig), testKeyPEM(t))
 	if diags.HasErrors() {
 		t.Fatalf("New() failed: %s", diags.Error())
 	}
@@ -83,7 +83,7 @@ func TestNew(t *testing.T) {
 	}
 
 	for name, key := range map[string][]byte{"no key": nil, "not a key": []byte("not a key")} {
-		if _, diags := New(t.Context(), "oci", plugintest.Body(t, testConfig), key); !diags.HasErrors() {
+		if _, diags := New(t.Context(), "oci", testkit.Body(t, testConfig), key); !diags.HasErrors() {
 			t.Errorf("New() with %s was accepted", name)
 		}
 	}
@@ -94,7 +94,7 @@ func TestNew(t *testing.T) {
 func TestRecredential_ReplacesTheClient(t *testing.T) {
 	t.Parallel()
 
-	p, diags := New(t.Context(), "oci", plugintest.Body(t, testConfig), testKeyPEM(t))
+	p, diags := New(t.Context(), "oci", testkit.Body(t, testConfig), testKeyPEM(t))
 	if diags.HasErrors() {
 		t.Fatalf("New() failed: %s", diags.Error())
 	}

@@ -23,6 +23,7 @@ import (
 	"github.com/afreidah/vagabond/internal/plugin/plugintest"
 	"github.com/afreidah/vagabond/internal/providers/gcp"
 	"github.com/afreidah/vagabond/internal/providers/providertest"
+	"github.com/afreidah/vagabond/internal/testkit"
 )
 
 // -------------------------------------------------------------------------
@@ -58,7 +59,7 @@ func NewGoogle(t *testing.T, name string) (*providertest.Fake, *gcp.API) {
 
 	g := providertest.New(t)
 
-	api, diags := gcp.NewAPI(t.Context(), name, "test", plugintest.Body(t, Config), []byte(Key))
+	api, diags := gcp.NewAPI(t.Context(), name, "test", testkit.Body(t, Config), []byte(Key))
 	if diags.HasErrors() {
 		t.Fatalf("NewAPI() = %s", diags.Error())
 	}
@@ -110,7 +111,7 @@ func LiveConfig(t *testing.T) (hcl.Body, []byte) {
 		region = "us-central1"
 	}
 
-	return plugintest.Body(t, `
+	return testkit.Body(t, `
 project                 = "`+project+`"
 region                  = "`+region+`"
 runtime_service_account = "`+runtimeSA+`"

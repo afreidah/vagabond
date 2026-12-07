@@ -89,10 +89,8 @@ func TestLease_CutOffOwnerStopsWhenTheStoreReturns(t *testing.T) {
 
 	claimer := other.serve(server.WithOwner("server-b"), leases)
 
-	for _, next := range []execution.State{execution.StateRunning, execution.StateSucceeded} {
-		if err := other.box().Advance(id, next); err != nil {
-			t.Fatalf("Advance(%s) = %v", next, err)
-		}
+	if err := other.box().Finish(id); err != nil {
+		t.Fatalf("Finish() = %v", err)
 	}
 
 	if d := await(t, claimer, started.DispatchID); d.State != string(execution.DispatchSucceeded) {

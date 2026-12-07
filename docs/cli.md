@@ -150,16 +150,16 @@ $ vagabond job status
 Error: contacting the server at http://127.0.0.1:4747: Get "http://127.0.0.1:4747/v1/jobs": dial tcp 127.0.0.1:4747: connect: connection refused
 ```
 
-A job the server finds invalid is reported one diagnostic at a time, with the
-range as `<file>:<line>,<column>-<column>`, or
-`<file>:<line>,<column>-<line>,<column>` across lines. The file is `job` for a
-job file sent by `job plan`, `job run` or `job register`, and
-`<name> (version <n>)` for a registered job:
+A job the server finds invalid is reported one diagnostic at a time, in the
+same layout as a local one, but without the source line, which only the
+server holds. The file is `job` for a job file sent by `job plan`, `job run`
+or `job register`, and `<name> (version <n>)` for a registered job:
 
 ```text
 Error: Unsupported attribute
 
-  on go-test (version 3):9,24-35
+  on go-test (version 3) line 9:
+  (source code not available)
 
 This object does not have an attribute named "race".
 ```

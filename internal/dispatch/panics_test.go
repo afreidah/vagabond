@@ -47,7 +47,7 @@ type panickingRegistry struct {
 }
 
 // Inputs panics before any provider is tried.
-func (r *panickingRegistry) Inputs(string, func(string, string) (quota.PoolUsage, quota.PoolUsage)) []scheduler.Input {
+func (r *panickingRegistry) Inputs(string, func(string, string) quota.Standing) []scheduler.Input {
 	panic("nil map in admission")
 }
 

@@ -81,11 +81,7 @@ func (s *Store) FinishDispatch(ctx context.Context, d *execution.Dispatch) error
 			return fmt.Errorf("finish dispatch %s: %w", d.ID, err)
 		}
 
-		if finished == 0 {
-			return fmt.Errorf("%w: dispatch %s", execution.ErrStale, d.ID)
-		}
-
-		return nil
+		return affected(finished, execution.ErrStale, dispatchNamed(d.ID))
 	})
 }
 
@@ -103,11 +99,7 @@ func (s *Store) CloseDispatch(ctx context.Context, id execution.ID, lease execut
 			return fmt.Errorf("close dispatch %s: %w", id, err)
 		}
 
-		if closed == 0 {
-			return fmt.Errorf("%w: dispatch %s", execution.ErrStale, id)
-		}
-
-		return nil
+		return affected(closed, execution.ErrStale, dispatchNamed(id))
 	})
 }
 
@@ -174,18 +166,9 @@ func (s *Store) ClaimDispatches(
 			return fmt.Errorf("claim dispatches: %w", err)
 		}
 
-		claimed = make([]*execution.Dispatch, 0, len(rows))
+		claimed, err = mapRows(rows, dispatchOf)
 
-		for i := range rows {
-			d, err := dispatchOf(&rows[i])
-			if err != nil {
-				return err
-			}
-
-			claimed = append(claimed, d)
-		}
-
-		return nil
+		return err
 	})
 
 	return claimed, err
@@ -198,12 +181,8 @@ func (s *Store) ClaimDispatches(
 // GetDispatch reads the record of one run.
 func (s *Store) GetDispatch(ctx context.Context, id execution.ID) (*execution.Dispatch, error) {
 	row, err := s.queries.GetDispatch(ctx, id.String())
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, fmt.Errorf("%w: dispatch %s", execution.ErrNotFound, id)
-	}
-
 	if err != nil {
-		return nil, fmt.Errorf("get dispatch %s: %w", id, err)
+		return nil, readErr(err, execution.ErrNotFound, dispatchNamed(id))
 	}
 
 	return dispatchOf(&row)
@@ -221,18 +200,7 @@ func (s *Store) ListDispatches(ctx context.Context, f execution.DispatchFilter) 
 		return nil, fmt.Errorf("list dispatches in %s: %w", f.Namespace, err)
 	}
 
-	dispatches := make([]*execution.Dispatch, 0, len(rows))
-
-	for i := range rows {
-		d, err := dispatchOf(&rows[i])
-		if err != nil {
-			return nil, err
-		}
-
-		dispatches = append(dispatches, d)
-	}
-
-	return dispatches, nil
+	return mapRows(rows, dispatchOf)
 }
 
 // RunningDispatch reports whether any dispatch of a job has no verdict yet,
@@ -282,4 +250,10 @@ func dispatchOf(row *db.Dispatch) (*execution.Dispatch, error) {
 	}
 
 	return d, nil
+}
+
+// dispatchNamed is how an error names dispatch id, so a stale write and a
+// missing read word it the same.
+func dispatchNamed(id execution.ID) string {
+	return "dispatch " + id.String()
 }

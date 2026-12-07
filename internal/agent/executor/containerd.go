@@ -237,14 +237,12 @@ func (c *Containerd) Submit(ctx context.Context, id string, w *agentrpc.Workload
 
 	defer release()
 
+	labels := workloadLabels{
+		timeout: w.GetTimeout().AsDuration(), declared: w.GetResources(), private: w.GetPrivateNetwork(), idRange: n,
+	}
+
 	container, err := create(ctx, c.client, id, w, rootfs{opts: snapshotFor(n)}, c.limits(id, w, n),
-		client.WithContainerLabels(map[string]string{
-			labelTimeout: w.GetTimeout().AsDuration().String(),
-			labelCPU:     strconv.FormatInt(w.GetResources().GetCpu(), 10),
-			labelMemory:  strconv.FormatInt(w.GetResources().GetMemory(), 10),
-			labelPrivate: strconv.FormatBool(w.GetPrivateNetwork()),
-			labelIDRange: strconv.Itoa(n),
-		}),
+		client.WithContainerLabels(labels.encode(labelTimeout, labelCPU, labelMemory, labelPrivate, labelIDRange)),
 	)
 	if err != nil {
 		return err
@@ -298,18 +296,17 @@ func (c *Containerd) start(ctx context.Context, container client.Container) erro
 		return fmt.Errorf("creating the task: %w", err)
 	}
 
-	labels := map[string]string{labelStarted: time.Now().UTC().Format(time.RFC3339Nano)}
+	labels, keys := workloadLabels{started: time.Now()}, []string{labelStarted}
 
 	if c.net != nil {
-		addr, err := c.net.attach(ctx, container.ID(), task.Pid())
-		if err != nil {
+		if labels.address, err = c.net.attach(ctx, container.ID(), task.Pid()); err != nil {
 			return err
 		}
 
-		labels[labelAddress] = addr.String()
+		keys = append(keys, labelAddress)
 	}
 
-	if _, err := container.SetLabels(ctx, labels); err != nil {
+	if _, err := container.SetLabels(ctx, labels.encode(keys...)); err != nil {
 		return fmt.Errorf("labelling the container: %w", err)
 	}
 
@@ -426,7 +423,9 @@ func (c *Containerd) Cancel(ctx context.Context, id string) error {
 		return err
 	}
 
-	if _, err := container.SetLabels(ctx, map[string]string{labelCancelled: "true"}); err != nil {
+	cancelled := workloadLabels{cancelled: true}
+
+	if _, err := container.SetLabels(ctx, cancelled.encode(labelCancelled)); err != nil {
 		return fmt.Errorf("labelling the container: %w", err)
 	}
 
@@ -918,6 +917,35 @@ func labelsOf(ctx context.Context, container client.Container) workloadLabels {
 	out.timeout, _ = time.ParseDuration(labels[labelTimeout])
 	out.declared.Cpu, _ = strconv.ParseInt(labels[labelCPU], 10, 64)
 	out.declared.Memory, _ = strconv.ParseInt(labels[labelMemory], 10, 64)
+
+	return out
+}
+
+// encode renders the named labels from l, each formatted the one way
+// labelsOf parses it, so a write sets only what that moment knows.
+func (l *workloadLabels) encode(keys ...string) map[string]string {
+	out := make(map[string]string, len(keys))
+
+	for _, key := range keys {
+		switch key {
+		case labelStarted:
+			out[key] = l.started.UTC().Format(time.RFC3339Nano)
+		case labelTimeout:
+			out[key] = l.timeout.String()
+		case labelCancelled:
+			out[key] = strconv.FormatBool(l.cancelled)
+		case labelCPU:
+			out[key] = strconv.FormatInt(l.declared.GetCpu(), 10)
+		case labelMemory:
+			out[key] = strconv.FormatInt(l.declared.GetMemory(), 10)
+		case labelPrivate:
+			out[key] = strconv.FormatBool(l.private)
+		case labelAddress:
+			out[key] = l.address.String()
+		case labelIDRange:
+			out[key] = strconv.Itoa(l.idRange)
+		}
+	}
 
 	return out
 }

@@ -110,31 +110,17 @@ type Ledger struct {
 	refreshed time.Time // when snapshot was last read from the store
 }
 
-// Refusal is a reservation that would have taken a pool past its limit.
-// Namespace is Total when the provider's own pool refused.
+// Refusal is a reservation that would have taken one of provider's pools past
+// its limit.
 type Refusal struct {
-	Namespace string
-	Provider  string
-	Pool      string
-	Meter     quota.Meter
-	Limit     int64
-	Used      int64
-	Needed    int64
+	Provider string
+	quota.Shortfall
 }
 
-// Error reports the pool, what is left, and what the task asked for, all in the
-// unit the operator wrote the limit in.
+// Error names the provider and the pool, what is left, and what the task
+// asked for.
 func (r *Refusal) Error() string {
-	owner := fmt.Sprintf("pool %q of provider %q", r.Pool, r.Provider)
-	if r.Namespace != Total {
-		owner = fmt.Sprintf("pool %q of namespace %q on provider %q", r.Pool, r.Namespace, r.Provider)
-	}
-
-	return fmt.Sprintf("%s has %s of %s %s left; this task needs %s",
-		owner,
-		r.Meter.Amount(max(r.Limit-r.Used, 0)), r.Meter.Amount(r.Limit), r.Meter.Unit(),
-		r.Meter.Amount(r.Needed),
-	)
+	return fmt.Sprintf("provider %q: %s", r.Provider, &r.Shortfall)
 }
 
 // -------------------------------------------------------------------------
@@ -184,13 +170,13 @@ func (l *Ledger) Reserve(
 		Charges:  append(charges(Total, total, e, now, pays), charges(namespace, share, e, now, pays)...),
 	}
 
-	fits, standing, err := l.store.Reserve(ctx, &r)
+	fits, usage, err := l.store.Reserve(ctx, &r)
 	if err != nil {
 		return fmt.Errorf("reserving quota: %w", err)
 	}
 
 	if !fits {
-		return l.refusal(namespace, provider, standing, e, now)
+		return l.refusal(namespace, provider, usage, e, now)
 	}
 
 	return nil
@@ -255,33 +241,13 @@ func (l *Ledger) deltas(namespace, provider string, e quota.Execution) map[PoolR
 }
 
 // refusal names the pool e did not fit, the provider's own first. The store
-// refused against standing, so a pool with room there means the two disagree
+// refused against usage, so a pool with room there means the two disagree
 // about the check.
-func (l *Ledger) refusal(
-	namespace, provider string, standing Usage, e quota.Execution, now time.Time,
-) error {
-	layers := []struct {
-		namespace string
-		limits    quota.Limits
-	}{
-		{Total, l.budgets.Total(provider)},
-		{namespace, l.budgets.Share(namespace, provider)},
-	}
+func (l *Ledger) refusal(namespace, provider string, usage Usage, e quota.Execution, now time.Time) error {
+	standing := l.standing(usage, namespace, provider, now)
 
-	for _, layer := range layers {
-		usage := usageOf(standing, layer.namespace, provider, layer.limits, now)
-
-		if pool := layer.limits.Exceeded(usage, e); pool != nil {
-			return &Refusal{
-				Namespace: layer.namespace,
-				Provider:  provider,
-				Pool:      pool.Name,
-				Meter:     pool.Meter,
-				Limit:     pool.Limit,
-				Used:      usage[pool.Name],
-				Needed:    layer.limits.Deltas(e)[pool.Name],
-			}
-		}
+	if short := standing.Exceeded(e); short != nil {
+		return &Refusal{Provider: provider, Shortfall: *short}
 	}
 
 	return fmt.Errorf("provider %q refused a reservation its usage has room for", provider)
@@ -291,18 +257,27 @@ func (l *Ledger) refusal(
 // READING
 // -------------------------------------------------------------------------
 
-// PoolUsage reports a provider's total usage and namespace's share of it from
-// the last snapshot, keyed by pool name, for the pure decisions in quota.
-func (l *Ledger) PoolUsage(namespace, provider string) (total, share quota.PoolUsage) {
+// Standing reports a provider's pools and namespace's share of them, with
+// what the last snapshot holds against each, for the pure decisions in quota.
+func (l *Ledger) Standing(namespace, provider string) quota.Standing {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	now := l.now()
+	return l.standing(l.snapshot, namespace, provider, l.now())
+}
 
-	total = usageOf(l.snapshot, Total, provider, l.budgets.Total(provider), now)
-	share = usageOf(l.snapshot, namespace, provider, l.budgets.Share(namespace, provider), now)
+// standing reads both layers of provider's pools in their current periods
+// out of usage.
+func (l *Ledger) standing(usage Usage, namespace, provider string, now time.Time) quota.Standing {
+	layer := func(owner string, limits quota.Limits) quota.Layer {
+		return quota.Layer{Limits: limits, Usage: usageOf(usage, owner, provider, limits, now)}
+	}
 
-	return total, share
+	return quota.Standing{
+		Namespace: namespace,
+		Total:     layer(Total, l.budgets.Total(provider)),
+		Share:     layer(namespace, l.budgets.Share(namespace, provider)),
+	}
 }
 
 // Refresh replaces the snapshot with what the store holds now. A failed read

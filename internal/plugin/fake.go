@@ -197,6 +197,18 @@ func (p *FakeContainerProvider) Advance(id execution.ID, next execution.State) e
 	return nil
 }
 
+// Finish moves a recorded run through running to succeeded, as the platform
+// would over a run that worked.
+func (p *FakeContainerProvider) Finish(id execution.ID) error {
+	for _, next := range []execution.State{execution.StateRunning, execution.StateSucceeded} {
+		if err := p.Advance(id, next); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
 // -------------------------------------------------------------------------
 // SYNCHRONOUS FAKE
 // -------------------------------------------------------------------------

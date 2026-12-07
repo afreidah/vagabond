@@ -214,7 +214,7 @@ var reasonCases = map[string]reasonCase{
 	},
 	"longer than the provider allows": {
 		request: func(r *Request) {
-			r.Task.Timeout = new(job.Duration("20m"))
+			r.Execution.Duration = 20 * time.Minute
 		},
 		input: func(in *Input) {
 			in.Capabilities.MaxDuration = 15 * time.Minute
@@ -362,7 +362,7 @@ func TestAdmitCollectsEveryReason(t *testing.T) {
 	t.Parallel()
 
 	req := baseRequest()
-	req.Task.Timeout = new(job.Duration("20m"))
+	req.Execution.Duration = 20 * time.Minute
 	req.Image = "golang:1.27"
 
 	in := baseInput()
@@ -438,17 +438,15 @@ func TestAdmitNamesWhoDisabledIt(t *testing.T) {
 func TestAdmitContainerTaskAcrossFixtures(t *testing.T) {
 	t.Parallel()
 
-	req := &Request{
-		Task: &job.Task{
-			Name:      "test",
-			Driver:    job.DriverContainer,
-			Timeout:   new(job.Duration("20m")),
-			Resources: &job.Resources{CPU: new(2000), Memory: new(2048)},
-			Execution: &job.ExecutionRequirements{Architecture: new(job.ArchAMD64)},
-			Network:   &job.Network{Internet: new(true)},
-		},
-		Image: "golang:1.27",
-	}
+	req, _ := NewRequest(&job.Task{
+		Name:      "test",
+		Driver:    job.DriverContainer,
+		Timeout:   new(job.Duration("20m")),
+		Resources: &job.Resources{CPU: new(2000), Memory: new(2048)},
+		Execution: &job.ExecutionRequirements{Architecture: new(job.ArchAMD64)},
+		Network:   &job.Network{Internet: new(true)},
+	}, nil, "")
+	req.Image = "golang:1.27"
 
 	inputs := []Input{
 		fixtureInput("code-engine", plugin.FixtureContainer),
@@ -550,25 +548,18 @@ func TestAdmitIsOrderedByProvider(t *testing.T) {
 	}
 }
 
-// Admission leaves its inputs unchanged, since the registry reuses the
-// snapshots across plans.
+// Admission leaves its inputs unchanged, so a plan and the run after it judge
+// the same snapshot.
 func TestAdmitDoesNotMutateInputs(t *testing.T) {
 	t.Parallel()
 
 	inputs := []Input{fixtureInput("code-engine", plugin.FixtureContainer)}
 	before := inputs[0].Capabilities.Clone()
 
-	result := Admit(baseRequest(), inputs)
+	Admit(baseRequest(), inputs)
 
 	if diff := cmp.Diff(before, inputs[0].Capabilities); diff != "" {
 		t.Errorf("admission changed its input (-before +after):\n%s", diff)
-	}
-
-	// The candidate carries its own copy of the snapshot
-	result.Candidates[0].Capabilities.Drivers[0] = job.DriverWorker
-
-	if inputs[0].Capabilities.Drivers[0] != job.DriverContainer {
-		t.Error("a candidate shares its driver slice with the input")
 	}
 }
 

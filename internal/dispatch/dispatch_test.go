@@ -14,6 +14,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -183,16 +184,14 @@ type fakeRegistry struct {
 	recredentialed int
 }
 
-// Inputs returns the declared inputs with each provider's usage filled in.
-func (r *fakeRegistry) Inputs(
-	namespace string, usage func(namespace, provider string) (total, share quota.PoolUsage),
-) []scheduler.Input {
-	inputs := make([]scheduler.Input, len(r.inputs))
-	copy(inputs, r.inputs)
+// Inputs returns the declared inputs with each provider's quota read through
+// standing.
+func (r *fakeRegistry) Inputs(namespace string, standing func(namespace, provider string) quota.Standing) []scheduler.Input {
+	inputs := slices.Clone(r.inputs)
 
-	if usage != nil {
+	if standing != nil {
 		for i := range inputs {
-			inputs[i].Usage, inputs[i].ShareUsage = usage(namespace, inputs[i].Provider)
+			inputs[i].Quota = standing(namespace, inputs[i].Provider)
 		}
 	}
 
@@ -291,9 +290,8 @@ func record(t *testing.T, reg *fakeRegistry, id execution.ID) *execution.Record 
 // usageOf re-reads the registry's ledger and returns a provider's total usage.
 func usageOf(reg *fakeRegistry, provider string) quota.PoolUsage {
 	_ = reg.ledger.Refresh(context.Background())
-	usage, _ := reg.ledger.PoolUsage(ns, provider)
 
-	return usage
+	return reg.ledger.Standing(ns, provider).Total.Usage
 }
 
 // newRegistry registers providers, each healthy with container budgets and
@@ -314,7 +312,6 @@ func newRegistry(providers ...*scriptedProvider) *fakeRegistry {
 		reg.inputs = append(reg.inputs, scheduler.Input{
 			Provider:     p.name,
 			Capabilities: plugin.FixtureContainer(time.Now()),
-			Limits:       limits[p.name],
 			Enabled:      true,
 			Healthy:      true,
 		})
@@ -715,8 +712,7 @@ func (l *refusingLedger) Reserve(
 ) error {
 	if l.refuse[provider] {
 		return &ledger.Refusal{
-			Provider: provider, Pool: "compute", Meter: quota.MeterGBSeconds,
-			Limit: 1, Used: 1, Needed: 1,
+			Provider: provider, Pool: quota.Pool{Name: "compute", Meter: quota.MeterGBSeconds, Limit: 1}, Used: 1, Needed: 1,
 		}
 	}
 

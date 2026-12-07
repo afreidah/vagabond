@@ -21,7 +21,7 @@ import (
 // planJob answers with where each task of a job file or registered job would
 // run, priced from the ledger but reserving nothing, and for a periodic job
 // file when it would first launch.
-func (s *Server) planJob(_ http.ResponseWriter, r *http.Request) (any, error) {
+func (s *Server) planJob(r *http.Request) (any, error) {
 	var req api.PlanRequest
 	if err := decode(r, &req); err != nil {
 		return nil, err
@@ -32,7 +32,7 @@ func (s *Server) planJob(_ http.ResponseWriter, r *http.Request) (any, error) {
 		return nil, err
 	}
 
-	inputs := s.registry.Inputs(ns, s.ledger.PoolUsage)
+	inputs := s.registry.Inputs(ns, s.ledger.Standing)
 	plan := api.Plan{Tasks: make([]api.TaskPlan, 0, len(j.Tasks))}
 
 	for i := range j.Tasks {

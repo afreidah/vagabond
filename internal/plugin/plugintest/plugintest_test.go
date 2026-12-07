@@ -152,8 +152,4 @@ func TestContainerTask(t *testing.T) {
 	if image, ok := task.ConfigString(job.ConfigImage); !ok || image != "golang:1.27" || task.Driver != job.DriverContainer {
 		t.Errorf("ContainerTask() = %+v, image %q; want a golang:1.27 container", task, image)
 	}
-
-	if Body(t, `region = "r"`) == nil {
-		t.Error("Body() = nil")
-	}
 }

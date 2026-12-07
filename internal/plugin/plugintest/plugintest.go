@@ -18,9 +18,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hashicorp/hcl/v2"
-	"github.com/hashicorp/hcl/v2/hclsyntax"
-
 	"github.com/afreidah/vagabond/internal/execution"
 	"github.com/afreidah/vagabond/internal/job"
 	"github.com/afreidah/vagabond/internal/plugin"
@@ -32,29 +29,12 @@ import (
 // CONFIGURATION
 // -------------------------------------------------------------------------
 
-// Body parses a provider config block the way the config loader leaves it.
-func Body(t *testing.T, src string) hcl.Body {
-	t.Helper()
-
-	f, diags := hclsyntax.ParseConfig([]byte(src), "vagabond.hcl", hcl.InitialPos)
-	if diags.HasErrors() {
-		t.Fatalf("parsing failed: %s", diags.Error())
-	}
-
-	return f.Body
-}
-
 // RawBlock parses a driver config the way the job parser leaves it: decoded
 // as a block, with its attributes still expressions.
 func RawBlock(t *testing.T, src string) *job.RawBlock {
 	t.Helper()
 
-	f, diags := hclsyntax.ParseConfig([]byte(src), "job.hcl", hcl.InitialPos)
-	if diags.HasErrors() {
-		t.Fatalf("parsing failed: %s", diags.Error())
-	}
-
-	return &job.RawBlock{Body: f.Body}
+	return &job.RawBlock{Body: testkit.Body(t, src)}
 }
 
 // ContainerTask is a container task shaped like the documented example.

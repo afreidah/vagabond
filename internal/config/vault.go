@@ -18,6 +18,7 @@ import (
 	"github.com/hashicorp/hcl/v2"
 
 	"github.com/afreidah/vagabond/internal/hclx"
+	"github.com/afreidah/vagabond/internal/ptr"
 )
 
 // DefaultVaultAuthPath is the JWT auth method's mount when auth_path is unset.
@@ -46,11 +47,7 @@ func (s *ServerBlock) VaultConfig() *VaultBlock {
 // AuthMount returns the JWT auth method's mount without slashes, the default
 // when unset.
 func (v *VaultBlock) AuthMount() string {
-	if v.AuthPath == nil {
-		return DefaultVaultAuthPath
-	}
-
-	return strings.Trim(*v.AuthPath, "/")
+	return strings.Trim(ptr.DerefOr(v.AuthPath, DefaultVaultAuthPath), "/")
 }
 
 // validate reports a vault block the server could not log in with: an address

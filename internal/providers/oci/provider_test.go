@@ -213,7 +213,7 @@ func newTestProvider(t *testing.T, f *fakeOCI) *Provider {
 
 	f.url = srv.URL
 
-	p, diags := New(t.Context(), "oci", plugintest.Body(t, testConfig), testKeyPEM(t))
+	p, diags := New(t.Context(), "oci", testkit.Body(t, testConfig), testKeyPEM(t))
 	if diags.HasErrors() {
 		t.Fatalf("New() failed: %s", diags.Error())
 	}
