@@ -34,18 +34,11 @@ use vagabond_firecracker::proto::guest::{Exit, ReadRequest, SignalRequest};
 use vagabond_firecracker::proto::guest_ttrpc::{Guest, create_guest};
 use vagabond_firecracker::{GUEST_PORT, INIT_FAILED, context};
 
-// mount_kernel_filesystems mounts processes, system information, devices and
-// shared memory, creating each mount point first, since an initramfs holds only
-// what was packed into it.
+// mount_kernel_filesystems mounts each of kernel_filesystems in order,
+// creating each mount point first, since an initramfs holds only what was
+// packed into it.
 fn mount_kernel_filesystems() -> std::io::Result<()> {
-    let hardened = MsFlags::MS_NOSUID | MsFlags::MS_NODEV | MsFlags::MS_NOEXEC;
-    let mounts = [
-        ("proc", "/proc", hardened),
-        ("sysfs", "/sys", hardened),
-        ("devtmpfs", "/dev", MsFlags::MS_NOSUID),
-        ("tmpfs", "/dev/shm", hardened),
-    ];
-    for (fstype, target, flags) in mounts {
+    for (fstype, target, flags) in kernel_filesystems() {
         let mounted = std::fs::create_dir_all(target).and_then(|()| {
             Ok(mount(
                 Some(fstype),
@@ -58,6 +51,21 @@ fn mount_kernel_filesystems() -> std::io::Result<()> {
         mounted.map_err(context(format!("mounting {fstype} at {target}")))?;
     }
     Ok(())
+}
+
+// kernel_filesystems is processes, system information, cgroups, devices and
+// shared memory, each listed after the filesystem its mount point lies in.
+// cgroups are where a container runtime puts them, so a container engine the
+// workload starts finds them.
+fn kernel_filesystems() -> [(&'static str, &'static str, MsFlags); 5] {
+    let hardened = MsFlags::MS_NOSUID | MsFlags::MS_NODEV | MsFlags::MS_NOEXEC;
+    [
+        ("proc", "/proc", hardened),
+        ("sysfs", "/sys", hardened),
+        ("cgroup2", "/sys/fs/cgroup", hardened),
+        ("devtmpfs", "/dev", MsFlags::MS_NOSUID),
+        ("tmpfs", "/dev/shm", hardened),
+    ]
 }
 
 // NEW_ROOT is where the image's root drive is mounted before init switches
@@ -517,6 +525,23 @@ mod tests {
             ttrpc::Error::RpcStatus(status) => status.code(),
             other => panic!("not a status: {other:?}"),
         }
+    }
+
+    // kernel_filesystems lists each mount after the one its mount point lies
+    // in, so a mount never lands on a directory a later one hides, and puts
+    // cgroup2 at /sys/fs/cgroup without executables, devices or setuid.
+    #[test]
+    fn kernel_filesystems_mount_each_after_its_parent() {
+        let mounts = kernel_filesystems();
+        for (i, (_, target, _)) in mounts.iter().enumerate() {
+            for (j, (_, parent, _)) in mounts.iter().enumerate() {
+                if target.starts_with(&format!("{parent}/")) {
+                    assert!(j < i, "{target} is mounted before {parent}");
+                }
+            }
+        }
+        let hardened = MsFlags::MS_NOSUID | MsFlags::MS_NODEV | MsFlags::MS_NOEXEC;
+        assert!(mounts.contains(&("cgroup2", "/sys/fs/cgroup", hardened)));
     }
 
     // kernel_parameter matches the whole key, so a lookup for root skips the

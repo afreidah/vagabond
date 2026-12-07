@@ -128,6 +128,8 @@ func TestStoreOutage_RefusesNewWorkAndRecovers(t *testing.T) {
 	}
 
 	// The fake reports one second.
+	h.done(started.DispatchID)
+
 	if got := h.used("box", "runtime"); got != second {
 		t.Errorf("runtime used = %d, want the settled %d", got, second)
 	}

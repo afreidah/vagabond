@@ -177,6 +177,29 @@ func (h *harness) used(provider, pool string) int64 {
 	return usage[ledger.Key{Provider: provider, Pool: pool, Period: period}]
 }
 
+// done polls the store until dispatch id is done: every execution settled and
+// released, which comes after the verdict await returns on. A test reads
+// charges and releases only once it is.
+func (h *harness) done(id string) *execution.Dispatch {
+	h.t.Helper()
+
+	dispatch, err := execution.ParseID(id)
+	if err != nil {
+		h.t.Fatalf("ParseID(%q) = %v", id, err)
+	}
+
+	var d *execution.Dispatch
+
+	testkit.Eventually(h.t, runTimeout, "dispatch "+id+" to be done", func() bool {
+		got, err := h.store.GetDispatch(context.Background(), dispatch)
+		d = got
+
+		return err == nil && !got.Done.IsZero()
+	})
+
+	return d
+}
+
 // -------------------------------------------------------------------------
 // DRIVING
 // -------------------------------------------------------------------------

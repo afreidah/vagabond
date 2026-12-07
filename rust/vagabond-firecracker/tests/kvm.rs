@@ -433,6 +433,35 @@ async fn a_missing_working_directory_is_made() {
     );
 }
 
+// The workload finds cgroup2 at /sys/fs/cgroup, where a container runtime puts
+// it, with the controllers a container engine inside the microVM needs.
+#[tokio::test]
+#[ignore = "boots microVMs, which needs root and /dev/kvm; run make firecracker-test"]
+async fn cgroups_are_mounted_as_in_a_container() {
+    let daemon = Daemon::start().await;
+    let drive = Drive::new();
+    let run = workload(
+        "cgroups",
+        &drive,
+        &[
+            "/bin/sh",
+            "-c",
+            "awk '$2 == \"/sys/fs/cgroup\" { print $3 }' /proc/mounts; cat /sys/fs/cgroup/cgroup.controllers",
+        ],
+    );
+    daemon.client.submit(context(), &run).await.unwrap();
+
+    let out = output(&daemon.client, "cgroups").await;
+    let (fstype, controllers) = out.split_once('\n').unwrap();
+    assert_eq!(fstype, "cgroup2");
+    for controller in ["cpu", "memory", "pids"] {
+        assert!(
+            controllers.split_whitespace().any(|c| c == controller),
+            "controllers {controllers:?} lack {controller}"
+        );
+    }
+}
+
 // A command runs in a microVM booted from the root drive, and its output and
 // exit code come back as the agent reads them.
 #[tokio::test]

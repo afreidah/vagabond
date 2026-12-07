@@ -50,9 +50,8 @@ func TestCancel_ReachesADispatchNoServerHolds(t *testing.T) {
 		t.Errorf("provider status = %+v, %v; want cancelled", status, err)
 	}
 
-	stored, err := h.store.GetDispatch(ctx, dispatch)
-	if err != nil || stored.Owner != "server-a" || stored.Epoch != 2 || stored.Done.IsZero() {
-		t.Errorf("GetDispatch() = %+v, %v; want done under the claiming server", stored, err)
+	if stored := h.done(dispatch.String()); stored.Owner != "server-a" || stored.Epoch != 2 {
+		t.Errorf("dispatch = %+v; want done under the claiming server", stored)
 	}
 
 	if got := h.used("box", "runtime"); got <= 0 || got >= reserved {
@@ -102,14 +101,9 @@ func TestLease_CutOffOwnerStopsWhenTheStoreReturns(t *testing.T) {
 	// Long enough for the first server's renewal and its pending write to be refused
 	time.Sleep(3 * outageRenew)
 
-	dispatch, err := execution.ParseID(started.DispatchID)
-	if err != nil {
-		t.Fatalf("ParseID() = %v", err)
-	}
-
-	stored, err := other.store.GetDispatch(ctx, dispatch)
-	if err != nil || stored.Owner != "server-b" || stored.Epoch != 2 || stored.State != execution.DispatchSucceeded {
-		t.Errorf("GetDispatch() = %+v, %v; want succeeded under the second server", stored, err)
+	stored := other.done(started.DispatchID)
+	if stored.Owner != "server-b" || stored.Epoch != 2 || stored.State != execution.DispatchSucceeded {
+		t.Errorf("dispatch = %+v; want succeeded under the second server", stored)
 	}
 
 	rec, err := other.store.Get(ctx, id)

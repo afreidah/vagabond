@@ -177,7 +177,7 @@ since the initramfs holds none:
 | `CONFIG_VIRTIO_MMIO`, `CONFIG_VIRTIO_BLK`, `CONFIG_VIRTIO_NET` | Firecracker's root drive and network device |
 | `CONFIG_VSOCKETS`, `CONFIG_VIRTIO_VSOCKETS` | The guest protocol |
 | `CONFIG_IP_PNP` | The static address and name server given in `ip=` |
-| `CONFIG_DEVTMPFS`, `CONFIG_TMPFS`, `CONFIG_PROC_FS`, `CONFIG_SYSFS` | The filesystems `vagabond-init` mounts |
+| `CONFIG_DEVTMPFS`, `CONFIG_TMPFS`, `CONFIG_PROC_FS`, `CONFIG_SYSFS`, `CONFIG_CGROUPS` | The filesystems `vagabond-init` mounts |
 | `CONFIG_EXT4_FS`, or the filesystem the agent's devmapper snapshotter makes (its `fs_type`) | The root drive |
 | `CONFIG_SERIAL_8250`, `CONFIG_SERIAL_8250_CONSOLE` | The guest's console in `console.log` |
 
@@ -213,9 +213,11 @@ The kernel's own built-in initramfs supplies `/dev/console` underneath.
 
 `vagabond-init` runs as PID 1 and, in order:
 
-1. Mounts `proc` on `/proc` and `sysfs` on `/sys` (`nosuid,nodev,noexec`),
-   `devtmpfs` on `/dev` (`nosuid`) and `tmpfs` on `/dev/shm`
-   (`nosuid,nodev,noexec`).
+1. Mounts `proc` on `/proc`, `sysfs` on `/sys` and `cgroup2` on
+   `/sys/fs/cgroup` (`nosuid,nodev,noexec`), `devtmpfs` on `/dev` (`nosuid`)
+   and `tmpfs` on `/dev/shm` (`nosuid,nodev,noexec`). The cgroup filesystem
+   is where a container runtime puts it, so a container engine the workload
+   starts, such as dockerd in `docker:dind`, finds it.
 2. Mounts the `root=` device at `/mnt/root`, read-write, as `rootfstype=`.
 3. Moves `/proc`, `/sys` and `/dev` into it and switches root, so the image's
    files are `/`.
@@ -637,6 +639,7 @@ levels.
 | `Firecracker exited while booting: ...` naming `/dev/kvm` | No KVM, or `--chroot-base` mounted `nodev` | Load `kvm_intel` or `kvm_amd`; move `--chroot-base`. |
 | `... as xfs: No such device (os error 19)` | The guest kernel lacks that filesystem | Build it in. |
 | `... vagabond-init: reading /proc/net/pnp: No such file or directory (os error 2)` | Guest kernel without `CONFIG_IP_PNP` | Build it in. |
+| `... vagabond-init: mounting cgroup2 at /sys/fs/cgroup: ...` | Guest kernel without `CONFIG_CGROUPS` | Build it in. |
 | `... vagabond-init: serving vsock port 1024: ...` | Guest kernel without vsock | Build in `CONFIG_VSOCKETS` and `CONFIG_VIRTIO_VSOCKETS`. |
 | `following the workload error=...` and an execution `failed` without an exit | The microVM died. Firecracker killed for passing `memory.max` shows in the kernel log as an OOM kill in its cgroup | Raise `--vmm-overhead`; check `console.log` before `Release`. |
 | MicroVMs cannot reach the internet on a host with Docker | `iptables -S DOCKER-USER` lacks the two rules, after a firewall reload or Docker starting after the daemon | Restart the daemon, which adds them again; order it after Docker. |
@@ -661,8 +664,9 @@ root. cargo builds the tests as your user and runs them through `sudo`.
 
 They need root, `/dev/kvm`, and the internet, reached by `example.com`. Each
 test starts the real daemon and drives it through the executor protocol, one
-test at a time: a command and its exit, cancellation, release, a restart,
-memory accounting, the internet, isolation, and boots that fail. While they
+test at a time: a command and its exit, its user, working directory and
+cgroups, a process it leaves behind, cancellation, release, a restart, memory
+accounting, the internet, isolation, and boots that fail. While they
 run they make, and remove when each test ends:
 
 - the `vagabond-firecracker-test` cgroup, with `cpu` and `memory` delegated
