@@ -85,7 +85,7 @@ server under a supervisor that restarts it.
 | Source | `internal/state/postgres/migrations/*.sql`, embedded in the binary |
 | Applied | At every `vagabond server` start, pending ones only |
 | Version table | `goose_db_version`, created by goose |
-| Expected version | `15` in this release (`SchemaVersion`) |
+| Expected version | `16` in this release (`SchemaVersion`) |
 | Connection | A separate `database/sql` connection opened from the DSN as written and closed after; the 5s `connect_timeout` default does not apply to it |
 
 After migrating, the server reads `MAX(version_id)` from `goose_db_version`
@@ -95,8 +95,8 @@ for:
 | Database version | Result |
 |---|---|
 | Equal | Starts |
-| Lower | Refuses: `older than the 14 this binary expects; a migration may have failed partway` |
-| Higher | Refuses: `newer than the 14 this binary expects; upgrade vagabond` |
+| Lower | Refuses: `older than the 16 this binary expects; a migration may have failed partway` |
+| Higher | Refuses: `newer than the 16 this binary expects; upgrade vagabond` |
 
 - There is no command to migrate down. The files carry `Down` sections, but
   the binary never runs them. Rolling back a release means restoring a backup
@@ -123,6 +123,7 @@ for:
 | 13 | `00013_periodic_jobs.sql` | `jobs.crons` (`'{}'` for existing rows), `time_zone` and `prohibit_overlap`; `periodic_launches`, empty; index `dispatches_running` |
 | 14 | `00014_signing_keys.sql` | `signing_keys`, empty |
 | 15 | `00015_dispatch_meta.sql` | `dispatches.meta` (`'{}'` for existing rows); index `dispatches_job` |
+| 16 | `00016_dispatch_and_reaper_indexes.sql` | Indexes `executions_dispatch` and `quota_reservations_created` |
 
 ## Schema
 
@@ -226,7 +227,10 @@ not done; a write that matches no row is refused as stale. A save carries the
 whole record, `released_at` included, so making it twice changes nothing.
 Index `executions_job (namespace, job, created_at)` serves job status and an
 execution listing narrowed by job; a listing of a whole namespace reads its
-rows newest first without an index of its own.
+rows newest first without an index of its own. Index
+`executions_dispatch (dispatch_id, created_at)` lists one dispatch's
+executions oldest first, for `GET /v1/dispatch/{id}`, which the CLI reads every
+second while it follows a run, and for resuming a claimed dispatch.
 
 ### `execution_logs`
 
@@ -258,9 +262,11 @@ needs no index beyond the key.
 | `quota_reservations.created_at` | A reservation older than 1 hour with no execution record is dropped by the reaper |
 
 Index `quota_reservations_pool (namespace, provider, pool, period)` serves the
-per-pool sum in the reserve statement. Nothing indexes `period` alone or
-`quota_reservations.created_at`, so the usage read and the reaper's select
-scan their tables.
+per-pool sum in the reserve statement. Nothing indexes `period` alone, so the
+usage read scans both tables. Index `quota_reservations_created (created_at)`
+serves the reaper's select, so inside its serializable transaction it locks the
+rows past its cutoff rather than the whole table, and a reserve or settle
+running at the same time is less likely to fail as a serialization conflict.
 
 A new period is a key no row has yet, so rollover needs no job. Reserving is
 one `INSERT ... SELECT` that writes rows only when every pool has room;
