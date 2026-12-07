@@ -34,10 +34,11 @@ jobs:
   # VERSION
   # ---------------------------------------------------------------------------
   # Images are tagged from .version, so a change that reaches an image without
-  # a bump would republish under a tag that already means something else.
+  # a bump would republish under a tag that already means something else. It
+  # needs only git, so it runs on a Vagabond runner on any free provider.
   version-check:
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, vagabond]
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
