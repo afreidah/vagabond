@@ -149,9 +149,8 @@ func TestResume_AfterRestart(t *testing.T) {
 		t.Fatalf("dispatch = %+v, want succeeded", d)
 	}
 
-	stored, err := h.store.GetDispatch(context.Background(), id)
-	if err != nil || stored.Owner != "server-a" {
-		t.Errorf("GetDispatch() = %+v, %v; want it owned by the server", stored, err)
+	if stored := h.done(id.String()); stored.Owner != "server-a" {
+		t.Errorf("dispatch = %+v; want it owned by the server", stored)
 	}
 
 	// The fake reports one second.
@@ -180,9 +179,8 @@ func TestResume_TwoServersClaimEachOnce(t *testing.T) {
 			t.Errorf("dispatch %s = %s, want succeeded", id, d.State)
 		}
 
-		stored, err := h.store.GetDispatch(context.Background(), id)
-		if err != nil || (stored.Owner != "server-a" && stored.Owner != "server-b") {
-			t.Errorf("GetDispatch(%s) = %+v, %v; want it owned by one of the servers", id, stored, err)
+		if stored := h.done(id.String()); stored.Owner != "server-a" && stored.Owner != "server-b" {
+			t.Errorf("dispatch %s = %+v; want it owned by one of the servers", id, stored)
 		}
 	}
 
