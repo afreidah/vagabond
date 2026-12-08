@@ -9,7 +9,9 @@
 #
 # Runs on a self-hosted runner because gitgogit is reachable only from inside
 # the cluster. The runner is ephemeral and provisioned on demand by the
-# ci-runner-scaler, which polls this repo for queued self-hosted jobs.
+# ci-runner-scaler, which polls this repo for queued self-hosted jobs. The
+# vagabond-lan label keeps it off the vagabond runners on cloud providers,
+# which cannot reach gitgogit, and on the homelab github-runner, which can.
 # -------------------------------------------------------------------------------
 
 name: Mirror Sync
@@ -26,7 +28,7 @@ permissions: {}
 jobs:
   sync:
     name: Trigger gitgogit
-    runs-on: self-hosted
+    runs-on: [self-hosted, vagabond-lan]
     steps:
       - name: Request a mirror of this repo
         env:
