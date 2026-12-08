@@ -103,9 +103,12 @@ jobs:
 
   # ---------------------------------------------------------------------------
   # TESTS
+  #
+  # On the 8 GB runner: on Cloud Run every package's test build, with the
+  # toolchain and module cache, is held in memory.
   # ---------------------------------------------------------------------------
   test:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, vagabond-large]
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
@@ -153,7 +156,7 @@ jobs:
   #
   # vagabond-firecracker's gates. rustup installs the toolchain
   # rust-toolchain.toml pins on first use, and the tools come prebuilt. The
-  # Vagabond runner image has no rustup, so rust-lint installs the pinned
+  # Vagabond runner image has no rustup, so each job installs the pinned
   # rustup-init first, checked against its hash.
   # ---------------------------------------------------------------------------
   rust-lint:
@@ -185,10 +188,19 @@ jobs:
         run: make rust-audit
 
   rust-test:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, vagabond]
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+
+      - name: Install rustup
+        run: |
+          init="$RUNNER_TEMP/rustup-init"
+          curl --proto '=https' --tlsv1.2 -sSfo "$init" "https://static.rust-lang.org/rustup/archive/$RUSTUP_VERSION/x86_64-unknown-linux-gnu/rustup-init"
+          echo "$RUSTUP_SHA256  $init" | sha256sum -c -
+          chmod +x "$init"
+          "$init" -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
       - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
