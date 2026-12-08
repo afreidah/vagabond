@@ -113,18 +113,15 @@ func (p *FakeContainerProvider) Status(
 	return status, nil
 }
 
-// Cancel marks a recorded run cancelled. Cancelling an execution that already
-// finished is not an error: the caller wanted it not running, and it is not.
+// Cancel marks a recorded run cancelled. Cancelling one that already finished,
+// or one this fake never held, is not an error: the caller wanted it not
+// running, and it is not, as Cloud Run and Code Engine answer a 404.
 func (p *FakeContainerProvider) Cancel(_ context.Context, id execution.ID) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
 	status, ok := p.runs[id]
-	if !ok {
-		return Internal(fmt.Errorf("unknown execution %s", id))
-	}
-
-	if status.Terminal() {
+	if !ok || status.Terminal() {
 		return nil
 	}
 
@@ -146,7 +143,7 @@ func (p *FakeContainerProvider) Result(
 	defer p.mu.Unlock()
 
 	if _, ok := p.runs[id]; !ok {
-		return nil, Internal(fmt.Errorf("unknown execution %s", id))
+		return nil, Internal(fmt.Errorf("%w %s", ErrUnknownExecution, id))
 	}
 
 	return &execution.Result{
