@@ -7,7 +7,10 @@
 # are the same gates `make check` runs locally, plus the integration suite, the
 # microVM tests and both executors' tests, so a change that passes
 # locally passes here. Tool versions are pinned to match the Makefile; a
-# mismatch would mean local and CI results disagree.
+# mismatch would mean local and CI results disagree. Jobs that need only the
+# internet run on Vagabond runners, which Vagabond places on a free provider:
+# `vagabond` for 4 GB, `vagabond-large` for 8 GB. The rest stay on GitHub's
+# runners.
 # -------------------------------------------------------------------------------
 
 name: CI
@@ -28,14 +31,15 @@ env:
   GOLANGCI_VERSION: v2.14.0
   CARGO_AUDIT_VERSION: 0.23.0
   CARGO_LLVM_COV_VERSION: 0.9.1
+  RUSTUP_VERSION: 1.29.3
+  RUSTUP_SHA256: b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55
 
 jobs:
   # ---------------------------------------------------------------------------
   # VERSION
   # ---------------------------------------------------------------------------
   # Images are tagged from .version, so a change that reaches an image without
-  # a bump would republish under a tag that already means something else. It
-  # needs only git, so it runs on a Vagabond runner on any free provider.
+  # a bump would republish under a tag that already means something else.
   version-check:
     if: github.event_name == 'pull_request'
     runs-on: [self-hosted, vagabond]
@@ -70,7 +74,7 @@ jobs:
   # FORMATTING AND STATIC ANALYSIS
   # ---------------------------------------------------------------------------
   lint:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, vagabond]
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
@@ -147,14 +151,25 @@ jobs:
   # ---------------------------------------------------------------------------
   # RUST
   #
-  # vagabond-firecracker's gates. rustup on the runner installs the toolchain
-  # rust-toolchain.toml pins on first use, and the tools come prebuilt.
+  # vagabond-firecracker's gates. rustup installs the toolchain
+  # rust-toolchain.toml pins on first use, and the tools come prebuilt. The
+  # Vagabond runner image has no rustup, so rust-lint installs the pinned
+  # rustup-init first, checked against its hash.
   # ---------------------------------------------------------------------------
   rust-lint:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, vagabond]
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+
+      - name: Install rustup
+        run: |
+          init="$RUNNER_TEMP/rustup-init"
+          curl --proto '=https' --tlsv1.2 -sSfo "$init" "https://static.rust-lang.org/rustup/archive/$RUSTUP_VERSION/x86_64-unknown-linux-gnu/rustup-init"
+          echo "$RUSTUP_SHA256  $init" | sha256sum -c -
+          chmod +x "$init"
+          "$init" -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
       - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
@@ -244,7 +259,7 @@ jobs:
   # same version a developer gets from `make govulncheck`.
   # ---------------------------------------------------------------------------
   govulncheck:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, vagabond]
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
@@ -261,10 +276,11 @@ jobs:
   #
   # Catches protocol bindings that were not regenerated after their protocol
   # changed, which otherwise surfaces as a confusing compile failure in a later
-  # PR.
+  # PR. It runs on the 8 GB runner: `go tool buf` compiles buf, which outgrows
+  # the standard runner's memory on Cloud Run, where files are held in memory.
   # ---------------------------------------------------------------------------
   generated:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, vagabond-large]
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6

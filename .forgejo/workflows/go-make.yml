@@ -1,13 +1,11 @@
 # -------------------------------------------------------------------------------
-# Dispatch the go-make job to Vagabond for every pushed branch: static checks
-# and unit tests, in parallel.
+# Dispatch the go-make job to Vagabond for every pushed branch to run the unit
+# tests.
 #
 # Author: Alex Freidah
 #
 # The job itself is registered from munchbox, so this only names it and the
-# make targets each run takes. Static checks and tests are separate
-# dispatches so each fits the job's timeout, and either may land on a
-# different provider. This lives here rather than in .github/workflows
+# make target it runs. This lives here rather than in .github/workflows
 # because GitHub-hosted runners cannot reach the server, and it does not gate
 # merges: GitHub CI stays the required check.
 #
@@ -34,16 +32,8 @@ on:
 
 jobs:
   go-make:
-    name: ${{ matrix.name }}
+    name: Unit tests
     runs-on: build
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: Static checks
-            targets: vet lint fmt-check govulncheck
-          - name: Unit tests
-            targets: test
     steps:
       - name: Run go-make
         env:
@@ -60,7 +50,7 @@ jobs:
             job dispatch \
               -meta repo=afreidah/vagabond \
               -meta commit=${{ github.sha }} \
-              -meta targets="${{ matrix.targets }}" \
+              -meta targets=test \
               go-make)
           trap 'docker rm -f "$cid" >/dev/null' EXIT
 

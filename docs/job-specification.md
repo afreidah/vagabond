@@ -656,7 +656,7 @@ task "test" {
 |---|---|---|---|---|
 | label | string | yes | - | Task name, unique within the job |
 | `driver` | string | yes | - | Execution contract: `container`, `function` or `worker` |
-| `working_directory` | string | no | image default | Directory the command runs in. Applied by `cloud-run`, `containerd` and `firecracker`; on an agent node one the image lacks is made, owned by root. Code Engine has no setting for it, so a task there starts in the image's |
+| `working_directory` | string | no | image default | Directory the command runs in. Applied by `cloud-run`, `cloud-build`, `containerd` and `firecracker`; on an agent node one the image lacks is made, owned by root. Cloud Build ignores the image's own directory and starts a task with none set in `/workspace`, so an image whose entrypoint uses relative paths needs it set. Code Engine has no setting for it, so a task there starts in the image's |
 | `timeout` | duration | no | none | Maximum runtime. See [`timeout`](#timeout) |
 | `config` | block | depends on driver | - | Driver configuration |
 | `env` | block | no | - | Environment variables |
