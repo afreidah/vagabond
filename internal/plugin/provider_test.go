@@ -451,7 +451,7 @@ func TestFakes_NameAndCapabilities(t *testing.T) {
 }
 
 // An operation naming an execution the provider never saw is Vagabond's bug,
-// not the provider's.
+// not the provider's, except a cancel: nothing is left running, so it holds.
 func TestFakeContainerProvider_UnknownExecution(t *testing.T) {
 	p := NewFakeContainerProvider("fake-container")
 	id := testkit.NewID(t)
@@ -460,8 +460,12 @@ func TestFakeContainerProvider_UnknownExecution(t *testing.T) {
 		t.Errorf("Status on an unknown execution = %v, want ErrUnknownExecution", err)
 	}
 
-	if err := p.Cancel(t.Context(), id); err == nil {
-		t.Error("Cancel on an unknown execution returned no error")
+	if _, err := p.Result(t.Context(), id); !errors.Is(err, ErrUnknownExecution) {
+		t.Errorf("Result on an unknown execution = %v, want ErrUnknownExecution", err)
+	}
+
+	if err := p.Cancel(t.Context(), id); err != nil {
+		t.Errorf("Cancel on an unknown execution = %v, want nil", err)
 	}
 
 	if err := p.Advance(id, execution.StateRunning); err == nil {
