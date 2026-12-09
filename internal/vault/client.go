@@ -64,7 +64,7 @@ type Session struct {
 // system's roots, tracing its calls through tel. Nothing is read from VAULT_*
 // variables.
 func New(cfg *config.VaultBlock, tel *telemetry.Telemetry) (*Client, error) {
-	tlsCfg, err := tlsconfig.Client(cfg.CA, "", "", "")
+	tlsCfg, _, err := tlsconfig.Client(cfg.CA, "", "", "")
 	if err != nil {
 		return nil, fmt.Errorf("vault ca: %w", err)
 	}

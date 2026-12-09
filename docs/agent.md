@@ -51,7 +51,7 @@ vagabond agent -server 10.0.0.5:4748 -pool homelab -label gpu=no -memory 12288 \
 | `-pool <name>` | `default` | Pool the node joins. Must match the `pool` of a `containerd` or `firecracker` provider on the server to receive work. |
 | `-name <name>` | the certificate's common name with TLS, else the hostname | Node name. Unique per server: an agent registering under a name already connected replaces that connection. With TLS it must match the certificate. |
 | `-tls-ca <path>` | none | CA file, or directory of them, the server's certificate chains to. `-tls-ca`, `-tls-cert` and `-tls-key` are all set or none. See [Security](#security). |
-| `-tls-cert <path>` | none | This agent's certificate. Its common name is the node's name. |
+| `-tls-cert <path>` | none | This agent's certificate. Its common name is the node's name. Read again, with the key, on `SIGHUP` ([Certificates](#certificates)). |
 | `-tls-key <path>` | none | This agent's private key. |
 | `-tls-server-name <name>` | host part of `-server` | Name the server's certificate must carry. Needs the three `-tls-*` flags. |
 | `-label <key>=<value>` | none | Node label, repeatable. Published to constraints as `node.label.<key>`. A repeated key, an empty key or a value without `=` is a flag error. |
@@ -103,7 +103,9 @@ The full CLI reference is in [CLI](cli.md).
    snapshotter is found loaded. What they answer, each executor's name and
    overhead, is what the node registers.
 8. Dial the server and stay connected until `SIGINT` or `SIGTERM`. Either
-   signal closes the session and exits 0; workloads keep running.
+   signal closes the session and exits 0; workloads keep running. With TLS,
+   `SIGHUP` reads the certificate and key again
+   ([Certificates](#certificates)); without it, `SIGHUP` stops the agent.
 
 ```text
 level=INFO msg="node read" component=agent node=box1 pool=homelab cpu=4000 memory=12288 cgroup=/system.slice/vagabond-agent.service
@@ -802,8 +804,15 @@ vagabond agent -server 10.0.0.5:4748 -pool homelab \
 - Keep `ca-key.pem` off the server and the nodes; it mints node identities.
 - The agent's `-tls-*` flags are not read from `$VAGABOND_TLS_*`; those are for
   the client commands, whose certificates come from the API's CA.
-- Certificates are read once at startup. Replacing one takes a restart of the
-  server or the agent.
+- `SIGHUP` reads the certificate and key again, on the agent and on the server
+  ([Reloading](configuration.md#reloading)). The agent's open session carries
+  on, and its next connection presents the new pair. A pair that cannot be
+  read, or that names another common name, is refused and the pair before
+  kept, logged at warn as `reloading the certificate failed` with `error`; one
+  that takes logs info `reloaded the certificate`. The CA is read once at
+  startup.
+- Under Nomad, render the certificate and key with `change_mode = "signal"`
+  and `change_signal = "SIGHUP"`, so a renewal restarts neither side.
 - There is no revocation list. To remove a node's access, issue new
   certificates from a new CA.
 

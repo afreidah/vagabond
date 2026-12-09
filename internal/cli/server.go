@@ -167,17 +167,20 @@ func (c *ServerCommand) Run(args []string) int {
 		return c.Errorf("%s", err)
 	}
 
-	tlsConfig, err := apiTLS(cfg.Server)
+	tlsConfig, apiPair, err := apiTLS(cfg.Server)
 	if err != nil {
 		return c.Errorf("%s", err)
 	}
 
 	c.warnOpenAPI(cfg.Server.Address(), tlsConfig, len(cfg.Tokens) > 0)
 
-	agents, err := agentListener(ctx, cfg.Server)
+	agents, agentPair, err := agentListener(ctx, cfg.Server)
 	if err != nil {
 		return c.Errorf("%s", err)
 	}
+
+	// A renewed certificate is presented from the next handshake on
+	onHangup(ctx, func() { srv.ReloadCertificates(ctx, apiPair, agentPair) }, apiPair, agentPair)
 
 	if err := runServer(ctx, srv, agents, cfg.Server.Address(), tlsConfig); err != nil {
 		return c.Errorf("%s", err)
@@ -348,22 +351,26 @@ func storeServer(
 // LISTENERS
 // -------------------------------------------------------------------------
 
-// agentListener listens for agents over mutual TLS with agent_tls, or in plain
-// TCP only on loopback, since an unauthenticated agent could replace any node.
-func agentListener(ctx context.Context, block *config.ServerBlock) (net.Listener, error) {
+// agentListener listens for agents over mutual TLS with agent_tls, with the
+// Pair that reloads its certificate, or in plain TCP only on loopback, since
+// an unauthenticated agent could replace any node.
+func agentListener(ctx context.Context, block *config.ServerBlock) (net.Listener, *tlsconfig.Pair, error) {
 	addr := block.AgentAddress()
 
-	var tlsConfig *tls.Config
+	var (
+		tlsConfig *tls.Config
+		pair      *tlsconfig.Pair
+	)
 
 	if block != nil && block.AgentTLS != nil {
 		var err error
 
 		t := block.AgentTLS
-		if tlsConfig, err = tlsconfig.Server(t.Cert, t.Key, t.CA, tls.RequireAndVerifyClientCert); err != nil {
-			return nil, err
+		if tlsConfig, pair, err = tlsconfig.Server(t.Cert, t.Key, t.CA, tls.RequireAndVerifyClientCert); err != nil {
+			return nil, nil, err
 		}
 	} else if !loopback(addr) {
-		return nil, fmt.Errorf("agent_bind %s is reachable beyond this machine: add an agent_tls block "+
+		return nil, nil, fmt.Errorf("agent_bind %s is reachable beyond this machine: add an agent_tls block "+
 			"to the server block so agents must present a certificate, or bind to 127.0.0.1", addr)
 	}
 
@@ -371,14 +378,14 @@ func agentListener(ctx context.Context, block *config.ServerBlock) (net.Listener
 
 	listener, err := lc.Listen(ctx, "tcp", addr)
 	if err != nil {
-		return nil, fmt.Errorf("listening for agents on %s: %w", addr, err)
+		return nil, nil, fmt.Errorf("listening for agents on %s: %w", addr, err)
 	}
 
 	if tlsConfig != nil {
 		listener = tls.NewListener(listener, tlsConfig)
 	}
 
-	return listener, nil
+	return listener, pair, nil
 }
 
 // loopback reports whether addr only accepts connections from this machine.
@@ -398,12 +405,13 @@ func loopback(addr string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-// apiTLS is the API's TLS from the server block's tls block, or nil to serve
-// plain HTTP. With a ca, a client certificate is verified when one is given,
-// so the health check still connects without one.
-func apiTLS(block *config.ServerBlock) (*tls.Config, error) {
+// apiTLS is the API's TLS from the server block's tls block, with the Pair
+// that reloads its certificate, or nil to serve plain HTTP. With a ca, a client
+// certificate is verified when one is given, so the health check still
+// connects without one.
+func apiTLS(block *config.ServerBlock) (*tls.Config, *tlsconfig.Pair, error) {
 	if block == nil || block.TLS == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 
 	t := block.TLS
