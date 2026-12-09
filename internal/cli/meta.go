@@ -17,6 +17,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -27,6 +28,7 @@ import (
 
 	"github.com/afreidah/vagabond/internal/api"
 	"github.com/afreidah/vagabond/internal/telemetry"
+	"github.com/afreidah/vagabond/internal/tlsconfig"
 )
 
 // -------------------------------------------------------------------------
@@ -119,7 +121,7 @@ func (m *Meta) connect(fs *flag.FlagSet, args []string, want operands, help stri
 	}
 
 	// net/http checks the server's certificate against the address's host
-	tlsConfig, err := m.tls.config("")
+	tlsConfig, _, err := m.tls.config("")
 	if err != nil {
 		m.Ui.Error(err.Error())
 
@@ -190,6 +192,32 @@ func (m *Meta) FlagSet(name string) *flag.FlagSet {
 // that waits on a run, a stream or a daemon until told to stop.
 func interruptible() (context.Context, context.CancelFunc) {
 	return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+}
+
+// onHangup calls reload on each SIGHUP until ctx ends, for the server and
+// agent to read their certificates again, and listens only when one of pairs
+// is set. It listens before returning, since a SIGHUP nothing listens for ends
+// the process.
+func onHangup(ctx context.Context, reload func(), pairs ...*tlsconfig.Pair) {
+	if !slices.ContainsFunc(pairs, func(p *tlsconfig.Pair) bool { return p != nil }) {
+		return
+	}
+
+	hangups := make(chan os.Signal, 1)
+	signal.Notify(hangups, syscall.SIGHUP)
+
+	go func() {
+		defer signal.Stop(hangups)
+
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-hangups:
+				reload()
+			}
+		}
+	}()
 }
 
 // flushTimeout bounds sending the spans still batched when a command stops.

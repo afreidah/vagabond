@@ -27,10 +27,10 @@ import (
 	"github.com/afreidah/vagabond/internal/agent"
 	"github.com/afreidah/vagabond/internal/agent/executor"
 	"github.com/afreidah/vagabond/internal/agent/fingerprint"
-	"github.com/afreidah/vagabond/internal/agentrpc"
 	"github.com/afreidah/vagabond/internal/config"
 	"github.com/afreidah/vagabond/internal/execution"
 	"github.com/afreidah/vagabond/internal/telemetry"
+	"github.com/afreidah/vagabond/internal/tlsconfig"
 	"github.com/afreidah/vagabond/internal/version"
 )
 
@@ -126,7 +126,7 @@ Agent Options:
   -tls-ca <path>, -tls-cert <path>, -tls-key <path>
     Mutual TLS with a server that has agent_tls: the CA file or directory the
     server's certificate chains to, and this agent's certificate and key. All
-    three or none.
+    three or none. SIGHUP reads the certificate and key again.
 
   -tls-server-name <name>
     The name the server's certificate must carry. Defaults to the host part of
@@ -232,7 +232,7 @@ func (c *AgentCommand) Run(args []string) int {
 		return ExitFailure
 	}
 
-	tlsConfig, name, err := identify(&certs, server, name, flagSet(flags, "name"))
+	tlsConfig, pair, name, err := identify(&certs, server, name, flagSet(flags, "name"))
 	if err != nil {
 		return c.Errorf("%s", err)
 	}
@@ -303,6 +303,9 @@ func (c *AgentCommand) Run(args []string) int {
 
 	tel.Named("agent").InfoContext(ctx, "node read",
 		"node", name, "pool", pool, "cpu", node.CPU, "memory", node.Memory, "cgroup", parent)
+
+	// A renewed certificate is presented from the next connection on
+	onHangup(ctx, func() { reloadCertificate(ctx, tel.Named("agent"), pair) }, pair)
 
 	cfg := agent.Config{
 		Server: server, Pool: pool, Name: name, Labels: labels, TLS: tlsConfig, Version: version.String(),
@@ -376,37 +379,50 @@ func ended(ctx context.Context, err error) error {
 // TLS
 // -------------------------------------------------------------------------
 
-// identify builds the agent's TLS and settles the node's name: with TLS it is
-// the certificate's common name, which a given -name must match.
-func identify(certs *tlsFlags, server, name string, nameGiven bool) (*tls.Config, string, error) {
-	tlsConfig, err := agentTLS(certs, server)
+// identify builds the agent's TLS, with the Pair that reloads its certificate,
+// and settles the node's name: with TLS it is the certificate's common name,
+// the name the server knows the agent by, which a given -name must match.
+func identify(certs *tlsFlags, server, name string, nameGiven bool) (*tls.Config, *tlsconfig.Pair, string, error) {
+	tlsConfig, pair, err := agentTLS(certs, server)
 	if err != nil || tlsConfig == nil {
-		return tlsConfig, name, err
+		return tlsConfig, nil, name, err
 	}
 
-	identity, err := agentrpc.Identity(tlsConfig)
-	if err != nil {
-		return nil, "", err
+	identity := pair.Name()
+
+	switch {
+	case identity == "":
+		return nil, nil, "", errors.New("the agent's certificate has no common name")
+	case nameGiven && name != identity:
+		return nil, nil, "", fmt.Errorf("-name %q does not match the certificate's common name %q", name, identity)
 	}
 
-	if nameGiven && name != identity {
-		return nil, "", fmt.Errorf("-name %q does not match the certificate's common name %q", name, identity)
+	return tlsConfig, pair, identity, nil
+}
+
+// reloadCertificate reads the agent's certificate and key again for its next
+// connection, logging whether they took; a pair that fails keeps the one before.
+func reloadCertificate(ctx context.Context, tel *telemetry.Telemetry, pair *tlsconfig.Pair) {
+	if err := pair.Reload(); err != nil {
+		tel.WarnContext(ctx, "reloading the certificate failed", "error", err)
+
+		return
 	}
 
-	return tlsConfig, identity, nil
+	tel.InfoContext(ctx, "reloaded the certificate")
 }
 
 // agentTLS builds the agent's TLS for dialing server, or nil when no -tls flag
 // is set. The CA, certificate and key come together or not at all, since the
 // agent listener always verifies agents.
-func agentTLS(certs *tlsFlags, server string) (*tls.Config, error) {
+func agentTLS(certs *tlsFlags, server string) (*tls.Config, *tlsconfig.Pair, error) {
 	switch {
 	case !certs.set():
-		return nil, nil
+		return nil, nil, nil
 	case certs.ca == "" && certs.cert == "" && certs.key == "":
-		return nil, errors.New("-tls-server-name needs -tls-ca, -tls-cert and -tls-key")
+		return nil, nil, errors.New("-tls-server-name needs -tls-ca, -tls-cert and -tls-key")
 	case certs.ca == "" || certs.cert == "" || certs.key == "":
-		return nil, errors.New("-tls-ca, -tls-cert and -tls-key go together: set all three or none")
+		return nil, nil, errors.New("-tls-ca, -tls-cert and -tls-key go together: set all three or none")
 	}
 
 	// The server's certificate must carry the dialled host by default, since
@@ -416,7 +432,7 @@ func agentTLS(certs *tlsFlags, server string) (*tls.Config, error) {
 		var err error
 
 		if host, _, err = net.SplitHostPort(server); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 

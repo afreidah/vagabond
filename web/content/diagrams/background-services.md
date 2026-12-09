@@ -5,7 +5,7 @@ description: "Interactive diagram of every loop and long-running goroutine the s
 weight: 9
 ---
 
-Every loop the server and the agent run, with its interval and what it touches. The server runs seven upkeep loops, eight with a `vault` block, plus one goroutine per dispatch, lease, execution, output capture, agent session and followed log; the agent holds one connection to the server and reports its workloads on a timer. **Hover over any component** for implementation details.
+Every loop the server and the agent run, with its interval and what it touches. The server runs seven upkeep loops, eight with a `vault` block, plus one goroutine per dispatch, lease, execution, output capture, agent session and followed log; the agent holds one connection to the server and reports its workloads on a timer. Both read their TLS certificates again on SIGHUP. **Hover over any component** for implementation details.
 
 {{< diagram >}}
 
@@ -263,6 +263,8 @@ window.vagabondDiagram = {
 | Dispatch claim | Server | 30s | Yes, before serving | `Server.claim` |
 | Output retention | Server | 1h | No | `Server.prune` |
 | Periodic launches | Server | At the next launch, 1m at most, and after each register or stop | Yes, beside serving | `Server.launchPass` |
+| Signing key refresh | Server | 10m, with a `vault` block | Yes, before serving | `Keyring.Refresh` |
+| Certificate reload | Server | On SIGHUP, with a `tls` or `agent_tls` block | No | `Server.ReloadCertificates` |
 | Dispatch run | Server | Per dispatch | | `Dispatcher.Run`, `Dispatcher.Resume` |
 | Execution runner | Server | Per execution, `Status` every 2s to 15s | | `runner.run` |
 | Lease renewal | Server | 20s per dispatch, until it is done | | `Dispatcher.hold` |
@@ -271,5 +273,6 @@ window.vagabondDiagram = {
 | Output follow | Server | Per request, record and output read every 1s | | `Server.sendLogs` |
 | Server connection | Agent | Backoff 1s to 30s | Yes | `Agent.Run` |
 | Workload report | Agent | 10s, and on every change | On connecting | `Agent.connect` |
+| Certificate reload | Agent | On SIGHUP, with TLS | No | `reloadCertificate` |
 | Timeout watcher | Agent | Per container | For every held container | `Containerd.watch` |
 | MicroVM supervision and timeout | vagabond-firecracker | Per microVM | Taken back at start | `Executor::supervise`, `Executor::watch` |

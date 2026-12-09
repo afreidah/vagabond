@@ -4,19 +4,27 @@
 // Author: Alex Freidah
 //
 // The -tls flags as the client commands and the agent read them, the API's TLS
-// from the server block, and client commands against a server that requires a
-// client certificate, over real handshakes.
+// from the server block, client commands against a server that requires a
+// client certificate, over real handshakes, and the agent's certificate read
+// again on SIGHUP.
 // -------------------------------------------------------------------------------
 
 package cli
 
 import (
+	"bytes"
 	"crypto/tls"
+	"log/slog"
+	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/afreidah/vagabond/internal/config"
+	"github.com/afreidah/vagabond/internal/telemetry"
+	"github.com/afreidah/vagabond/internal/tlsconfig"
 	"github.com/afreidah/vagabond/internal/tlsconfig/tlstest"
 )
 
@@ -26,15 +34,15 @@ import (
 
 // No -tls flag is no TLS, and a certificate and key come together.
 func TestTLSFlags_Config(t *testing.T) {
-	if cfg, err := (&tlsFlags{}).config("host"); cfg != nil || err != nil {
-		t.Errorf("no flags: config() = %v, %v; want no TLS", cfg, err)
+	if cfg, pair, err := (&tlsFlags{}).config("host"); cfg != nil || pair != nil || err != nil {
+		t.Errorf("no flags: config() = %v, %v, %v; want no TLS", cfg, pair, err)
 	}
 
 	for name, flags := range map[string]tlsFlags{
 		"a certificate, no key": {cert: "client.pem"},
 		"a key, no certificate": {key: "client-key.pem"},
 	} {
-		if _, err := flags.config(""); err == nil || !strings.Contains(err.Error(), "go together") {
+		if _, _, err := flags.config(""); err == nil || !strings.Contains(err.Error(), "go together") {
 			t.Errorf("%s: config() = %v, want the pair refused", name, err)
 		}
 	}
@@ -44,12 +52,12 @@ func TestTLSFlags_Config(t *testing.T) {
 func TestTLSFlags_ServerName(t *testing.T) {
 	ca := tlstest.NewCA(t)
 
-	cfg, err := (&tlsFlags{ca: ca.File}).config("fallback")
+	cfg, _, err := (&tlsFlags{ca: ca.File}).config("fallback")
 	if err != nil || cfg.ServerName != "fallback" {
 		t.Errorf("config() = %v, %v; want the fallback name", cfg, err)
 	}
 
-	cfg, err = (&tlsFlags{ca: ca.File, serverName: "named"}).config("fallback")
+	cfg, _, err = (&tlsFlags{ca: ca.File, serverName: "named"}).config("fallback")
 	if err != nil || cfg.ServerName != "named" {
 		t.Errorf("config() = %v, %v; want -tls-server-name", cfg, err)
 	}
@@ -155,18 +163,51 @@ func TestAPITLS(t *testing.T) {
 	ca := tlstest.NewCA(t)
 	certFile, keyFile := ca.Server(t)
 
-	if cfg, err := apiTLS(nil); cfg != nil || err != nil {
-		t.Errorf("no server block: apiTLS() = %v, %v; want plain HTTP", cfg, err)
+	if cfg, pair, err := apiTLS(nil); cfg != nil || pair != nil || err != nil {
+		t.Errorf("no server block: apiTLS() = %v, %v, %v; want plain HTTP", cfg, pair, err)
 	}
 
-	cfg, err := apiTLS(&config.ServerBlock{TLS: &config.TLSBlock{Cert: certFile, Key: keyFile}})
-	if err != nil || cfg.ClientCAs != nil {
-		t.Errorf("no ca: apiTLS() = %v, %v; want no client verification", cfg, err)
+	cfg, pair, err := apiTLS(&config.ServerBlock{TLS: &config.TLSBlock{Cert: certFile, Key: keyFile}})
+	if err != nil || cfg.ClientCAs != nil || pair.Name() != "server" {
+		t.Errorf("no ca: apiTLS() = %v, %v; want the server's pair and no client verification", cfg, err)
 	}
 
-	cfg, err = apiTLS(&config.ServerBlock{TLS: &config.TLSBlock{Cert: certFile, Key: keyFile, CA: ca.File}})
+	cfg, _, err = apiTLS(&config.ServerBlock{TLS: &config.TLSBlock{Cert: certFile, Key: keyFile, CA: ca.File}})
 	if err != nil || cfg.ClientCAs == nil || cfg.ClientAuth != tls.VerifyClientCertIfGiven {
 		t.Errorf("with a ca: apiTLS() = %v, %v; want certificates verified when given", cfg, err)
+	}
+}
+
+// The agent listener serves mutual TLS with agent_tls, handing back the pair
+// that reloads its certificate; it refuses a pair it cannot read, and plain
+// TCP beyond loopback.
+func TestAgentListener(t *testing.T) {
+	ca := tlstest.NewCA(t)
+	certFile, keyFile := ca.Server(t)
+	bind := "127.0.0.1:0"
+
+	listener, pair, err := agentListener(t.Context(), &config.ServerBlock{
+		AgentBind: &bind, AgentTLS: &config.TLSBlock{Cert: certFile, Key: keyFile, CA: ca.File},
+	})
+	if err != nil || pair.Name() != "server" {
+		t.Fatalf("agentListener() = %v, %v; want the server's pair", pair, err)
+	}
+
+	_ = listener.Close()
+
+	missing := filepath.Join(t.TempDir(), "missing.pem")
+
+	if _, _, err := agentListener(t.Context(), &config.ServerBlock{
+		AgentBind: &bind, AgentTLS: &config.TLSBlock{Cert: missing, Key: keyFile, CA: ca.File},
+	}); err == nil || !strings.Contains(err.Error(), "loading the certificate") {
+		t.Errorf("unreadable pair: agentListener() = %v, want it refused", err)
+	}
+
+	open := "0.0.0.0:0"
+
+	if _, _, err := agentListener(t.Context(), &config.ServerBlock{AgentBind: &open}); err == nil ||
+		!strings.Contains(err.Error(), "reachable beyond this machine") {
+		t.Errorf("plain TCP beyond loopback: agentListener() = %v, want it refused", err)
 	}
 }
 
@@ -220,49 +261,124 @@ func TestAgentTLS_AllOrNone(t *testing.T) {
 
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			if _, err := agentTLS(&tt.certs, "10.0.0.5:4748"); err == nil || !strings.Contains(err.Error(), tt.want) {
+			if _, _, err := agentTLS(&tt.certs, "10.0.0.5:4748"); err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Errorf("agentTLS() = %v, want it to mention %q", err, tt.want)
 			}
 		})
 	}
 
-	if cfg, err := agentTLS(&tlsFlags{}, "10.0.0.5:4748"); cfg != nil || err != nil {
-		t.Errorf("no flags: agentTLS() = %v, %v; want no TLS", cfg, err)
+	if cfg, pair, err := agentTLS(&tlsFlags{}, "10.0.0.5:4748"); cfg != nil || pair != nil || err != nil {
+		t.Errorf("no flags: agentTLS() = %v, %v, %v; want no TLS", cfg, pair, err)
 	}
 }
 
-// With TLS the node is named for its certificate, a -name must match it, and
-// the server's certificate must carry the dialled host unless told otherwise.
+// With TLS the node is named for its certificate, a -name must match it, a
+// certificate without a common name is refused, and the server's certificate
+// must carry the dialled host unless told otherwise.
 func TestIdentify(t *testing.T) {
 	ca := tlstest.NewCA(t)
 	certFile, keyFile := ca.Client(t, "box1")
 	certs := tlsFlags{ca: ca.File, cert: certFile, key: keyFile}
 
-	cfg, name, err := identify(&certs, "10.0.0.5:4748", "hostname", false)
-	if err != nil || name != "box1" || cfg.ServerName != "10.0.0.5" {
+	cfg, pair, name, err := identify(&certs, "10.0.0.5:4748", "hostname", false)
+	if err != nil || name != "box1" || pair.Name() != "box1" || cfg.ServerName != "10.0.0.5" {
 		t.Errorf("identify() = %v, %q, %v; want box1 dialling 10.0.0.5", cfg, name, err)
 	}
 
-	if _, name, err := identify(&certs, "10.0.0.5:4748", "box1", true); err != nil || name != "box1" {
+	if _, _, name, err := identify(&certs, "10.0.0.5:4748", "box1", true); err != nil || name != "box1" {
 		t.Errorf("matching -name: identify() = %q, %v", name, err)
 	}
 
-	if _, _, err := identify(&certs, "10.0.0.5:4748", "box2", true); err == nil || !strings.Contains(err.Error(), "does not match") {
+	if _, _, _, err := identify(&certs, "10.0.0.5:4748", "box2", true); err == nil || !strings.Contains(err.Error(), "does not match") {
 		t.Errorf("another -name: identify() = %v, want it refused", err)
 	}
 
-	if _, _, err := identify(&certs, "no-port", "hostname", false); err == nil {
+	if _, _, _, err := identify(&certs, "no-port", "hostname", false); err == nil {
 		t.Error("an address with no port and no -tls-server-name: identify() = nil error")
+	}
+
+	unnamedCert, unnamedKey := ca.Client(t, "")
+	unnamed := tlsFlags{ca: ca.File, cert: unnamedCert, key: unnamedKey}
+
+	if _, _, _, err := identify(&unnamed, "10.0.0.5:4748", "hostname", false); err == nil || !strings.Contains(err.Error(), "no common name") {
+		t.Errorf("no common name: identify() = %v, want it refused", err)
 	}
 
 	named := certs
 	named.serverName = "vagabond"
 
-	if cfg, _, err := identify(&named, "no-port", "hostname", false); err != nil || cfg.ServerName != "vagabond" {
+	if cfg, _, _, err := identify(&named, "no-port", "hostname", false); err != nil || cfg.ServerName != "vagabond" {
 		t.Errorf("with -tls-server-name: identify() = %v, %v", cfg, err)
 	}
 
-	if cfg, name, err := identify(&tlsFlags{}, "10.0.0.5:4748", "hostname", false); cfg != nil || name != "hostname" || err != nil {
-		t.Errorf("no TLS: identify() = %v, %q, %v; want the name as given", cfg, name, err)
+	if cfg, pair, name, err := identify(&tlsFlags{}, "10.0.0.5:4748", "hostname", false); cfg != nil || pair != nil || name != "hostname" || err != nil {
+		t.Errorf("no TLS: identify() = %v, %v, %q, %v; want the name as given", cfg, pair, name, err)
+	}
+}
+
+// Each SIGHUP reads the agent's certificate again: a renewal is swapped in,
+// and one that fails to load is logged and leaves the pair before. Without a
+// pair nothing listens for SIGHUP.
+func TestOnHangup_ReloadsTheCertificate(t *testing.T) {
+	ca := tlstest.NewCA(t)
+	certFile, keyFile := ca.Client(t, "box1")
+
+	cfg, pair, err := tlsconfig.Client("", certFile, keyFile, "")
+	if err != nil {
+		t.Fatalf("Client() = %v", err)
+	}
+
+	var logs bytes.Buffer
+
+	tel := telemetry.Of(slog.New(slog.NewTextHandler(&logs, nil)), nil)
+	reloaded := make(chan struct{}, 1)
+
+	onHangup(t.Context(), func() {
+		reloadCertificate(t.Context(), tel, pair)
+		reloaded <- struct{}{}
+	}, nil, pair)
+
+	onHangup(t.Context(), func() { t.Error("SIGHUP reloaded with no pair to reload") }, nil)
+
+	// hangup sends this process a SIGHUP and waits for its reload
+	hangup := func() {
+		t.Helper()
+
+		if err := syscall.Kill(os.Getpid(), syscall.SIGHUP); err != nil {
+			t.Fatal(err)
+		}
+
+		select {
+		case <-reloaded:
+		case <-time.After(5 * time.Second):
+			t.Fatal("no reload within 5s of SIGHUP")
+		}
+	}
+
+	// presented is the certificate the agent would present now
+	presented := func() *tls.Certificate {
+		cert, _ := cfg.GetClientCertificate(nil)
+
+		return cert
+	}
+
+	before := presented()
+
+	ca.Client(t, "box1")
+	hangup()
+
+	if presented() == before || !strings.Contains(logs.String(), "reloaded the certificate") {
+		t.Errorf("after a renewal, the pair before is presented, or logs = %q", logs.String())
+	}
+
+	if err := os.WriteFile(certFile, []byte("not a certificate"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	before = presented()
+	hangup()
+
+	if presented() != before || !strings.Contains(logs.String(), "reloading the certificate failed") {
+		t.Errorf("after a failed load, another pair is presented, or logs = %q", logs.String())
 	}
 }

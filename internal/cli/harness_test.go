@@ -57,7 +57,7 @@ func serveTLS(t *testing.T, cfg string, ca *tlstest.CA) *testServer {
 	srv, reg := devFixture(t, cfg)
 	certFile, keyFile := ca.Server(t)
 
-	tlsConfig, err := tlsconfig.Server(certFile, keyFile, ca.File, tls.VerifyClientCertIfGiven)
+	tlsConfig, _, err := tlsconfig.Server(certFile, keyFile, ca.File, tls.VerifyClientCertIfGiven)
 	if err != nil {
 		t.Fatalf("Server() = %v", err)
 	}

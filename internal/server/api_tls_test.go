@@ -42,7 +42,7 @@ func serveTLS(t *testing.T, ca, clientCA *tlstest.CA) string {
 		caFile = clientCA.File
 	}
 
-	cfg, err := tlsconfig.Server(certFile, keyFile, caFile, tls.VerifyClientCertIfGiven)
+	cfg, _, err := tlsconfig.Server(certFile, keyFile, caFile, tls.VerifyClientCertIfGiven)
 	if err != nil {
 		t.Fatalf("Server() = %v", err)
 	}
@@ -75,7 +75,7 @@ func tlsClient(t *testing.T, address string, ca, issuer *tlstest.CA) *api.Client
 		certFile, keyFile = issuer.Client(t, "ci")
 	}
 
-	cfg, err := tlsconfig.Client(ca.File, certFile, keyFile, "")
+	cfg, _, err := tlsconfig.Client(ca.File, certFile, keyFile, "")
 	if err != nil {
 		t.Fatalf("Client() = %v", err)
 	}

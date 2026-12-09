@@ -42,7 +42,7 @@ func newTLSHarness(t *testing.T) *tlsHarness {
 	ca := tlstest.NewCA(t)
 	certFile, keyFile := ca.Server(t)
 
-	serverTLS, err := tlsconfig.Server(certFile, keyFile, ca.File, tls.RequireAndVerifyClientCert)
+	serverTLS, _, err := tlsconfig.Server(certFile, keyFile, ca.File, tls.RequireAndVerifyClientCert)
 	if err != nil {
 		t.Fatalf("Server() = %v", err)
 	}
@@ -59,7 +59,7 @@ func (h *tlsHarness) clientTLS(t *testing.T, ca *tlstest.CA, commonName string) 
 
 	certFile, keyFile := ca.Client(t, commonName)
 
-	cfg, err := tlsconfig.Client(h.ca.File, certFile, keyFile, "127.0.0.1")
+	cfg, _, err := tlsconfig.Client(h.ca.File, certFile, keyFile, "127.0.0.1")
 	if err != nil {
 		t.Fatalf("Client() = %v", err)
 	}

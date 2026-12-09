@@ -10,7 +10,8 @@ stored output within its retention, its periodic jobs launching and, with a
 `vault` block, its signing keys rotated, with seven upkeep loops, eight with a
 `vault` block. It runs each dispatch, execution, lease, agent session and
 followed log stream in its own goroutine. The agent holds one connection to the server and reports its
-workloads on a timer. None of the loops apply jitter, and none take a lock
+workloads on a timer. Both read their TLS certificates again on `SIGHUP`.
+None of the loops apply jitter, and none take a lock
 across servers: where two servers could collide, the store statement itself
 decides (see [Multiple servers](#multiple-servers)).
 
@@ -31,6 +32,7 @@ Interactive version, with notes on each loop:
 | [Output retention](#output-retention) | 1h | No | Store: stored output of executions that ended over `log_retention` ago | Warn, retried next tick |
 | [Periodic launches](#periodic-launches) | Until the next launch is due, 1m at most | Yes, without holding up serving | Store: periodic jobs and their last launch; one dispatch per launch | Warn, retried within 1m |
 | [Signing key refresh](#signing-key-refresh) | 10m, with a `vault` block | Yes, before serving | Store: `signing_keys` | Last keys kept, warn |
+| [Certificate reload](#certificate-reload) | On `SIGHUP`, with a `tls` or `agent_tls` block | No | The `tls` and `agent_tls` certificate and key files | Pair before kept, warn |
 | [Dispatch runner](#dispatch-runner) | Per dispatch | | Store, ledger | Dispatch ends `unanswered` |
 | [Execution runner](#execution-runner) | Per execution, polling 2s to 15s | | Provider, store, ledger | Write retried, warn; refused write stops it |
 | [Lease renewal](#lease-renewal) | 20s per open dispatch | | Store: the dispatch's lease | Ignored; stale lease stops every runner |
@@ -44,6 +46,7 @@ Interactive version, with notes on each loop:
 | Service | Interval | Touches | On failure |
 |---|---|---|---|
 | [Server connection](#server-connection) | Reconnect backoff 1s to 30s | Server's agent address | Warn, dial again |
+| [Certificate reload](#certificate-reload-agent) | On `SIGHUP`, with TLS | `-tls-cert` and `-tls-key` | Pair before kept, warn |
 | [Workload report](#workload-report) | 10s, and on every change | containerd, vagabond-firecracker; server `Register` | Warn, next report carries everything |
 | [Log stream](#log-stream) | 250ms, per captured workload | Log file or `ReadLogs`; containerd task | Stream ends with an error |
 | [Timeout watcher](#timeout-watcher) | Per container | containerd task | Workload left running |
@@ -163,6 +166,29 @@ server with a [`vault` block](configuration.md#vault-block).
 
 **Logs:** warn `upkeep task failed` with `task=reading and rotating the
 signing keys`.
+
+### Certificate reload
+
+Reads the [`tls`](configuration.md#tls-block) and
+[`agent_tls`](configuration.md#agent_tls-block) certificates and keys again
+([Reloading](configuration.md#reloading)). It is an upkeep task run on
+`SIGHUP` rather than on a timer, so it is logged and counted as the loops are.
+
+| | |
+|---|---|
+| Trigger | `SIGHUP`, with a `tls` or `agent_tls` block |
+| At startup | No; the pairs are read before serving |
+| Touches | The `cert` and `key` files |
+
+- Open connections keep their sessions; the next handshake presents the new
+  pair.
+- Each pair reloads on its own: one that cannot be read, or whose certificate
+  names another common name, keeps the pair before, and the other still
+  reloads.
+- The `ca` files are not read again.
+
+**Logs:** info `reloaded the TLS certificates`; warn `upkeep task failed`
+with `task=reloading the TLS certificates`.
 
 ### Reservation reaper
 
@@ -479,6 +505,23 @@ Holds one session to the server and dials again whenever it drops.
 **Logs:** all `component=agent` with `server_addr`. Info `connected` with
 `node` and `pool`; warn `lost the server`; warn `connecting to the server
 failed` with `error` and `retry_in` (the next wait).
+
+### Certificate reload (agent)
+
+Reads `-tls-cert` and `-tls-key` again on `SIGHUP`
+([Certificates](agent.md#certificates)).
+
+| | |
+|---|---|
+| Trigger | `SIGHUP`, with the `-tls-*` flags |
+| Touches | The certificate and key files |
+
+- The open session carries on; the next connection presents the new pair.
+- A pair that cannot be read, or that names another common name, keeps the
+  pair before.
+
+**Logs:** `component=agent`. Info `reloaded the certificate`; warn `reloading
+the certificate failed` with `error`.
 
 ### Workload report
 

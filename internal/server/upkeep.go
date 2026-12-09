@@ -7,20 +7,23 @@
 // provider capabilities and quota usage, reading which providers are disabled,
 // reaping reservations nothing was recorded for, claiming dispatches whose
 // owner died, pruning stored output past its retention, reading and rotating
-// the identity signing keys, and launching periodic jobs. A task that fails is
-// logged and runs again at its next call, so one failing never stops another.
-// Every run is counted, with when each task last succeeded.
+// the identity signing keys, and launching periodic jobs; and, on SIGHUP,
+// reloading the TLS certificates. A task that fails is logged and runs again
+// at its next call, so one failing never stops another. Every run is counted,
+// with when each task last succeeded.
 // -------------------------------------------------------------------------------
 
 package server
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 
 	"github.com/afreidah/vagabond/internal/identity"
 	"github.com/afreidah/vagabond/internal/panics"
+	"github.com/afreidah/vagabond/internal/tlsconfig"
 )
 
 // -------------------------------------------------------------------------
@@ -57,6 +60,7 @@ var (
 	pruneTask        = upkeepTask{"prune", "pruning stored output"}
 	keysTask         = upkeepTask{"keys", "reading and rotating the signing keys"}
 	launchTask       = upkeepTask{"launch", "launching periodic jobs"}
+	certificatesTask = upkeepTask{"certificates", "reloading the TLS certificates"}
 )
 
 // -------------------------------------------------------------------------
@@ -159,4 +163,26 @@ func (s *Server) prune(ctx context.Context) error {
 	}
 
 	return err
+}
+
+// ReloadCertificates reads each pair's certificate and key again as an upkeep
+// task, skipping nil pairs. One that fails is logged and counted and keeps the
+// pair before, while the others still reload.
+func (s *Server) ReloadCertificates(ctx context.Context, pairs ...*tlsconfig.Pair) {
+	s.tick(ctx, certificatesTask, func(ctx context.Context) error {
+		var errs []error
+
+		for _, pair := range pairs {
+			if pair != nil {
+				errs = append(errs, pair.Reload())
+			}
+		}
+
+		err := errors.Join(errs...)
+		if err == nil {
+			s.tel.InfoContext(ctx, "reloaded the TLS certificates")
+		}
+
+		return err
+	})
 }

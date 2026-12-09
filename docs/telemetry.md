@@ -121,7 +121,8 @@ pools.
 | `vagabond_upkeep_consecutive_failures` | gauge | `task` | Runs that failed since the task's last success |
 
 `task` is one of `capabilities`, `usage`, `disabled`, `reap`, `claim`,
-`prune`, `launch` and, with a `vault` block, `keys`
+`prune`, `launch`, with a `vault` block `keys`, and, once a `SIGHUP` reloads
+the TLS certificates, `certificates`
 ([Background services](background-services.md)).
 
 ### Nodes
@@ -155,6 +156,7 @@ ahead of time, so none goes stale between scrapes.
 |---|---|
 | Quota usage stopped refreshing | `time() - vagabond_upkeep_last_success_timestamp_seconds{task="usage"} > 120` |
 | An upkeep task keeps failing | `vagabond_upkeep_consecutive_failures > 3` |
+| The last certificate reload failed, so the old pair runs on to its expiry | `vagabond_upkeep_consecutive_failures{task="certificates"} > 0` |
 | Dispatches end without an answer | `increase(vagabond_dispatch_finished_total{state="unanswered"}[30m]) > 0` |
 | A pool is nearly spent | `vagabond_quota_used / vagabond_quota_limit > 0.9` |
 | A provider is unhealthy | `vagabond_provider_healthy == 0` |

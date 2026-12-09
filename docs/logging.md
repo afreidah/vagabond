@@ -144,16 +144,16 @@ these, which earlier versions wrote:
 | Level | `component=server` | `component=dispatch` | `component=nodes` |
 |---|---|---|---|
 | `debug` | `request` | | |
-| `info` | `serving`, `stopped`, `dispatch started`, `dispatch finished`, `dispatch resumed`, `resumed dispatch finished`, `periodic launch`, `periodic launch skipped`, `resolved abandoned quota reservations`, `pruned stored output`, `provider disabled`, `provider enabled` | | `serving agents`, `node registered` |
+| `info` | `serving`, `stopped`, `dispatch started`, `dispatch finished`, `dispatch resumed`, `resumed dispatch finished`, `periodic launch`, `periodic launch skipped`, `resolved abandoned quota reservations`, `pruned stored output`, `reloaded the TLS certificates`, `provider disabled`, `provider enabled` | | `serving agents`, `node registered` |
 | `warn` | `dispatch finished without an answer`, `resuming the dispatch failed`, `upkeep task failed`, `store unreachable`, `reading stored output ended early` | `store write failed, retrying`, `releasing provider leftovers failed, retrying`, `capturing output failed`, `reading stored output back failed, retrying`, `output left incomplete` | `node disconnected`, `agent connection failed`, `accepting agent connections failed, retrying` |
 | `error` | `request failed`: an API request that answered 500; `recovered a panic` | `abandoning dispatch`, `recovered a panic` | `recovered a panic` |
 
 `upkeep task failed` names its task in `task`: `refreshing provider
 capabilities`, `refreshing quota usage`, `reading disabled providers`,
 `resolving abandoned quota reservations`, `claiming abandoned dispatches`,
-`pruning stored output`, `launching periodic jobs` or, with a `vault` block,
-`reading and rotating the signing keys`
-([Background services](background-services.md)).
+`pruning stored output`, `launching periodic jobs`, with a `vault` block
+`reading and rotating the signing keys`, or, on `SIGHUP`, `reloading the TLS
+certificates` ([Background services](background-services.md)).
 
 `component=render` writes one message, at `warn`: `revoking a task's Vault
 token failed; it lasts until it expires`, with the Vault error in `error` and
@@ -169,8 +169,8 @@ server and the agent alike, when `-telemetry-bind` is set
 
 | Level | `component=agent` | `component=executor` |
 |---|---|---|
-| `info` | `node read`, `connected`, `released a workload the server has no use for` | |
-| `warn` | `lost the server`, `connecting to the server failed`, `reporting workloads failed`, `releasing a workload the server has no use for failed` | `trimming a workload's output failed` |
+| `info` | `node read`, `connected`, `released a workload the server has no use for`, `reloaded the certificate` | |
+| `warn` | `lost the server`, `connecting to the server failed`, `reporting workloads failed`, `releasing a workload the server has no use for failed`, `reloading the certificate failed` | `trimming a workload's output failed` |
 | `error` | `recovered a panic` | |
 
 ## Levels

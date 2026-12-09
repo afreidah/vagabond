@@ -124,9 +124,30 @@ Merge rules:
 
 ### Reloading
 
-Configuration is read at startup only. There is no reload signal; `SIGINT` and
-`SIGTERM` stop the server. Restart it to apply a change. Credentials are also
-resolved once at startup (see [`credentials` block](#credentials-block)).
+Configuration is read at startup only. `SIGINT` and `SIGTERM` stop the
+server; restart it to apply a change. Credentials are also resolved once at
+startup (see [`credentials` block](#credentials-block)).
+
+`SIGHUP` reads the [`tls`](#tls-block) and [`agent_tls`](#agent_tls-block)
+certificates and keys again, so a renewal needs no restart:
+
+- Open connections keep their sessions; the next handshake presents the new
+  pair.
+- A pair that cannot be read, or whose certificate names another common name,
+  is refused and the pair before stays in use, logged at warn as `upkeep task
+  failed` with `task=reloading the TLS certificates`. Changing the name takes
+  a restart.
+- A reload that takes logs info `reloaded the TLS certificates`. Every reload
+  is counted as the `certificates` upkeep task
+  ([Telemetry](telemetry.md#upkeep)).
+- A `ca` is read at startup only.
+- A server with neither block does not catch `SIGHUP`, and the signal stops
+  it.
+- Under Nomad, render the certificate and key with `change_mode = "signal"`
+  and `change_signal = "SIGHUP"`.
+
+The agent reads its `-tls-cert` and `-tls-key` again on `SIGHUP` the same way
+([agent](agent.md#certificates)).
 
 ## `provider` block
 
@@ -671,7 +692,8 @@ See [Deployment](deployment.md#network-exposure).
 | `ca` | string | no | CA file or directory API client certificates must chain to |
 
 - Loaded at startup; a bad pair fails with `loading the certificate <cert>:
-  ...`, an unreadable `ca` with `loading the CA from <path>: ...`.
+  ...`, an unreadable `ca` with `loading the CA from <path>: ...`. `SIGHUP`
+  reads `cert` and `key` again ([Reloading](#reloading)).
 - Covers the API listener only; `agent_tls` covers agents.
 - With `ca`, every route but `/v1/health` and `/.well-known/jwks.json` needs a
   client certificate that chains to it: no certificate is a 401, one from
