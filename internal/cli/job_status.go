@@ -12,11 +12,14 @@ package cli
 
 import (
 	"context"
+	"flag"
 	"fmt"
 	"io"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/posener/complete"
 
 	"github.com/afreidah/vagabond/internal/api"
 	"github.com/afreidah/vagabond/internal/job"
@@ -58,10 +61,7 @@ Status Options:
 // Run lists the namespace's jobs with no argument, or shows the one job it
 // names.
 func (c *JobStatusCommand) Run(args []string) int {
-	flags := c.FlagSet("job status")
-	c.namespaceFlag(flags)
-
-	client, names := c.connect(flags, args, optionalArg("[name]"), c.Help())
+	client, names := c.connect(c.flags(), args, optionalArg("[name]"), c.Help())
 	if client == nil {
 		return ExitFailure
 	}
@@ -71,6 +71,25 @@ func (c *JobStatusCommand) Run(args []string) int {
 	}
 
 	return c.show(context.Background(), client, names[0])
+}
+
+// flags registers what Run parses: -namespace and the client options.
+func (c *JobStatusCommand) flags() *flag.FlagSet {
+	fs := c.FlagSet("job status")
+	c.namespaceFlag(fs)
+	c.clientFlags(fs)
+
+	return fs
+}
+
+// AutocompleteArgs completes the name of a job registered on the server.
+func (c *JobStatusCommand) AutocompleteArgs() complete.Predictor {
+	return c.fromServer(c.flags, c.jobNames)
+}
+
+// AutocompleteFlags completes the flags Run parses.
+func (c *JobStatusCommand) AutocompleteFlags() complete.Flags {
+	return completeFlags(c.flags(), nil)
 }
 
 // -------------------------------------------------------------------------

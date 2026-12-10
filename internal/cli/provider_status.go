@@ -13,6 +13,7 @@ package cli
 import (
 	"cmp"
 	"context"
+	"flag"
 	"fmt"
 	"io"
 	"math"
@@ -20,6 +21,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/posener/complete"
 
 	"github.com/afreidah/vagabond/internal/api"
 )
@@ -62,7 +65,7 @@ Usage: vagabond provider status [options] [name]
 // Run lists the configured providers, or shows the one named. A server always
 // has at least one, since it refuses to start without.
 func (c *ProviderStatusCommand) Run(args []string) int {
-	client, names := c.connect(c.FlagSet("provider status"), args, optionalArg("[name]"), c.Help())
+	client, names := c.connect(c.flags(), args, optionalArg("[name]"), c.Help())
 	if client == nil {
 		return ExitFailure
 	}
@@ -88,6 +91,24 @@ func (c *ProviderStatusCommand) Run(args []string) int {
 	c.Ui.Output(usageAge(list.Refreshed, time.Now()))
 
 	return ExitSuccess
+}
+
+// flags registers what Run parses: the client options.
+func (c *ProviderStatusCommand) flags() *flag.FlagSet {
+	fs := c.FlagSet("provider status")
+	c.clientFlags(fs)
+
+	return fs
+}
+
+// AutocompleteArgs completes the name of a provider the server configures.
+func (c *ProviderStatusCommand) AutocompleteArgs() complete.Predictor {
+	return c.fromServer(c.flags, c.providerList)
+}
+
+// AutocompleteFlags completes the flags Run parses.
+func (c *ProviderStatusCommand) AutocompleteFlags() complete.Flags {
+	return completeFlags(c.flags(), nil)
 }
 
 // -------------------------------------------------------------------------

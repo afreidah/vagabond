@@ -15,10 +15,13 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"flag"
 	"fmt"
 	"net"
 	"strings"
 	"time"
+
+	"github.com/posener/complete"
 
 	"github.com/afreidah/vagabond/internal/config"
 	"github.com/afreidah/vagabond/internal/identity"
@@ -41,6 +44,10 @@ import (
 // ServerCommand implements `vagabond server`.
 type ServerCommand struct {
 	*Meta
+
+	configPath string
+	dev        bool
+	telOpts    telemetry.Options
 }
 
 // Synopsis returns the one-line description shown in help listings.
@@ -99,25 +106,14 @@ Server Options:
 // Run starts the server and blocks until an interrupt or SIGTERM, then shuts
 // it down.
 func (c *ServerCommand) Run(args []string) int {
-	var (
-		configPath string
-		dev        bool
-		telOpts    telemetry.Options
-	)
-
-	flags := c.FlagSet("server")
-	flags.StringVar(&configPath, "config", "", "configuration file or directory")
-	flags.BoolVar(&dev, "dev", false, "keep every store in memory")
-	telOpts.Register(flags)
-
-	if _, ok := c.parse(flags, args, noArgs, c.Help()); !ok {
+	if _, ok := c.parse(c.flags(), args, noArgs, c.Help()); !ok {
 		return ExitFailure
 	}
 
 	ctx, stop := interruptible()
 	defer stop()
 
-	tel, flush, err := c.startTelemetry(ctx, telOpts, "vagabond-server")
+	tel, flush, err := c.startTelemetry(ctx, c.telOpts, "vagabond-server")
 	if err != nil {
 		return c.Errorf("%s", err)
 	}
@@ -127,7 +123,7 @@ func (c *ServerCommand) Run(args []string) int {
 	// The server fills this as agents connect, and pool providers read it
 	conns := nodes.New(tel)
 
-	reg, cfg, code := c.loadRegistry(ctx, configPath, conns)
+	reg, cfg, code := c.loadRegistry(ctx, c.configPath, conns)
 	if reg == nil {
 		return code
 	}
@@ -144,7 +140,7 @@ func (c *ServerCommand) Run(args []string) int {
 	}
 
 	switch {
-	case dev:
+	case c.dev:
 		if cfg.Store != nil {
 			c.Ui.Warn("Running with -dev: the store block is ignored and everything is kept in memory.")
 		}
@@ -187,6 +183,26 @@ func (c *ServerCommand) Run(args []string) int {
 	}
 
 	return ExitSuccess
+}
+
+// flags registers what Run parses: -config, -dev and the telemetry options.
+func (c *ServerCommand) flags() *flag.FlagSet {
+	fs := c.FlagSet("server")
+	fs.StringVar(&c.configPath, "config", "", "configuration file or directory")
+	fs.BoolVar(&c.dev, "dev", false, "keep every store in memory")
+	c.telOpts.Register(fs)
+
+	return fs
+}
+
+// AutocompleteArgs completes nothing, since the command takes no argument.
+func (c *ServerCommand) AutocompleteArgs() complete.Predictor {
+	return complete.PredictNothing
+}
+
+// AutocompleteFlags completes the flags Run parses.
+func (c *ServerCommand) AutocompleteFlags() complete.Flags {
+	return completeFlags(c.flags(), nil)
 }
 
 // runServer serves the API on addr and agents on their listener until ctx

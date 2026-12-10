@@ -14,6 +14,9 @@ package cli
 import (
 	"context"
 	"errors"
+	"flag"
+
+	"github.com/posener/complete"
 
 	"github.com/afreidah/vagabond/internal/api"
 )
@@ -21,6 +24,8 @@ import (
 // ExecutionLogsCommand implements `vagabond execution logs`.
 type ExecutionLogsCommand struct {
 	*Meta
+
+	following bool
 }
 
 // Synopsis returns the one-line description shown in help listings.
@@ -51,18 +56,12 @@ Logs Options:
 
 // Run prints the execution's stored output to stdout, or follows it with -f.
 func (c *ExecutionLogsCommand) Run(args []string) int {
-	flags := c.FlagSet("execution logs")
-
-	var follow bool
-
-	flags.BoolVar(&follow, "f", false, "follow the output while the execution runs")
-
-	client, ids := c.connect(flags, args, oneArg("<id>"), c.Help())
+	client, ids := c.connect(c.flags(), args, oneArg("<id>"), c.Help())
 	if client == nil {
 		return ExitFailure
 	}
 
-	if follow {
+	if c.following {
 		ctx, stop := interruptible()
 		defer stop()
 
@@ -82,6 +81,26 @@ func (c *ExecutionLogsCommand) Run(args []string) int {
 	f.closeOutput(e, out, client.Logs(ctx, e.ID, 0, out))
 
 	return ExitSuccess
+}
+
+// flags registers what Run parses: -f and the client options.
+func (c *ExecutionLogsCommand) flags() *flag.FlagSet {
+	fs := c.FlagSet("execution logs")
+	fs.BoolVar(&c.following, "f", false, "follow the output while the execution runs")
+	c.clientFlags(fs)
+
+	return fs
+}
+
+// AutocompleteArgs completes the ID of one of the namespace's recent
+// executions.
+func (c *ExecutionLogsCommand) AutocompleteArgs() complete.Predictor {
+	return c.fromServer(c.flags, c.executionIDs)
+}
+
+// AutocompleteFlags completes the flags Run parses.
+func (c *ExecutionLogsCommand) AutocompleteFlags() complete.Flags {
+	return completeFlags(c.flags(), nil)
 }
 
 // follow prints id's output as it is stored until the execution ends. An

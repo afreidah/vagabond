@@ -11,9 +11,12 @@ package cli
 
 import (
 	"context"
+	"flag"
 	"fmt"
 	"io"
 	"strings"
+
+	"github.com/posener/complete"
 )
 
 // NodeStatusCommand implements `vagabond node status`.
@@ -41,7 +44,7 @@ Usage: vagabond node status [options]
 
 // Run lists the connected nodes as a table, or says there are none.
 func (c *NodeStatusCommand) Run(args []string) int {
-	client, _ := c.connect(c.FlagSet("node status"), args, noArgs, c.Help())
+	client, _ := c.connect(c.flags(), args, noArgs, c.Help())
 	if client == nil {
 		return ExitFailure
 	}
@@ -70,4 +73,22 @@ func (c *NodeStatusCommand) Run(args []string) int {
 	}))
 
 	return ExitSuccess
+}
+
+// flags registers what Run parses: the client options.
+func (c *NodeStatusCommand) flags() *flag.FlagSet {
+	fs := c.FlagSet("node status")
+	c.clientFlags(fs)
+
+	return fs
+}
+
+// AutocompleteArgs completes nothing, since the command takes no argument.
+func (c *NodeStatusCommand) AutocompleteArgs() complete.Predictor {
+	return complete.PredictNothing
+}
+
+// AutocompleteFlags completes the flags Run parses.
+func (c *NodeStatusCommand) AutocompleteFlags() complete.Flags {
+	return completeFlags(c.flags(), nil)
 }

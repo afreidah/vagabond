@@ -11,7 +11,10 @@ package cli
 
 import (
 	"context"
+	"flag"
 	"fmt"
+
+	"github.com/posener/complete"
 )
 
 // -------------------------------------------------------------------------
@@ -79,12 +82,7 @@ func (c *ProviderSwitchCommand) Help() string {
 // Run turns the named provider off, or on when enable is set, and says how it
 // stands afterwards.
 func (c *ProviderSwitchCommand) Run(args []string) int {
-	verb := "disable"
-	if c.enable {
-		verb = "enable"
-	}
-
-	client, names := c.connect(c.FlagSet("provider "+verb), args, oneArg("<name>"), c.Help())
+	client, names := c.connect(c.flags(), args, oneArg("<name>"), c.Help())
 	if client == nil {
 		return ExitFailure
 	}
@@ -102,4 +100,27 @@ func (c *ProviderSwitchCommand) Run(args []string) int {
 	c.Ui.Output(fmt.Sprintf("Provider %q is now %s.", p.Name, providerState(p)))
 
 	return ExitSuccess
+}
+
+// flags registers what Run parses: the client options.
+func (c *ProviderSwitchCommand) flags() *flag.FlagSet {
+	name := "provider disable"
+	if c.enable {
+		name = "provider enable"
+	}
+
+	fs := c.FlagSet(name)
+	c.clientFlags(fs)
+
+	return fs
+}
+
+// AutocompleteArgs completes the name of a provider the server configures.
+func (c *ProviderSwitchCommand) AutocompleteArgs() complete.Predictor {
+	return c.fromServer(c.flags, c.providerList)
+}
+
+// AutocompleteFlags completes the flags Run parses.
+func (c *ProviderSwitchCommand) AutocompleteFlags() complete.Flags {
+	return completeFlags(c.flags(), nil)
 }

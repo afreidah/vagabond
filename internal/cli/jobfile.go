@@ -56,15 +56,15 @@ func (m *Meta) readSource(path string) ([]byte, error) {
 // CHECKING BEFORE SENDING
 // -------------------------------------------------------------------------
 
-// checkJob reads a job file and validates it with meta, as it would run, and
+// checkJob reads a job file and validates it with -meta, as it would run, and
 // returns its source to send.
-func (m *Meta) checkJob(path string, meta metaFlags) ([]byte, int) {
+func (m *Meta) checkJob(path string) ([]byte, int) {
 	src, err := m.readSource(path)
 	if err != nil {
 		return nil, m.Errorf("%s", err)
 	}
 
-	parsed, diags := jobs.Load(filename(path), src, meta)
+	parsed, diags := jobs.Load(filename(path), src, m.jobMeta)
 
 	return m.checked(src, parsed, diags)
 }
