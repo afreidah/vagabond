@@ -11,13 +11,19 @@ package cli
 
 import (
 	"context"
+	"flag"
+
+	"github.com/posener/complete"
 
 	"github.com/afreidah/vagabond/internal/api"
+	"github.com/afreidah/vagabond/internal/execution"
 )
 
 // ExecutionListCommand implements `vagabond execution list`.
 type ExecutionListCommand struct {
 	*Meta
+
+	filter api.ExecutionFilter
 }
 
 // Synopsis returns the one-line description shown in help listings.
@@ -59,26 +65,18 @@ List Options:
 
 // Run lists the executions the flags pick, or says none match.
 func (c *ExecutionListCommand) Run(args []string) int {
-	flags := c.FlagSet("execution list")
-	c.namespaceFlag(flags)
+	fs := c.flags()
 
-	var f api.ExecutionFilter
-
-	flags.StringVar(&f.Job, "job", "", "only the job's executions")
-	flags.StringVar(&f.State, "state", "", "only executions in the state")
-	flags.StringVar(&f.Provider, "provider", "", "only executions on the provider")
-	flags.IntVar(&f.Limit, "limit", 0, "how many to list")
-
-	client, _ := c.connect(flags, args, noArgs, c.Help())
+	client, _ := c.connect(fs, args, noArgs, c.Help())
 	if client == nil {
 		return ExitFailure
 	}
 
-	if flagSet(flags, "limit") && f.Limit < 1 {
-		return c.Errorf("Error: -limit %d lists nothing; give at least 1.", f.Limit)
+	if flagSet(fs, "limit") && c.filter.Limit < 1 {
+		return c.Errorf("Error: -limit %d lists nothing; give at least 1.", c.filter.Limit)
 	}
 
-	list, err := client.ListExecutions(context.Background(), c.namespace, f)
+	list, err := client.ListExecutions(context.Background(), c.namespace, c.filter)
 	if err != nil {
 		return c.apiFailure(err)
 	}
@@ -92,4 +90,38 @@ func (c *ExecutionListCommand) Run(args []string) int {
 	c.Ui.Output(executionTable(list, true))
 
 	return ExitSuccess
+}
+
+// flags registers what Run parses: -namespace, the filter's -job, -state,
+// -provider and -limit, and the client options.
+func (c *ExecutionListCommand) flags() *flag.FlagSet {
+	fs := c.FlagSet("execution list")
+	c.namespaceFlag(fs)
+	fs.StringVar(&c.filter.Job, "job", "", "only the job's executions")
+	fs.StringVar(&c.filter.State, "state", "", "only executions in the state")
+	fs.StringVar(&c.filter.Provider, "provider", "", "only executions on the provider")
+	fs.IntVar(&c.filter.Limit, "limit", 0, "how many to list")
+	c.clientFlags(fs)
+
+	return fs
+}
+
+// AutocompleteArgs completes nothing, since the command takes no argument.
+func (c *ExecutionListCommand) AutocompleteArgs() complete.Predictor {
+	return complete.PredictNothing
+}
+
+// AutocompleteFlags completes the flags Run parses, with -job and -provider
+// from the server and -state from the states an execution can be in.
+func (c *ExecutionListCommand) AutocompleteFlags() complete.Flags {
+	var states []string
+	for _, s := range execution.States() {
+		states = append(states, s.String())
+	}
+
+	return completeFlags(c.flags(), complete.Flags{
+		"-job":      c.fromServer(c.flags, c.jobNames),
+		"-provider": c.fromServer(c.flags, c.providerList),
+		"-state":    complete.PredictSet(states...),
+	})
 }

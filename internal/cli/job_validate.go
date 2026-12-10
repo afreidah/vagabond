@@ -12,8 +12,11 @@
 package cli
 
 import (
+	"flag"
 	"fmt"
 	"strings"
+
+	"github.com/posener/complete"
 )
 
 // JobValidateCommand implements `vagabond job validate`.
@@ -58,23 +61,37 @@ Validate Options:
 
 // Run parses and validates the named specification.
 func (c *JobValidateCommand) Run(args []string) int {
-	var meta metaFlags
-
-	flags := c.FlagSet("job validate")
-	flags.Var(&meta, "meta", "job metadata as key=value, repeatable")
-
-	paths, ok := c.parse(flags, args, oneArg("<path>"), c.Help())
+	paths, ok := c.parse(c.flags(), args, oneArg("<path>"), c.Help())
 	if !ok {
 		return ExitFailure
 	}
 
-	if _, code := c.checkJob(paths[0], meta); code != ExitSuccess {
+	if _, code := c.checkJob(paths[0]); code != ExitSuccess {
 		return code
 	}
 
 	c.Ui.Output(fmt.Sprintf("%s is valid.", describe(paths[0])))
 
 	return ExitSuccess
+}
+
+// flags registers what Run parses: -meta, and no client options, since
+// validating contacts nothing.
+func (c *JobValidateCommand) flags() *flag.FlagSet {
+	fs := c.FlagSet("job validate")
+	c.metaFlag(fs)
+
+	return fs
+}
+
+// AutocompleteArgs completes a job file.
+func (c *JobValidateCommand) AutocompleteArgs() complete.Predictor {
+	return jobFiles
+}
+
+// AutocompleteFlags completes the flags Run parses.
+func (c *JobValidateCommand) AutocompleteFlags() complete.Flags {
+	return completeFlags(c.flags(), nil)
 }
 
 // describe names the input for a success message, since "- is valid" reads

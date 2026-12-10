@@ -12,9 +12,12 @@ package cli
 import (
 	"cmp"
 	"context"
+	"flag"
 	"fmt"
 	"io"
 	"time"
+
+	"github.com/posener/complete"
 
 	"github.com/afreidah/vagabond/internal/api"
 )
@@ -48,7 +51,7 @@ Usage: vagabond execution status [options] <id>
 
 // Run reads the execution and prints its record.
 func (c *ExecutionStatusCommand) Run(args []string) int {
-	client, ids := c.connect(c.FlagSet("execution status"), args, oneArg("<id>"), c.Help())
+	client, ids := c.connect(c.flags(), args, oneArg("<id>"), c.Help())
 	if client == nil {
 		return ExitFailure
 	}
@@ -61,6 +64,25 @@ func (c *ExecutionStatusCommand) Run(args []string) int {
 	c.Ui.Output(record(e))
 
 	return ExitSuccess
+}
+
+// flags registers what Run parses: the client options.
+func (c *ExecutionStatusCommand) flags() *flag.FlagSet {
+	fs := c.FlagSet("execution status")
+	c.clientFlags(fs)
+
+	return fs
+}
+
+// AutocompleteArgs completes the ID of one of the namespace's recent
+// executions.
+func (c *ExecutionStatusCommand) AutocompleteArgs() complete.Predictor {
+	return c.fromServer(c.flags, c.executionIDs)
+}
+
+// AutocompleteFlags completes the flags Run parses.
+func (c *ExecutionStatusCommand) AutocompleteFlags() complete.Flags {
+	return completeFlags(c.flags(), nil)
 }
 
 // -------------------------------------------------------------------------

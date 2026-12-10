@@ -15,12 +15,15 @@ package cli
 
 import (
 	"context"
+	"flag"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/posener/complete"
 
 	"github.com/afreidah/vagabond/internal/api"
 )
@@ -32,6 +35,8 @@ import (
 // JobPlanCommand implements `vagabond job plan`.
 type JobPlanCommand struct {
 	*Meta
+
+	verbose bool
 }
 
 // Synopsis returns the one-line description shown in help listings.
@@ -87,30 +92,20 @@ Plan Options:
 
 // Run plans the named job file or registered job on the server.
 func (c *JobPlanCommand) Run(args []string) int {
-	var (
-		meta    metaFlags
-		verbose bool
-	)
-
-	flags := c.FlagSet("job plan")
-	flags.Var(&meta, "meta", "job metadata as key=value, repeatable")
-	flags.BoolVar(&verbose, "verbose", false, "show each scorer's contribution")
-	c.namespaceFlag(flags)
-
-	client, paths := c.connect(flags, args, oneArg("<path or name>"), c.Help())
+	client, paths := c.connect(c.flags(), args, oneArg("<path or name>"), c.Help())
 	if client == nil {
 		return ExitFailure
 	}
 
-	req := api.PlanRequest{Name: paths[0], Meta: meta}
+	req := api.PlanRequest{Name: paths[0], Meta: c.jobMeta}
 
 	if isFile(paths[0]) {
-		src, code := c.checkJob(paths[0], meta)
+		src, code := c.checkJob(paths[0])
 		if src == nil {
 			return code
 		}
 
-		req = api.PlanRequest{Source: string(src), Meta: meta}
+		req = api.PlanRequest{Source: string(src), Meta: c.jobMeta}
 	}
 
 	plan, err := client.Plan(context.Background(), c.namespace, req)
@@ -118,7 +113,30 @@ func (c *JobPlanCommand) Run(args []string) int {
 		return c.apiFailure(err)
 	}
 
-	return c.render(plan, verbose)
+	return c.render(plan, c.verbose)
+}
+
+// flags registers what Run parses: -meta, -verbose, -namespace and the client
+// options.
+func (c *JobPlanCommand) flags() *flag.FlagSet {
+	fs := c.FlagSet("job plan")
+	c.metaFlag(fs)
+	fs.BoolVar(&c.verbose, "verbose", false, "show each scorer's contribution")
+	c.namespaceFlag(fs)
+	c.clientFlags(fs)
+
+	return fs
+}
+
+// AutocompleteArgs completes a job file, or the name of a job registered on
+// the server.
+func (c *JobPlanCommand) AutocompleteArgs() complete.Predictor {
+	return complete.PredictOr(jobFiles, c.fromServer(c.flags, c.jobNames))
+}
+
+// AutocompleteFlags completes the flags Run parses.
+func (c *JobPlanCommand) AutocompleteFlags() complete.Flags {
+	return completeFlags(c.flags(), nil)
 }
 
 // isFile reports whether arg names a job file rather than a registered job, so

@@ -16,8 +16,11 @@ package cli
 
 import (
 	"context"
+	"flag"
 	"fmt"
 	"time"
+
+	"github.com/posener/complete"
 )
 
 // JobRegisterCommand implements `vagabond job register`.
@@ -63,10 +66,7 @@ Register Options:
 // Run validates the job file and registers it, reporting whether it made a new
 // version.
 func (c *JobRegisterCommand) Run(args []string) int {
-	flags := c.FlagSet("job register")
-	c.namespaceFlag(flags)
-
-	client, paths := c.connect(flags, args, oneArg("<path>"), c.Help())
+	client, paths := c.connect(c.flags(), args, oneArg("<path>"), c.Help())
 	if client == nil {
 		return ExitFailure
 	}
@@ -94,4 +94,23 @@ func (c *JobRegisterCommand) Run(args []string) int {
 	}
 
 	return ExitSuccess
+}
+
+// flags registers what Run parses: -namespace and the client options.
+func (c *JobRegisterCommand) flags() *flag.FlagSet {
+	fs := c.FlagSet("job register")
+	c.namespaceFlag(fs)
+	c.clientFlags(fs)
+
+	return fs
+}
+
+// AutocompleteArgs completes a job file.
+func (c *JobRegisterCommand) AutocompleteArgs() complete.Predictor {
+	return jobFiles
+}
+
+// AutocompleteFlags completes the flags Run parses.
+func (c *JobRegisterCommand) AutocompleteFlags() complete.Flags {
+	return completeFlags(c.flags(), nil)
 }

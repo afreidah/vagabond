@@ -38,7 +38,8 @@ import (
 // Meta carries the state shared by every command. Commands print through Ui, so
 // a test injects a buffer rather than capturing process streams. Stdin and
 // Stdout are held raw for a specification piped in and for output streamed as
-// it arrives; ErrStream decides colour and carries the server's log.
+// it arrives; ErrStream decides colour and carries the server's log. The rest
+// hold the flags several commands share.
 type Meta struct {
 	Ui        cli.Ui
 	Stdin     io.Reader
@@ -49,6 +50,7 @@ type Meta struct {
 	namespace string
 	token     string
 	tls       tlsFlags
+	jobMeta   metaFlags
 }
 
 // color reports whether diagnostics should carry escape sequences.
@@ -110,25 +112,21 @@ func (m *Meta) namespaceFlag(fs *flag.FlagSet) {
 	fs.StringVar(&m.namespace, "namespace", os.Getenv(namespaceEnv), "namespace")
 }
 
-// connect adds the client flags to fs, parses args, and returns a client for
-// -address with the arguments left, or nil once a problem is reported.
-func (m *Meta) connect(fs *flag.FlagSet, args []string, want operands, help string) (*api.Client, []string) {
-	m.clientFlags(fs)
+// metaFlag registers -meta, for the commands that take a job's metadata.
+func (m *Meta) metaFlag(fs *flag.FlagSet) {
+	fs.Var(&m.jobMeta, "meta", "job metadata as key=value, repeatable")
+}
 
+// connect parses args into fs, which holds the client flags, and returns a
+// client for -address with the arguments left, or nil once a problem is
+// reported.
+func (m *Meta) connect(fs *flag.FlagSet, args []string, want operands, help string) (*api.Client, []string) {
 	got, ok := m.parse(fs, args, want, help)
 	if !ok {
 		return nil, nil
 	}
 
-	// net/http checks the server's certificate against the address's host
-	tlsConfig, _, err := m.tls.config("")
-	if err != nil {
-		m.Ui.Error(err.Error())
-
-		return nil, nil
-	}
-
-	client, err := api.NewClient(m.address, tlsConfig, m.token)
+	client, err := m.client()
 	if err != nil {
 		m.Ui.Error(err.Error())
 
@@ -136,6 +134,18 @@ func (m *Meta) connect(fs *flag.FlagSet, args []string, want operands, help stri
 	}
 
 	return client, got
+}
+
+// client builds a client from the client flags as parsed: -address, -token
+// and the -tls options.
+func (m *Meta) client() (*api.Client, error) {
+	// net/http checks the server's certificate against the address's host
+	tlsConfig, _, err := m.tls.config("")
+	if err != nil {
+		return nil, err
+	}
+
+	return api.NewClient(m.address, tlsConfig, m.token)
 }
 
 // -------------------------------------------------------------------------

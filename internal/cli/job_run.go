@@ -11,9 +11,17 @@
 
 package cli
 
+import (
+	"flag"
+
+	"github.com/posener/complete"
+)
+
 // JobRunCommand implements `vagabond job run`.
 type JobRunCommand struct {
 	*Meta
+
+	noLogs bool
 }
 
 // Synopsis returns the one-line description shown in help listings.
@@ -72,22 +80,12 @@ Run Options:
 
 // Run validates the job file, sends it, and follows the run to its end.
 func (c *JobRunCommand) Run(args []string) int {
-	var (
-		meta   metaFlags
-		noLogs bool
-	)
-
-	flags := c.FlagSet("job run")
-	flags.Var(&meta, "meta", "job metadata as key=value, repeatable")
-	flags.BoolVar(&noLogs, "no-logs", false, "do not print the task's output")
-	c.namespaceFlag(flags)
-
-	client, paths := c.connect(flags, args, oneArg("<path>"), c.Help())
+	client, paths := c.connect(c.flags(), args, oneArg("<path>"), c.Help())
 	if client == nil {
 		return ExitFailure
 	}
 
-	src, code := c.checkJob(paths[0], meta)
+	src, code := c.checkJob(paths[0])
 	if src == nil {
 		return code
 	}
@@ -96,10 +94,32 @@ func (c *JobRunCommand) Run(args []string) int {
 	ctx, stop := interruptible()
 	defer stop()
 
-	started, err := client.Run(ctx, c.namespace, string(src), meta)
+	started, err := client.Run(ctx, c.namespace, string(src), c.jobMeta)
 	if err != nil {
 		return c.apiFailure(err)
 	}
 
-	return c.follow(ctx, client, started, noLogs)
+	return c.follow(ctx, client, started, c.noLogs)
+}
+
+// flags registers what Run parses: -meta, -no-logs, -namespace and the client
+// options.
+func (c *JobRunCommand) flags() *flag.FlagSet {
+	fs := c.FlagSet("job run")
+	c.metaFlag(fs)
+	fs.BoolVar(&c.noLogs, "no-logs", false, "do not print the task's output")
+	c.namespaceFlag(fs)
+	c.clientFlags(fs)
+
+	return fs
+}
+
+// AutocompleteArgs completes a job file.
+func (c *JobRunCommand) AutocompleteArgs() complete.Predictor {
+	return jobFiles
+}
+
+// AutocompleteFlags completes the flags Run parses.
+func (c *JobRunCommand) AutocompleteFlags() complete.Flags {
+	return completeFlags(c.flags(), nil)
 }

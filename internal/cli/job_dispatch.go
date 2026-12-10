@@ -11,9 +11,17 @@
 
 package cli
 
+import (
+	"flag"
+
+	"github.com/posener/complete"
+)
+
 // JobDispatchCommand implements `vagabond job dispatch`.
 type JobDispatchCommand struct {
 	*Meta
+
+	noLogs bool
 }
 
 // Synopsis returns the one-line description shown in help listings.
@@ -55,17 +63,7 @@ Dispatch Options:
 // Run dispatches the named job's current version and follows the run to its
 // end.
 func (c *JobDispatchCommand) Run(args []string) int {
-	var (
-		meta   metaFlags
-		noLogs bool
-	)
-
-	flags := c.FlagSet("job dispatch")
-	flags.Var(&meta, "meta", "job metadata as key=value, repeatable")
-	flags.BoolVar(&noLogs, "no-logs", false, "do not print the task's output")
-	c.namespaceFlag(flags)
-
-	client, names := c.connect(flags, args, oneArg("<name>"), c.Help())
+	client, names := c.connect(c.flags(), args, oneArg("<name>"), c.Help())
 	if client == nil {
 		return ExitFailure
 	}
@@ -73,10 +71,32 @@ func (c *JobDispatchCommand) Run(args []string) int {
 	ctx, stop := interruptible()
 	defer stop()
 
-	started, err := client.Dispatch(ctx, c.namespace, names[0], meta)
+	started, err := client.Dispatch(ctx, c.namespace, names[0], c.jobMeta)
 	if err != nil {
 		return c.apiFailure(err)
 	}
 
-	return c.follow(ctx, client, started, noLogs)
+	return c.follow(ctx, client, started, c.noLogs)
+}
+
+// flags registers what Run parses: -meta, -no-logs, -namespace and the client
+// options.
+func (c *JobDispatchCommand) flags() *flag.FlagSet {
+	fs := c.FlagSet("job dispatch")
+	c.metaFlag(fs)
+	fs.BoolVar(&c.noLogs, "no-logs", false, "do not print the task's output")
+	c.namespaceFlag(fs)
+	c.clientFlags(fs)
+
+	return fs
+}
+
+// AutocompleteArgs completes the name of a job registered on the server.
+func (c *JobDispatchCommand) AutocompleteArgs() complete.Predictor {
+	return c.fromServer(c.flags, c.jobNames)
+}
+
+// AutocompleteFlags completes the flags Run parses.
+func (c *JobDispatchCommand) AutocompleteFlags() complete.Flags {
+	return completeFlags(c.flags(), nil)
 }

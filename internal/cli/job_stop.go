@@ -11,7 +11,10 @@ package cli
 
 import (
 	"context"
+	"flag"
 	"fmt"
+
+	"github.com/posener/complete"
 )
 
 // JobStopCommand implements `vagabond job stop`.
@@ -46,10 +49,7 @@ Stop Options:
 
 // Run stops the named job. Its executions already running are left alone.
 func (c *JobStopCommand) Run(args []string) int {
-	flags := c.FlagSet("job stop")
-	c.namespaceFlag(flags)
-
-	client, names := c.connect(flags, args, oneArg("<name>"), c.Help())
+	client, names := c.connect(c.flags(), args, oneArg("<name>"), c.Help())
 	if client == nil {
 		return ExitFailure
 	}
@@ -62,4 +62,23 @@ func (c *JobStopCommand) Run(args []string) int {
 	c.Ui.Output(fmt.Sprintf("Job %q stopped in namespace %q.", stopped.Name, stopped.Namespace))
 
 	return ExitSuccess
+}
+
+// flags registers what Run parses: -namespace and the client options.
+func (c *JobStopCommand) flags() *flag.FlagSet {
+	fs := c.FlagSet("job stop")
+	c.namespaceFlag(fs)
+	c.clientFlags(fs)
+
+	return fs
+}
+
+// AutocompleteArgs completes the name of a job registered on the server.
+func (c *JobStopCommand) AutocompleteArgs() complete.Predictor {
+	return c.fromServer(c.flags, c.jobNames)
+}
+
+// AutocompleteFlags completes the flags Run parses.
+func (c *JobStopCommand) AutocompleteFlags() complete.Flags {
+	return completeFlags(c.flags(), nil)
 }

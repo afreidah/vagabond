@@ -85,6 +85,40 @@ by the first 12 characters of the commit when it is known.
 - An unknown command prints the command list to stderr and exits 1.
 - A path argument of `-` reads the job file from standard input.
 
+### Shell completion
+
+`vagabond -autocomplete-install` adds completion to bash, zsh and fish, from
+the next shell on. It completes commands, every flag a command takes, and
+these values:
+
+| Where | Completes |
+|---|---|
+| `job validate`, `job run`, `job register` argument | `*.hcl` files, and directories on the way to them |
+| `job plan` argument | `*.hcl` files and registered job names |
+| `job dispatch`, `job status`, `job stop` argument | Registered job names |
+| `provider status`, `provider disable`, `provider enable` argument | Provider names |
+| `execution status`, `execution logs` argument | The namespace's 20 most recent execution IDs |
+| `dispatch status` argument | The namespace's 20 most recent dispatch IDs |
+| `execution list -job`, `-provider` | Registered job names, provider names |
+| `execution list -state` | The execution states |
+| `-log-level` | `debug`, `info`, `warn`, `error` |
+| `-config`, `-containerd`, `-tls-ca`, `-tls-cert`, `-tls-key` | Files |
+| `-data-dir`, `-cni-path` | Directories |
+
+```shell
+$ vagabond job status <TAB>
+docker-make  github-runner  go-make  static-analysis
+$ vagabond execution list -state s<TAB>
+submitted  succeeded
+```
+
+- Names and IDs come from the server the line names. The `-address`,
+  `-token`, `-tls-*` and `-namespace` flags typed before the cursor apply,
+  then their environment variables, as when the command runs. A command
+  without `-namespace` lists in `$VAGABOND_NAMESPACE`, then `default`.
+- A lookup waits at most 2 seconds. An unreachable server, a refused token or
+  a TLS failure completes nothing, and nothing is printed at the prompt.
+
 ## Connecting to the server
 
 Every command except `job validate`, `server` and `agent` calls the server's
@@ -100,10 +134,11 @@ each command's `-help` and left out of the flag tables below:
 | `-tls-key <path>` | `$VAGABOND_TLS_KEY` | The client certificate's key |
 | `-tls-server-name <name>` | `$VAGABOND_TLS_SERVER_NAME`, then the address's host | Name the server's certificate must carry |
 
-The `job` commands also take `-namespace <name>`, defaulting to
-`$VAGABOND_NAMESPACE`, then `default`; the execution, node and provider
-commands refuse it: execution IDs are global, nodes belong to pools, and
-provider usage is totalled across namespaces.
+The `job` commands and `execution list` also take `-namespace <name>`,
+defaulting to `$VAGABOND_NAMESPACE`, then `default`; the other execution
+commands and the dispatch, node and provider commands refuse it: execution and
+dispatch IDs are global, nodes belong to pools, and provider usage is totalled
+across namespaces.
 
 - An address without a scheme is taken as `http://`: `-address 10.0.0.5:4747`
   is `http://10.0.0.5:4747`. Use `https://` for a server with a `tls` block.

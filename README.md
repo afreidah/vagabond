@@ -286,11 +286,10 @@ Not implemented yet. Tracked in [issues](https://github.com/afreidah/vagabond/is
 - CI: commit statuses and push webhooks.
 - Own nodes: Firecracker on arm64, draining a node, removing unused images.
 - Server: degraded mode that keeps dispatching through a store outage, an
-  audit log, an image policy, redacting secrets from task output, and
-  reloading TLS certificates without a restart.
-- Operations: an event stream, blocking queries, Prometheus metrics and pprof,
-  backpressure limits, and version gating for rolling upgrades.
-- Interfaces: a web interface, a read-only terminal UI, and shell completion.
+  audit log, an image policy, and redacting secrets from task output.
+- Operations: an event stream, blocking queries, backpressure limits, and
+  version gating for rolling upgrades.
+- Interfaces: a web interface and a read-only terminal UI.
 - Providers: a `worker` plugin.
 - A Nomad task driver that dispatches to Vagabond.
 

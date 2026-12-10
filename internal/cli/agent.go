@@ -24,6 +24,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/posener/complete"
+
 	"github.com/afreidah/vagabond/internal/agent"
 	"github.com/afreidah/vagabond/internal/agent/executor"
 	"github.com/afreidah/vagabond/internal/agent/fingerprint"
@@ -54,6 +56,17 @@ const (
 // AgentCommand implements `vagabond agent`.
 type AgentCommand struct {
 	*Meta
+
+	server, pool, name, socket, dataDir, cgroupParent string
+	labels                                            metaFlags
+	caps                                              fingerprint.Caps
+	certs                                             tlsFlags
+	firecracker, noUserNS, readOnlyRoot               bool
+	vmm                                               executor.DaemonConfig
+	maxLogMiB                                         int
+	telOpts                                           telemetry.Options
+	network                                           executor.NetworkConfig
+	capAdd                                            []string
 }
 
 // Synopsis returns the one-line description shown in help listings.
@@ -182,81 +195,38 @@ Agent Options:
 // Run prepares the node and stays connected to the server until an interrupt
 // or SIGTERM.
 func (c *AgentCommand) Run(args []string) int {
-	var (
-		server, pool, name, socket, dataDir, cgroupParent string
-		labels                                            metaFlags
-		caps                                              fingerprint.Caps
-		certs                                             tlsFlags
-		firecracker                                       bool
-		vmm                                               executor.DaemonConfig
-		maxLogMiB                                         int
-		telOpts                                           telemetry.Options
-		network                                           executor.NetworkConfig
-		capAdd                                            []string
-		noUserNS, readOnlyRoot                            bool
-	)
-
-	host, _ := os.Hostname()
-
-	flags := c.FlagSet("agent")
-	flags.StringVar(&server, "server", config.DefaultAgentBind, "the server's agent address")
-	flags.StringVar(&pool, "pool", "default", "the pool the node joins")
-	flags.StringVar(&name, "name", host, "the node's name")
-	flags.Var(&labels, "label", "a label on the node as key=value, repeatable")
-	flags.Int64Var(&caps.CPU, "cpu", 0, "millicores the agent may use")
-	flags.Int64Var(&caps.Memory, "memory", 0, "MiB the agent may use")
-	flags.StringVar(&socket, "containerd", defaultContainerd, "containerd's socket")
-	flags.BoolVar(&firecracker, "firecracker", false, "run workloads in Firecracker microVMs too")
-	flags.IntVar(&vmm.UID, "firecracker-uid", 990, "the user Firecracker runs as")
-	flags.IntVar(&vmm.GID, "firecracker-gid", 990, "the group Firecracker runs as")
-	flags.StringVar(&vmm.Uplink, "firecracker-uplink", "", "the interface microVM traffic leaves through")
-	flags.StringVar(&dataDir, "data-dir", defaultDataDir, "where workload output is kept")
-	flags.IntVar(&maxLogMiB, "max-log-mib", int(execution.DefaultMaxLogBytes>>20), "MiB of each workload's output kept")
-	flags.StringVar(&cgroupParent, "cgroup-parent", "", "a cgroup to create workloads under")
-	flags.BoolVar(&network.Host, "host-network", false, "run containers on the node's own network")
-	flags.TextVar(&network.Pool, "container-pool", executor.DefaultContainerPool, "the range container addresses come from")
-	flags.TextVar(&network.DNS, "dns", executor.DefaultDNS, "the name server isolated workloads resolve through")
-	flags.StringVar(&network.CNIPath, "cni-path", executor.DefaultCNIPath, "where the CNI plugins are")
-	flags.Func("cap-add", "a capability containers get beyond the default few, repeatable", func(c string) error {
-		capAdd = append(capAdd, c)
-
-		return nil
-	})
-	flags.BoolVar(&noUserNS, "no-userns", false, "run containers without a user namespace of their own")
-	flags.BoolVar(&readOnlyRoot, "read-only-root", false, "make containers' root filesystems read-only")
-	telOpts.Register(flags)
-	certs.register(flags, tlsFlags{})
+	fs := c.flags()
 
 	// An argument ends flag parsing, so the flags after one would be dropped unsaid
-	if _, ok := c.parse(flags, args, noArgs, c.Help()); !ok {
+	if _, ok := c.parse(fs, args, noArgs, c.Help()); !ok {
 		return ExitFailure
 	}
 
-	tlsConfig, pair, name, err := identify(&certs, server, name, flagSet(flags, "name"))
+	tlsConfig, pair, name, err := identify(&c.certs, c.server, c.name, flagSet(fs, "name"))
 	if err != nil {
 		return c.Errorf("%s", err)
 	}
 
-	if maxLogMiB < 1 {
-		return c.Errorf("Invalid -max-log-mib %d: a node keeps at least 1 MiB of each workload's output.", maxLogMiB)
+	if c.maxLogMiB < 1 {
+		return c.Errorf("Invalid -max-log-mib %d: a node keeps at least 1 MiB of each workload's output.", c.maxLogMiB)
 	}
 
 	ctx, stop := interruptible()
 	defer stop()
 
-	tel, flush, err := c.startTelemetry(ctx, telOpts, "vagabond-agent")
+	tel, flush, err := c.startTelemetry(ctx, c.telOpts, "vagabond-agent")
 	if err != nil {
 		return c.Errorf("%s", err)
 	}
 
 	defer flush()
 
-	node, err := fingerprint.Take(os.DirFS("/"), caps)
+	node, err := fingerprint.Take(os.DirFS("/"), c.caps)
 	if err != nil {
 		return c.Errorf("Reading the node: %s", err)
 	}
 
-	parent := cgroupParent
+	parent := c.cgroupParent
 	if parent == "" {
 		if parent, err = agent.Delegate(node.Cgroup); err != nil {
 			return c.Errorf("%s", err)
@@ -264,9 +234,9 @@ func (c *AgentCommand) Run(args []string) int {
 	}
 
 	exec, err := executor.New(&executor.Config{
-		Socket: socket, Namespace: workloadNamespace, DataDir: dataDir, Cgroup: parent,
-		MaxLogBytes: int64(maxLogMiB) << 20, Network: network, Telemetry: tel,
-		CapAdd: capAdd, NoUserNS: noUserNS, ReadOnlyRoot: readOnlyRoot,
+		Socket: c.socket, Namespace: workloadNamespace, DataDir: c.dataDir, Cgroup: parent,
+		MaxLogBytes: int64(c.maxLogMiB) << 20, Network: c.network, Telemetry: tel,
+		CapAdd: c.capAdd, NoUserNS: c.noUserNS, ReadOnlyRoot: c.readOnlyRoot,
 	})
 	if err != nil {
 		return c.Errorf("%s", err)
@@ -278,17 +248,17 @@ func (c *AgentCommand) Run(args []string) int {
 
 	// MicroVMs as well, through a vagabond-firecracker of the agent's own, whose
 	// exit stops the agent rather than leave it running without them.
-	if firecracker {
-		vmm.Binary, vmm.Dir = "vagabond-firecracker", filepath.Join(dataDir, "firecracker")
-		vmm.LogLevel = strings.ToLower(telOpts.Level.String())
-		vmm.MaxLogMiB, vmm.DNS = maxLogMiB, network.DNS
+	if c.firecracker {
+		c.vmm.Binary, c.vmm.Dir = "vagabond-firecracker", filepath.Join(c.dataDir, "firecracker")
+		c.vmm.LogLevel = strings.ToLower(c.telOpts.Level.String())
+		c.vmm.MaxLogMiB, c.vmm.DNS = c.maxLogMiB, c.network.DNS
 
 		var (
 			vm   *executor.Firecracker
 			done func()
 		)
 
-		if ctx, vm, done, err = startFirecracker(ctx, &vmm, c.ErrStream, socket, parent); err != nil {
+		if ctx, vm, done, err = startFirecracker(ctx, &c.vmm, c.ErrStream, c.socket, parent); err != nil {
 			return c.Errorf("%s", err)
 		}
 
@@ -302,13 +272,13 @@ func (c *AgentCommand) Run(args []string) int {
 	}
 
 	tel.Named("agent").InfoContext(ctx, "node read",
-		"node", name, "pool", pool, "cpu", node.CPU, "memory", node.Memory, "cgroup", parent)
+		"node", name, "pool", c.pool, "cpu", node.CPU, "memory", node.Memory, "cgroup", parent)
 
 	// A renewed certificate is presented from the next connection on
 	onHangup(ctx, func() { reloadCertificate(ctx, tel.Named("agent"), pair) }, pair)
 
 	cfg := agent.Config{
-		Server: server, Pool: pool, Name: name, Labels: labels, TLS: tlsConfig, Version: version.String(),
+		Server: c.server, Pool: c.pool, Name: name, Labels: c.labels, TLS: tlsConfig, Version: version.String(),
 	}
 
 	a, err := agent.New(ctx, &cfg, node, tel, execs...)
@@ -321,6 +291,53 @@ func (c *AgentCommand) Run(args []string) int {
 	}
 
 	return ExitSuccess
+}
+
+// flags registers what Run parses: the node's identity and caps, how its
+// workloads run, the telemetry options and the TLS to the server.
+func (c *AgentCommand) flags() *flag.FlagSet {
+	host, _ := os.Hostname()
+
+	fs := c.FlagSet("agent")
+	fs.StringVar(&c.server, "server", config.DefaultAgentBind, "the server's agent address")
+	fs.StringVar(&c.pool, "pool", "default", "the pool the node joins")
+	fs.StringVar(&c.name, "name", host, "the node's name")
+	fs.Var(&c.labels, "label", "a label on the node as key=value, repeatable")
+	fs.Int64Var(&c.caps.CPU, "cpu", 0, "millicores the agent may use")
+	fs.Int64Var(&c.caps.Memory, "memory", 0, "MiB the agent may use")
+	fs.StringVar(&c.socket, "containerd", defaultContainerd, "containerd's socket")
+	fs.BoolVar(&c.firecracker, "firecracker", false, "run workloads in Firecracker microVMs too")
+	fs.IntVar(&c.vmm.UID, "firecracker-uid", 990, "the user Firecracker runs as")
+	fs.IntVar(&c.vmm.GID, "firecracker-gid", 990, "the group Firecracker runs as")
+	fs.StringVar(&c.vmm.Uplink, "firecracker-uplink", "", "the interface microVM traffic leaves through")
+	fs.StringVar(&c.dataDir, "data-dir", defaultDataDir, "where workload output is kept")
+	fs.IntVar(&c.maxLogMiB, "max-log-mib", int(execution.DefaultMaxLogBytes>>20), "MiB of each workload's output kept")
+	fs.StringVar(&c.cgroupParent, "cgroup-parent", "", "a cgroup to create workloads under")
+	fs.BoolVar(&c.network.Host, "host-network", false, "run containers on the node's own network")
+	fs.TextVar(&c.network.Pool, "container-pool", executor.DefaultContainerPool, "the range container addresses come from")
+	fs.TextVar(&c.network.DNS, "dns", executor.DefaultDNS, "the name server isolated workloads resolve through")
+	fs.StringVar(&c.network.CNIPath, "cni-path", executor.DefaultCNIPath, "where the CNI plugins are")
+	fs.Func("cap-add", "a capability containers get beyond the default few, repeatable", func(capability string) error {
+		c.capAdd = append(c.capAdd, capability)
+
+		return nil
+	})
+	fs.BoolVar(&c.noUserNS, "no-userns", false, "run containers without a user namespace of their own")
+	fs.BoolVar(&c.readOnlyRoot, "read-only-root", false, "make containers' root filesystems read-only")
+	c.telOpts.Register(fs)
+	c.certs.register(fs, tlsFlags{})
+
+	return fs
+}
+
+// AutocompleteArgs completes nothing, since the command takes no argument.
+func (c *AgentCommand) AutocompleteArgs() complete.Predictor {
+	return complete.PredictNothing
+}
+
+// AutocompleteFlags completes the flags Run parses.
+func (c *AgentCommand) AutocompleteFlags() complete.Flags {
+	return completeFlags(c.flags(), nil)
 }
 
 // errExitedZero is the daemon's exit when it ended cleanly, which the agent

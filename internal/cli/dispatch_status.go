@@ -12,11 +12,14 @@ package cli
 import (
 	"cmp"
 	"context"
+	"flag"
 	"fmt"
 	"io"
 	"maps"
 	"slices"
 	"strings"
+
+	"github.com/posener/complete"
 
 	"github.com/afreidah/vagabond/internal/api"
 )
@@ -51,7 +54,7 @@ Usage: vagabond dispatch status [options] <id>
 
 // Run reads the dispatch and prints its record and executions.
 func (c *DispatchStatusCommand) Run(args []string) int {
-	client, ids := c.connect(c.FlagSet("dispatch status"), args, oneArg("<id>"), c.Help())
+	client, ids := c.connect(c.flags(), args, oneArg("<id>"), c.Help())
 	if client == nil {
 		return ExitFailure
 	}
@@ -64,6 +67,25 @@ func (c *DispatchStatusCommand) Run(args []string) int {
 	c.Ui.Output(dispatchRecord(d))
 
 	return ExitSuccess
+}
+
+// flags registers what Run parses: the client options.
+func (c *DispatchStatusCommand) flags() *flag.FlagSet {
+	fs := c.FlagSet("dispatch status")
+	c.clientFlags(fs)
+
+	return fs
+}
+
+// AutocompleteArgs completes the ID of one of the namespace's recent
+// dispatches.
+func (c *DispatchStatusCommand) AutocompleteArgs() complete.Predictor {
+	return c.fromServer(c.flags, c.dispatchIDs)
+}
+
+// AutocompleteFlags completes the flags Run parses.
+func (c *DispatchStatusCommand) AutocompleteFlags() complete.Flags {
+	return completeFlags(c.flags(), nil)
 }
 
 // -------------------------------------------------------------------------
