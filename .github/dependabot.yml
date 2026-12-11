@@ -5,7 +5,9 @@
 #
 # Weekly updates for Go modules and GitHub Actions. Actions are pinned by commit
 # SHA in the workflows, so Dependabot is what keeps those pins current rather
-# than leaving them to rot at whatever revision they were added on.
+# than leaving them to rot at whatever revision they were added on. Go modules
+# come as one pull request, since each change to go.mod needs a .version bump
+# pushed to it before it merges.
 # -------------------------------------------------------------------------------
 
 version: 2
@@ -15,7 +17,10 @@ updates:
     directory: /
     schedule:
       interval: weekly
-    open-pull-requests-limit: 5
+    groups:
+      go-modules:
+        patterns:
+          - "*"
 
   - package-ecosystem: github-actions
     directory: /
