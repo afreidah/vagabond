@@ -12,7 +12,7 @@ a supervisor.
 
 ## Building
 
-Requires the Go version in `go.mod` (1.27.4).
+Requires the Go version in `go.mod` (1.27.5).
 
 ```bash
 make build                       # ./vagabond, version from .version (dev if the file is missing)
@@ -43,7 +43,7 @@ make push DOCKER_REGISTRY=registry.internal   # linux/amd64 and linux/arm64, tag
 
 | | |
 |---|---|
-| Build / run base | `golang:1.27.4-alpine` / `alpine:3.21` with `ca-certificates` |
+| Build / run base | `golang:1.27.5-alpine` / `alpine:3.21` with `ca-certificates` |
 | User | `appuser`, UID 10001 |
 | Entrypoint | `vagabond`; pass `server ...` or `agent ...` |
 | Ports | `EXPOSE 4747 4748` |
