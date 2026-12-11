@@ -152,6 +152,7 @@ func TestAuth_EveryRouteChecksItsNamespace(t *testing.T) {
 		{http.MethodDelete, "/v1/execution/" + exec, nil},
 		{http.MethodPost, "/v1/provider/fn/disable", nil},
 		{http.MethodPost, "/v1/provider/fn/enable", nil},
+		{http.MethodPost, "/v1/system/gc", nil},
 	}
 
 	elsewhere := h.as(elsewhereSecret)

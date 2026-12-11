@@ -898,7 +898,8 @@ func TestNamespace_Undeclared(t *testing.T) {
 // -------------------------------------------------------------------------
 
 // downStore is a memory store that cannot be reached: every dispatch it is
-// asked to record, and every ping, fails as the Postgres store does.
+// asked to record, every collection, and every ping, fails as the Postgres
+// store does.
 type downStore struct {
 	*memory.Executions
 }
@@ -908,13 +909,18 @@ func (downStore) CreateDispatch(context.Context, *execution.Dispatch) error {
 	return fmt.Errorf("create dispatch: %w", state.ErrUnavailable)
 }
 
+// Collect fails, as deleting from an unreachable store does.
+func (downStore) Collect(context.Context, time.Time, execution.Retention) (execution.Collected, error) {
+	return execution.Collected{}, fmt.Errorf("collect: %w", state.ErrUnavailable)
+}
+
 // Ping fails, as asking an unreachable store does.
 func (downStore) Ping(context.Context) error {
 	return state.ErrUnavailable
 }
 
-// A dispatch refused because the store is unreachable is a 503, health says
-// so, and a plan still answers from the snapshot.
+// A dispatch or a collection refused because the store is unreachable is a
+// 503, health says so, and a plan still answers from the snapshot.
 func TestStoreOutage_RefusesNewWork(t *testing.T) {
 	reg, led := fixtures(t)
 	srv := httptest.NewServer(New(reg, led, downStore{memory.NewExecutions()}, memory.NewJobs(),
@@ -925,6 +931,10 @@ func TestStoreOutage_RefusesNewWork(t *testing.T) {
 
 	if status := h.call(t, http.MethodPost, "/v1/jobs/run", api.RunRequest{Source: sleepyJob}, nil); status != http.StatusServiceUnavailable {
 		t.Errorf("run status = %d, want 503", status)
+	}
+
+	if status := h.call(t, http.MethodPost, "/v1/system/gc", nil, nil); status != http.StatusServiceUnavailable {
+		t.Errorf("gc status = %d, want 503", status)
 	}
 
 	var health api.Health

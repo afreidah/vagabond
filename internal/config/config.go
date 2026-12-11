@@ -16,7 +16,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"time"
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/gohcl"
@@ -81,17 +80,19 @@ const (
 
 // ServerBlock configures vagabond server. Absent means the defaults. TLS
 // covers the API; AgentTLS covers the agent listener at AgentBind. MaxLogMiB
-// is how much of an execution's output is kept, the end of it, and
-// LogRetention how long it is kept after the execution ends. Vault is where
-// tasks that read secrets log in.
+// is how much of an execution's output is kept, the end of it, LogRetention
+// how long it is kept after the execution ends, and ExecutionRetention how
+// long a done dispatch and its executions are kept. Vault is where tasks that
+// read secrets log in.
 type ServerBlock struct {
-	Bind         *string       `hcl:"bind,optional"`
-	AgentBind    *string       `hcl:"agent_bind,optional"`
-	MaxLogMiB    *int          `hcl:"max_log_mib,optional"`
-	LogRetention *job.Duration `hcl:"log_retention,optional"`
-	TLS          *TLSBlock     `hcl:"tls,block"`
-	AgentTLS     *TLSBlock     `hcl:"agent_tls,block"`
-	Vault        *VaultBlock   `hcl:"vault,block"`
+	Bind               *string       `hcl:"bind,optional"`
+	AgentBind          *string       `hcl:"agent_bind,optional"`
+	MaxLogMiB          *int          `hcl:"max_log_mib,optional"`
+	LogRetention       *job.Duration `hcl:"log_retention,optional"`
+	ExecutionRetention *job.Duration `hcl:"execution_retention,optional"`
+	TLS                *TLSBlock     `hcl:"tls,block"`
+	AgentTLS           *TLSBlock     `hcl:"agent_tls,block"`
+	Vault              *VaultBlock   `hcl:"vault,block"`
 }
 
 // TLSBlock is one listener's TLS: the certificate and key the server presents,
@@ -132,15 +133,18 @@ func (s *ServerBlock) MaxLogBytes() int64 {
 	return int64(*s.MaxLogMiB) << 20
 }
 
-// RetainLogs returns how long an execution's output is kept after it ends. A
-// nil block or an unset one is the default; validation has proved a set one
-// parses.
-func (s *ServerBlock) RetainLogs() time.Duration {
+// Retention returns how long output and the records of done dispatches are
+// kept. A nil block or an unset setting is the default; validation has proved
+// a set one parses.
+func (s *ServerBlock) Retention() execution.Retention {
 	if s == nil {
-		return execution.DefaultLogRetention
+		return execution.DefaultRetention
 	}
 
-	return s.LogRetention.StdOr(execution.DefaultLogRetention)
+	return execution.Retention{
+		Logs:       s.LogRetention.StdOr(execution.DefaultRetention.Logs),
+		Executions: s.ExecutionRetention.StdOr(execution.DefaultRetention.Executions),
+	}
 }
 
 // Namespace is an owner of jobs and, optionally, of its own share of each
@@ -396,9 +400,8 @@ func (f *File) validate() hcl.Diagnostics {
 }
 
 // validate reports server settings that cannot be applied: an agent listener
-// that could not verify agents, a ceiling that keeps no output, a retention
-// that does not parse or keeps nothing, and a vault block it cannot log in
-// with.
+// that could not verify agents, a ceiling that keeps no output, retentions
+// that do not parse or keep nothing, and a vault block it cannot log in with.
 func (s *ServerBlock) validate() hcl.Diagnostics {
 	var diags hcl.Diagnostics
 
@@ -418,15 +421,27 @@ func (s *ServerBlock) validate() hcl.Diagnostics {
 			"must be at least 1.", *s.MaxLogMiB)))
 	}
 
-	if s.LogRetention != nil {
-		if retain, err := s.LogRetention.Std(); err != nil || retain <= 0 {
-			diags = append(diags, hclx.Error("Invalid log_retention", fmt.Sprintf("The server block "+
-				"sets log_retention to %q. It is how long output is kept after its execution ends, "+
-				"a duration above zero such as \"168h\".", *s.LogRetention)))
-		}
-	}
+	diags = append(diags, positiveDuration("log_retention", s.LogRetention,
+		"how long output is kept after its execution ends")...)
+	diags = append(diags, positiveDuration("execution_retention", s.ExecutionRetention,
+		"how long a done dispatch and its executions are kept")...)
 
 	return append(diags, s.Vault.validate()...)
+}
+
+// positiveDuration reports the server setting key when it is set to d and d
+// does not parse or keeps nothing, saying it is what means.
+func positiveDuration(key string, d *job.Duration, means string) hcl.Diagnostics {
+	if d == nil {
+		return nil
+	}
+
+	if v, err := d.Std(); err == nil && v > 0 {
+		return nil
+	}
+
+	return hcl.Diagnostics{hclx.Error("Invalid "+key, fmt.Sprintf("The server block sets %s to %q. "+
+		"It is %s, a duration above zero such as \"168h\".", key, *d, means))}
 }
 
 // validateNamespaces reports namespaces declared twice, and shares of

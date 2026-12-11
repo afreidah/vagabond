@@ -63,9 +63,10 @@ type serverLedger interface {
 
 // serverExecutions is where runs and attempts are recorded, read back and
 // listed, where dispatches a dead owner left are claimed and cancels are
-// requested, where stored output is read, as dispatch reads it too, and
-// pruned, and whose reachability health reports. A schedule that prohibits
-// overlap asks it whether a job still has a dispatch running.
+// requested, where stored output is read, as dispatch reads it too, where what
+// runs leave behind is collected, and whose reachability health reports. A
+// schedule that prohibits overlap asks it whether a job still has a dispatch
+// running.
 type serverExecutions interface {
 	dispatch.Executions
 	GetDispatch(ctx context.Context, id execution.ID) (*execution.Dispatch, error)
@@ -76,7 +77,7 @@ type serverExecutions interface {
 		ctx context.Context, owner string, now, until time.Time, skip []execution.ID,
 	) ([]*execution.Dispatch, error)
 	RequestCancel(ctx context.Context, id execution.ID, at time.Time) error
-	PruneLogs(ctx context.Context, before time.Time) (int, error)
+	Collect(ctx context.Context, now time.Time, keep execution.Retention) (execution.Collected, error)
 	Ping(ctx context.Context) error
 }
 
@@ -125,8 +126,8 @@ type Server struct {
 	now        func() time.Time
 	tiers      job.TierMode // the deployment's tier mode; empty is the default
 
-	maxLogBytes int64         // how much of an execution's output is kept
-	retainLogs  time.Duration // how long output is kept after its execution ends
+	maxLogBytes int64               // how much of an execution's output is kept
+	retain      execution.Retention // how long output and records are kept once a run is over
 
 	followPoll time.Duration
 	stopping   chan struct{} // closed when shutdown begins, ending every followed output
@@ -180,11 +181,16 @@ func WithTierMode(mode job.TierMode) Option {
 	return func(s *Server) { s.tiers = mode }
 }
 
-// WithLogs sets how much of each execution's output is kept and for how long
-// after it ends, in place of execution.DefaultMaxLogBytes and
-// execution.DefaultLogRetention.
-func WithLogs(maxBytes int64, retain time.Duration) Option {
-	return func(s *Server) { s.maxLogBytes, s.retainLogs = maxBytes, retain }
+// WithMaxLogBytes sets how much of each execution's output is kept, the end
+// of it, in place of execution.DefaultMaxLogBytes.
+func WithMaxLogBytes(n int64) Option {
+	return func(s *Server) { s.maxLogBytes = n }
+}
+
+// WithRetention sets how long output and the records of done dispatches are
+// kept, in place of execution.DefaultRetention.
+func WithRetention(keep execution.Retention) Option {
+	return func(s *Server) { s.retain = keep }
 }
 
 // WithTokens makes every route but health and the signing keys require one of
@@ -231,7 +237,7 @@ func New(
 		tel:         tel.Named("server"),
 		now:         time.Now,
 		maxLogBytes: execution.DefaultMaxLogBytes,
-		retainLogs:  execution.DefaultLogRetention,
+		retain:      execution.DefaultRetention,
 		followPoll:  defaultFollowPoll,
 		stopping:    make(chan struct{}),
 		wake:        make(chan struct{}, 1),
@@ -286,6 +292,7 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("GET /v1/providers", s.route(Authenticated, s.listProviders))
 	mux.HandleFunc("POST /v1/provider/{name}/disable", s.route(Management, s.disableProvider))
 	mux.HandleFunc("POST /v1/provider/{name}/enable", s.route(Management, s.enableProvider))
+	mux.HandleFunc("POST /v1/system/gc", s.route(Management, s.collectGarbage))
 
 	return mux
 }

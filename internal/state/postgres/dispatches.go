@@ -257,3 +257,32 @@ func dispatchOf(row *db.Dispatch) (*execution.Dispatch, error) {
 func dispatchNamed(id execution.ID) string {
 	return "dispatch " + id.String()
 }
+
+// -------------------------------------------------------------------------
+// COLLECTION
+// -------------------------------------------------------------------------
+
+// Collect deletes the output of executions that ended keep.Logs before now,
+// then every dispatch done keep.Executions before now, with its executions
+// and their output, in one transaction.
+func (s *Store) Collect(ctx context.Context, now time.Time, keep execution.Retention) (execution.Collected, error) {
+	var c execution.Collected
+
+	err := s.serializable(ctx, func(q *db.Queries) error {
+		logs, err := q.PruneExecutionLogs(ctx, new(now.Add(-keep.Logs)))
+		if err != nil {
+			return fmt.Errorf("collect output: %w", err)
+		}
+
+		gone, err := q.CollectDispatches(ctx, new(now.Add(-keep.Executions)))
+		if err != nil {
+			return fmt.Errorf("collect dispatches: %w", err)
+		}
+
+		c = execution.Collected{Logs: int(logs), Dispatches: int(gone.Dispatches), Executions: int(gone.Executions)}
+
+		return nil
+	})
+
+	return c, err
+}

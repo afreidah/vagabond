@@ -93,6 +93,39 @@ func (q *Queries) CloseDispatch(ctx context.Context, arg CloseDispatchParams) (i
 	return result.RowsAffected(), nil
 }
 
+const collectDispatches = `-- name: CollectDispatches :one
+WITH dispatches_gone AS (
+    DELETE FROM dispatches WHERE done_at < $1
+    RETURNING dispatch_id
+),
+executions_gone AS (
+    DELETE FROM executions WHERE dispatch_id IN (SELECT dispatch_id FROM dispatches_gone)
+    RETURNING id
+),
+output_gone AS (
+    DELETE FROM execution_logs WHERE execution_id IN (SELECT id FROM executions_gone)
+    RETURNING execution_id
+)
+SELECT
+    (SELECT count(*) FROM dispatches_gone) AS dispatches,
+    (SELECT count(*) FROM executions_gone) AS executions
+`
+
+type CollectDispatchesRow struct {
+	Dispatches int64
+	Executions int64
+}
+
+// Deletes every dispatch done before before, with its executions and their
+// output, counting the dispatches and executions. CockroachDB refuses a
+// statement in WITH that returns nothing, so each returns its rows.
+func (q *Queries) CollectDispatches(ctx context.Context, before *time.Time) (CollectDispatchesRow, error) {
+	row := q.db.QueryRow(ctx, collectDispatches, before)
+	var i CollectDispatchesRow
+	err := row.Scan(&i.Dispatches, &i.Executions)
+	return i, err
+}
+
 const createDispatch = `-- name: CreateDispatch :exec
 
 INSERT INTO dispatches (

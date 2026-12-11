@@ -19,7 +19,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -176,41 +175,6 @@ func (h *harness) getLogs(t *testing.T, id, query string) (int, string, string) 
 	defer resp.Body.Close()
 
 	return resp.StatusCode, resp.Header.Get(api.LogsStartHeader), readLogs(t, resp.Body)
-}
-
-// Pruning takes the output of executions that ended longer ago than the
-// retention, and leaves the rest.
-func TestPrune_TakesOutputPastTheRetention(t *testing.T) {
-	reg, led := fixtures(t)
-	executions := memory.NewExecutions()
-	s := New(reg, led, executions, memory.NewJobs(), memory.NewProviders(), nil,
-		WithLogs(execution.DefaultMaxLogBytes, time.Hour))
-
-	old, oldLease := ended(t, executions, time.Now().Add(-2*time.Hour), 0)
-	recent, recentLease := ended(t, executions, time.Now(), 0)
-
-	for id, lease := range map[execution.ID]execution.Lease{old: oldLease, recent: recentLease} {
-		if err := executions.AppendLog(t.Context(), id, 0, []byte("output"), 0, lease); err != nil {
-			t.Fatalf("AppendLog() = %v", err)
-		}
-	}
-
-	if err := s.prune(t.Context()); err != nil {
-		t.Fatalf("prune() = %v", err)
-	}
-
-	for id, want := range map[execution.ID]string{old: "", recent: "output"} {
-		var out strings.Builder
-
-		err := executions.ReadLog(t.Context(), id, 0, func(_ int64, data []byte) error {
-			out.Write(data)
-
-			return nil
-		})
-		if err != nil || out.String() != want {
-			t.Errorf("ReadLog(%s) = %q, %v; want %q", id, out.String(), err, want)
-		}
-	}
 }
 
 // dispatched records a running dispatch leased to this test for an hour, for

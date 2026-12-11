@@ -19,7 +19,7 @@ window.vagabondDiagram = {
     '    DISABLED[Disabled provider<br>read 5s]:::background',
     '    REAP[Reservation<br>reaper 5m]:::background',
     '    CLAIM[Dispatch<br>claim 30s]:::background',
-    '    PRUNE[Output<br>retention 1h]:::background',
+    '    GC[Garbage<br>collection 1h]:::background',
     '    LAUNCH[Periodic<br>launches]:::background',
     '    API([HTTP<br>requests]):::entry',
     '    HEALTH[Store<br>health]:::filter',
@@ -47,7 +47,7 @@ window.vagabondDiagram = {
     '    SRV --> DISABLED',
     '    SRV --> REAP',
     '    SRV --> CLAIM',
-    '    SRV --> PRUNE',
+    '    SRV --> GC',
     '    SRV --> LAUNCH',
     '    SRV --> LISTENER',
     '',
@@ -58,6 +58,7 @@ window.vagabondDiagram = {
     '    CLAIM -->|resume| DISPATCH',
     '    LAUNCH -->|start| DISPATCH',
     '    API -->|register, stop: wake| LAUNCH',
+    '    API -->|system gc| GC',
     '    DISPATCH --> LEASE',
     '    DISPATCH -->|per attempt| RUNNER',
     '    LEASE -->|cancel, lease lost| RUNNER',
@@ -72,7 +73,7 @@ window.vagabondDiagram = {
     '    DISABLED --> REGSNAP',
     '    REAP --> STORE',
     '    CLAIM --> STORE',
-    '    PRUNE --> STORE',
+    '    GC --> STORE',
     '    LAUNCH -->|claim| STORE',
     '    DISPATCH --> STORE',
     '    RUNNER --> STORE',
@@ -105,7 +106,7 @@ window.vagabondDiagram = {
     API: {
       title: 'HTTP API',
       badge: 'entry', badgeText: 'per request',
-      body: '<p>Requests start the per-dispatch and per-request goroutines: <code>POST /v1/jobs/run</code> and <code>POST /v1/job/{name}/dispatch</code> start a dispatch, <code>GET /v1/health</code> pings the store, and <code>GET /v1/execution/{id}/logs?follow=true</code> opens a live output stream.</p><p><code>DELETE /v1/execution/{id}</code> cancels a dispatch this server runs at once. For one held elsewhere it writes <code>cancel_requested_at</code> on the dispatch, keeping the first request&rsquo;s time, and returns the execution as it stands; the owner sees the request at its next lease renewal.</p><p>On SIGINT or SIGTERM in-flight requests get 10s and every live stream ends at once. Running dispatches are not cancelled.</p><p><a href="../architecture/">Architecture diagram &rarr;</a></p>'
+      body: '<p>Requests start the per-dispatch and per-request goroutines: <code>POST /v1/jobs/run</code> and <code>POST /v1/job/{name}/dispatch</code> start a dispatch, <code>GET /v1/health</code> pings the store, and <code>GET /v1/execution/{id}/logs?follow=true</code> opens a live output stream.</p><p><code>DELETE /v1/execution/{id}</code> cancels a dispatch this server runs at once. For one held elsewhere it writes <code>cancel_requested_at</code> on the dispatch, keeping the first request&rsquo;s time, and returns the execution as it stands; the owner sees the request at its next lease renewal.</p><p><code>POST /v1/system/gc</code> runs garbage collection at once and answers with what it deleted.</p><p>On SIGINT or SIGTERM in-flight requests get 10s and every live stream ends at once. Running dispatches are not cancelled.</p><p><a href="../architecture/">Architecture diagram &rarr;</a></p>'
     },
     CAPS: {
       title: 'Capability refresh',
@@ -127,10 +128,10 @@ window.vagabondDiagram = {
       badge: 'background', badgeText: 'every 5 min',
       body: '<p><code>Dispatcher.Reap</code> drops quota reservations no execution was recorded for: the process died, or the store refused the record, between reserving and recording. It selects reservations created more than 1h ago (<code>ledger.StaleAfter</code>) and drops, charging nothing, each one whose execution record does not exist.</p><p><b>At startup:</b> once, before serving.</p><p>A reservation whose execution is recorded is left to that execution&rsquo;s runner, and one whose record cannot be read is kept for the next tick. No provider is called.</p><p>On Postgres the pass is one serializable transaction that claims rows <code>FOR UPDATE SKIP LOCKED</code> and holds them while each record is looked up, so two servers never resolve the same reservation.</p><p class="dg-metric">Logs: info <code>resolved abandoned quota reservations</code> with <code>count</code>; warn <code>resolving abandoned quota reservations</code></p><p><a href="../quotas/">Quotas diagram &rarr;</a></p>'
     },
-    PRUNE: {
-      title: 'Output retention',
-      badge: 'background', badgeText: 'every 1h',
-      body: '<p><code>Server.prune</code> deletes the stored output of executions that ended longer ago than the server&rsquo;s <code>log_retention</code> (default <code>168h</code>), through <code>PruneLogs</code>. The execution records stay; once pruned, <code>GET /v1/execution/{id}/logs</code> answers 200 with an empty body.</p><p><b>At startup:</b> no; the first pass is one interval in.</p><p>One statement per pass, driven from the <code>execution_logs</code> chunks retention keeps, joined to each chunk&rsquo;s execution for its <code>ended_at</code>. Deleting what another server already deleted deletes nothing, so several servers running it is harmless.</p><p class="dg-metric">Logs: info <code>pruned stored output</code> with <code>executions</code>; warn <code>pruning stored output</code></p><p><a href="../../docs/background-services/#output-retention">Output retention &rarr;</a></p>'
+    GC: {
+      title: 'Garbage collection',
+      badge: 'background', badgeText: 'every 1h, and on POST /v1/system/gc',
+      body: '<p><code>Server.collect</code> deletes, through the store&rsquo;s <code>Collect</code>, the stored output of executions that ended longer ago than the server&rsquo;s <code>log_retention</code> (default <code>168h</code>), then every dispatch done longer ago than <code>execution_retention</code> (default <code>720h</code>), with its executions and any output they still have. <code>vagabond system gc</code> runs the same pass at once through <code>POST /v1/system/gc</code>, with a management token.</p><p><b>At startup:</b> no; the first pass is one interval in.</p><p>Both deletes run in one serializable transaction. The output delete is driven from the <code>execution_logs</code> chunks retention keeps; the dispatch delete takes rows whose <code>done_at</code> is past, so a dispatch still running or with an execution still releasing is never deleted. Once output is gone its logs read empty with 200; once a dispatch is gone it and its executions answer 404. Quota usage is never deleted. Deleting what another server already deleted deletes nothing, so several servers running it is harmless.</p><p class="dg-metric">Logs: info <code>collected old executions</code> with <code>logs</code>, <code>dispatches</code> and <code>executions</code>; warn <code>collecting old executions</code></p><p><a href="../../docs/background-services/#garbage-collection">Garbage collection &rarr;</a></p>'
     },
     LAUNCH: {
       title: 'Periodic launches',
@@ -261,7 +262,7 @@ window.vagabondDiagram = {
 | Disabled provider read | Server | 5s, and after each disable or enable | Yes, before serving | `Server.refreshDisabled` |
 | Reservation reaper | Server | 5m | Yes, before serving | `Dispatcher.Reap` |
 | Dispatch claim | Server | 30s | Yes, before serving | `Server.claim` |
-| Output retention | Server | 1h | No | `Server.prune` |
+| Garbage collection | Server | 1h, and on `POST /v1/system/gc` | No | `Server.collect` |
 | Periodic launches | Server | At the next launch, 1m at most, and after each register or stop | Yes, beside serving | `Server.launchPass` |
 | Signing key refresh | Server | 10m, with a `vault` block | Yes, before serving | `Keyring.Refresh` |
 | Certificate reload | Server | On SIGHUP, with a `tls` or `agent_tls` block | No | `Server.ReloadCertificates` |

@@ -295,7 +295,8 @@ func serverOptions(
 	return []server.Option{
 		server.WithNodes(conns),
 		server.WithTierMode(cfg.Scheduling.TierMode()),
-		server.WithLogs(cfg.Server.MaxLogBytes(), cfg.Server.RetainLogs()),
+		server.WithMaxLogBytes(cfg.Server.MaxLogBytes()),
+		server.WithRetention(cfg.Server.Retention()),
 		server.WithTokens(tokens...),
 	}, vaultClient, nil
 }

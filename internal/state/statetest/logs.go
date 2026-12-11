@@ -5,8 +5,7 @@
 //
 // What an execution store promises about output: chunks read back in order and
 // named, a write replaces its chunk and drops those after it so the last chunk
-// grows in place, the front drops as the ceiling asks, and pruning takes only
-// what ended before the cutoff.
+// grows in place, and the front drops as the ceiling asks.
 // -------------------------------------------------------------------------------
 
 package statetest
@@ -39,7 +38,6 @@ var logRules = []rule[Store]{
 	{"a read begins at its chunk", readsFromAChunk},
 	{"executions keep their own output", keepsExecutionsApart},
 	{"an execution with no output reads empty", readsEmpty},
-	{"pruning takes only what ended before the cutoff", prunesBeforeTheCutoff},
 }
 
 // -------------------------------------------------------------------------
@@ -136,40 +134,6 @@ func keepsExecutionsApart(t *testing.T, s Store) {
 func readsEmpty(t *testing.T, s Store) {
 	if got := read(t, s, logged(t, s, time.Time{}), 0); got != "" {
 		t.Errorf("read %q, want nothing", got)
-	}
-}
-
-// prunesBeforeTheCutoff: pruning takes the output of executions that ended
-// before the cutoff, leaves recent and running ones, and finds nothing the
-// second time.
-func prunesBeforeTheCutoff(t *testing.T, s Store) {
-	now := time.Now().UTC().Truncate(time.Second)
-
-	old := logged(t, s, now.Add(-48*time.Hour))
-	recent := logged(t, s, now.Add(-time.Minute))
-	running := logged(t, s, time.Time{})
-
-	for _, o := range []output{old, recent, running} {
-		appendAll(t, s, o, 0, "output")
-	}
-
-	pruned, err := s.PruneLogs(t.Context(), now.Add(-24*time.Hour))
-	if err != nil || pruned != 1 {
-		t.Fatalf("PruneLogs() = %d, %v; want 1", pruned, err)
-	}
-
-	if got := read(t, s, old, 0); got != "" {
-		t.Errorf("read %q of the pruned execution, want nothing", got)
-	}
-
-	for _, o := range []output{recent, running} {
-		if got := read(t, s, o, 0); got != "output" {
-			t.Errorf("read %q of %s, want its output kept", got, o.id)
-		}
-	}
-
-	if again, err := s.PruneLogs(t.Context(), now.Add(-24*time.Hour)); err != nil || again != 0 {
-		t.Errorf("PruneLogs() again = %d, %v; want 0", again, err)
 	}
 }
 

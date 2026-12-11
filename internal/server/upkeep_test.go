@@ -5,7 +5,8 @@
 //
 // Reloading the TLS certificates as an upkeep task, against certificates
 // minted per test: renewed pairs are swapped in, and a pair that fails is
-// counted without holding back the others.
+// counted without holding back the others. Collecting at once through the
+// API, under the server's retention.
 // -------------------------------------------------------------------------------
 
 package server
@@ -13,11 +14,15 @@ package server
 import (
 	"crypto/tls"
 	"log/slog"
+	"net/http"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
+	"github.com/afreidah/vagabond/internal/api"
+	"github.com/afreidah/vagabond/internal/execution"
 	"github.com/afreidah/vagabond/internal/telemetry"
 	"github.com/afreidah/vagabond/internal/tlsconfig"
 	"github.com/afreidah/vagabond/internal/tlsconfig/tlstest"
@@ -75,5 +80,51 @@ func TestReloadCertificates(t *testing.T) {
 
 	if clientPair.Name() != "box1" {
 		t.Errorf("the failing pair names %q, want the pair before, box1", clientPair.Name())
+	}
+}
+
+// POST /v1/system/gc collects at once under the server's retention and answers
+// with what it deleted: under an hour for output and a day for records, the
+// output of an execution that ended two hours ago, and a dispatch done two
+// days ago with its execution. Output that ended now stays.
+func TestSystemGC(t *testing.T) {
+	now := time.Now()
+	h := loggedHarness(t, nil, WithRetention(execution.Retention{Logs: time.Hour, Executions: 24 * time.Hour}))
+
+	old, oldLease := ended(t, h.executions, now.Add(-2*time.Hour), 0)
+	recent, recentLease := ended(t, h.executions, now, 0)
+
+	for id, lease := range map[execution.ID]execution.Lease{old: oldLease, recent: recentLease} {
+		if err := h.executions.AppendLog(t.Context(), id, 0, []byte("output"), 0, lease); err != nil {
+			t.Fatalf("AppendLog() = %v", err)
+		}
+	}
+
+	done, doneLease := ended(t, h.executions, now.Add(-3*24*time.Hour), 0)
+
+	r, err := h.executions.Get(t.Context(), done)
+	if err != nil {
+		t.Fatalf("Get() = %v", err)
+	}
+
+	if err := h.executions.CloseDispatch(t.Context(), r.Dispatch, doneLease, now.Add(-2*24*time.Hour)); err != nil {
+		t.Fatalf("CloseDispatch() = %v", err)
+	}
+
+	var got api.Collected
+
+	if status := h.call(t, http.MethodPost, "/v1/system/gc", nil, &got); status != http.StatusOK ||
+		got != (api.Collected{Logs: 1, Dispatches: 1, Executions: 1}) {
+		t.Fatalf("POST /v1/system/gc = %d %+v, want one output, and one dispatch with its execution", status, got)
+	}
+
+	for id, want := range map[execution.ID]string{old: "", recent: "output"} {
+		if status, _, body := h.getLogs(t, id.String(), ""); status != http.StatusOK || body != want {
+			t.Errorf("logs of %s = %d %q, want %q", id, status, body, want)
+		}
+	}
+
+	if status := h.call(t, http.MethodGet, "/v1/execution/"+done.String(), nil, nil); status != http.StatusNotFound {
+		t.Errorf("GET of the collected execution = %d, want 404", status)
 	}
 }

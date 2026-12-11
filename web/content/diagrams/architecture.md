@@ -65,7 +65,7 @@ window.vagabondDiagram = {
     '    UPKEEP -->|refresh| REG',
     '    UPKEEP -->|refresh| LEDGER',
     '    UPKEEP -->|reap, claim| DISP',
-    '    UPKEEP -->|prune output| STORE',
+    '    UPKEEP -->|collect old runs| STORE',
     '',
     '    PLUGIN --> CLOUDRUN',
     '    PLUGIN --> CLOUDBUILD',
@@ -135,7 +135,7 @@ window.vagabondDiagram = {
     UPKEEP: {
       title: 'Upkeep loops',
       badge: 'background', badgeText: 'timers',
-      body: '<p>Five tickers in <code>internal/server/upkeep.go</code>, started when the server begins serving and stopped at shutdown: capability refresh (1m), usage snapshot refresh (15s), reservation reaper (5m), dispatch claim (30s) and output retention (1h).</p><p>Capabilities and usage are read while the server is built, and the claim and the reaper run once before HTTP is served, so their first tick is one interval in. Output retention has no startup pass. A failure is logged and waits for the next tick.</p><p><a href="../background-services/">Background services diagram &rarr;</a></p>'
+      body: '<p>Seven loops in <code>internal/server/upkeep.go</code>, eight with a <code>vault</code> block, started when the server begins serving and stopped at shutdown: capability refresh (1m), usage snapshot refresh (15s), disabled provider read (5s), reservation reaper (5m), dispatch claim (30s), garbage collection (1h), periodic launches (at each launch, 1m at most) and, with a <code>vault</code> block, signing key refresh (10m).</p><p>Capabilities and usage are read while the server is built; the disabled providers, the signing keys, the claim and the reaper are read or run once before HTTP is served, so their first tick is one interval in. Periodic launches get their first pass at once, beside serving. Garbage collection has no startup pass; <code>POST /v1/system/gc</code> runs it on demand. A failure is logged and waits for the next tick.</p><p><a href="../background-services/">Background services diagram &rarr;</a></p>'
     },
     FOLLOW: {
       title: 'Output follow from the store',
@@ -170,7 +170,7 @@ window.vagabondDiagram = {
     STORE: {
       title: 'Store (Postgres or CockroachDB)',
       badge: 'storage', badgeText: 'store',
-      body: '<p><code>state/postgres</code>: one implementation for Postgres and CockroachDB over <code>pgxpool</code>. Opened, migrated and schema-checked at startup. Connections time out after 5s unless the DSN sets one, and writes run in serializable transactions.</p><p>Tables: <code>jobs</code>, <code>job_versions</code>, <code>periodic_launches</code>, <code>dispatches</code> (with leases), <code>executions</code> (results), <code>execution_logs</code> (each execution&rsquo;s output in 256 KiB chunks, pruned after <code>log_retention</code>), <code>quota_usage</code>, <code>quota_reservations</code>, <code>disabled_providers</code>, <code>signing_keys</code> (the keys task identities are signed with).</p><p>Under <code>-dev</code>, <code>state/memory</code> and an in-memory ledger store replace it, empty at every start. An unreachable store is answered 503.</p><p><a href="../database-schema/">Database schema diagram &rarr;</a></p>'
+      body: '<p><code>state/postgres</code>: one implementation for Postgres and CockroachDB over <code>pgxpool</code>. Opened, migrated and schema-checked at startup. Connections time out after 5s unless the DSN sets one, and writes run in serializable transactions.</p><p>Tables: <code>jobs</code>, <code>job_versions</code>, <code>periodic_launches</code>, <code>dispatches</code> (with leases, deleted with their executions <code>execution_retention</code> after done), <code>executions</code> (results), <code>execution_logs</code> (each execution&rsquo;s output in 256 KiB chunks, deleted after <code>log_retention</code>), <code>quota_usage</code>, <code>quota_reservations</code>, <code>disabled_providers</code>, <code>signing_keys</code> (the keys task identities are signed with).</p><p>Under <code>-dev</code>, <code>state/memory</code> and an in-memory ledger store replace it, empty at every start. An unreachable store is answered 503.</p><p><a href="../database-schema/">Database schema diagram &rarr;</a></p>'
     },
     CLOUDRUN: {
       title: 'cloud-run: Cloud Run Jobs',

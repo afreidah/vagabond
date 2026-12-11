@@ -449,7 +449,7 @@ configured providers, not with registered jobs.
 | Record writes | Execution | One conditional `INSERT` or `UPDATE` per state change, plus one each for the result and the release |
 | Output capture | Running execution | One provider capture, and at most one transaction a second while output arrives, each writing the chunk filling, up to 256 KiB. On Cloud Run and Cloud Build, one open `entries:tail` and one `entries:list` scan, a request per page, each time a tail opens and once at the end, against quotas of 10 open tails and 60 list requests a minute per project |
 | Settle and release | Ended execution | A reservation lookup and a settle; one provider `Release`, retried from 250ms doubling to 10s while it fails |
-| Output retention | Server | One `DELETE` of output past `log_retention` every hour |
+| Garbage collection | Server | One transaction every hour: a `DELETE` of output past `log_retention`, and one of dispatches done past `execution_retention` with their executions and output |
 | Signing key read | Server with a `vault` block | One read of `signing_keys` every 10 minutes; an insert every 30 days, a delete a day after |
 | Template rendering | Submission of a task with templates | With a `vault` block: an RSA signature, then a Vault login, one read per `secret` call and a revoke, each with a 30s timeout |
 | Output follow | Followed request | One execution read and one output read per second, from the store |
@@ -458,10 +458,12 @@ configured providers, not with registered jobs.
 - Database connections: pgxpool, at most `pool_max_conns` (default the
   greater of 4 and the CPU count). Every write is a serializable transaction;
   contention shows as `40001` retries, not errors, up to 10 attempts.
-- Database growth: `executions` grows by one row per attempt, a few hundred
-  bytes each, and nothing prunes it. Output is kept apart, up to `max_log_mib`
-  (16 MiB) per attempt, and deleted `log_retention` (7 days) after the
-  execution ends. See [database](database.md#retention).
+- Database growth: `dispatches` and `executions` grow by one row per run and
+  per attempt, a few hundred bytes each, and are deleted
+  `execution_retention` (30 days) after the dispatch is done. Output is kept
+  apart, up to `max_log_mib` (16 MiB) per attempt, and deleted
+  `log_retention` (7 days) after the execution ends. See
+  [database](database.md#retention).
 - Request bodies are capped at 1 MiB. Request headers must arrive within 10
   seconds.
 - A reservation holds room on a node for up to 2 minutes after placing a

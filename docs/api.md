@@ -168,6 +168,7 @@ What happens to dispatches already running: [dispatch](dispatch.md).
 | `GET` | `/v1/providers` | any token | [List providers](#list-providers) |
 | `POST` | `/v1/provider/{name}/disable` | management | [Disable a provider](#disable-and-enable-a-provider) |
 | `POST` | `/v1/provider/{name}/enable` | management | [Enable a provider](#disable-and-enable-a-provider) |
+| `POST` | `/v1/system/gc` | management | [Collect garbage](#collect-garbage) |
 | `GET` | `/v1/health` | none | [Read health](#read-health) |
 | `GET` | `/.well-known/jwks.json` | none | [Read the signing keys](#read-the-signing-keys) |
 
@@ -840,7 +841,7 @@ output into the store while it runs, storing what arrives at least once a
 second, so any server answers with the same bytes. The body is what is stored
 so far: up to the server's `max_log_mib` (16 MiB by default), the end of it,
 kept for `log_retention` (7 days by default) after the execution ends. Before
-any output arrives, and after it is pruned, the body is empty with status 200.
+any output arrives, and after it is collected, the body is empty with status 200.
 On Cloud Run and Cloud Build, a line Cloud Logging delivers late is stored
 where it arrives, after lines printed later; see
 [Cloud Run](providers/cloud-run.md#output).
@@ -1092,6 +1093,44 @@ Each change is logged at `info` with the provider and `by`.
 ```bash
 curl -s -X POST http://127.0.0.1:4747/v1/provider/gcp-cloud-run/disable
 curl -s -X POST http://127.0.0.1:4747/v1/provider/gcp-cloud-run/enable
+```
+
+## System
+
+### Collect garbage
+
+`POST /v1/system/gc`
+
+Runs the server's hourly garbage collection at once, in every namespace,
+under its configured retention: deletes the output of executions that ended
+more than `log_retention` ago, then every dispatch done more than
+`execution_retention` ago, with its executions and any output they still
+have. A dispatch still running, or with an execution still releasing, is
+never deleted. See
+[Background services](background-services.md#garbage-collection).
+
+No body. Response: how many executions lost their output (`Logs`), and how
+many dispatches were deleted (`Dispatches`) with how many executions
+(`Executions`).
+
+```json
+{
+  "Logs": 12,
+  "Dispatches": 3,
+  "Executions": 4
+}
+```
+
+| Status | When |
+|---|---|
+| 403 | On a server with tokens, the token is not a management token |
+| 503 | The store is unreachable; nothing was deleted |
+
+A pass that deleted anything is logged at `info` as
+`collected old executions`, with the three counts.
+
+```bash
+curl -s -X POST http://127.0.0.1:4747/v1/system/gc
 ```
 
 ## Health

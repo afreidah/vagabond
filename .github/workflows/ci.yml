@@ -38,8 +38,10 @@ jobs:
   # ---------------------------------------------------------------------------
   # VERSION
   # ---------------------------------------------------------------------------
-  # Images are tagged from .version, so a change that reaches an image without
-  # a bump would republish under a tag that already means something else.
+  # Images are tagged from .version, so a code change that reaches an image
+  # without a bump would republish under a tag that already means something
+  # else. go.mod and go.sum alone need none, so Dependabot's updates pass;
+  # merging one rebuilds the current tag.
   version-check:
     if: github.event_name == 'pull_request'
     runs-on: [self-hosted, vagabond]
@@ -53,7 +55,7 @@ jobs:
         id: changes
         run: |
           if git diff --name-only origin/${{ github.base_ref }}...HEAD \
-            | grep -qE '\.(go|sql|proto)$|^go\.(mod|sum)$|^sqlc\.yaml$|^web/|^rust/|Dockerfile$'; then
+            | grep -qE '\.(go|sql|proto)$|^sqlc\.yaml$|^web/|^rust/|Dockerfile$'; then
             echo "has_changes=true" >> "$GITHUB_OUTPUT"
           else
             echo "has_changes=false" >> "$GITHUB_OUTPUT"
@@ -65,7 +67,7 @@ jobs:
           BASE_VERSION=$(git show origin/${{ github.base_ref }}:.version 2>/dev/null || echo none)
           PR_VERSION=$(cat .version)
           if [ "$BASE_VERSION" = "$PR_VERSION" ]; then
-            echo "::error::.version must be incremented when Go, SQL or site files change (current: $PR_VERSION)"
+            echo "::error::.version must be incremented when files that reach an image change (current: $PR_VERSION)"
             exit 1
           fi
           echo "Version bumped: $BASE_VERSION -> $PR_VERSION"

@@ -197,7 +197,10 @@ answers whether a job still has a dispatch running, for a schedule with
 job's dispatches newest first. Finishing matches `state = 'running'`, and renewing and closing match
 `done_at IS NULL`, each with the caller's `owner` and `epoch`, so only the
 lease holder can end a run or keep it. Claiming is one `UPDATE ... RETURNING`
-that increments `epoch`. See [dispatch](dispatch.md#leases).
+that increments `epoch`. See [dispatch](dispatch.md#leases). Garbage
+collection reads the whole table for rows whose `done_at` is past
+`execution_retention`, a table that retention keeps small, and deletes them
+with their executions ([Retention](#retention)).
 
 ### `executions`
 
@@ -230,7 +233,8 @@ execution listing narrowed by job; a listing of a whole namespace reads its
 rows newest first without an index of its own. Index
 `executions_dispatch (dispatch_id, created_at)` lists one dispatch's
 executions oldest first, for `GET /v1/dispatch/{id}`, which the CLI reads every
-second while it follows a run, and for resuming a claimed dispatch.
+second while it follows a run, for resuming a claimed dispatch, and for
+deleting a collected dispatch's executions.
 
 ### `execution_logs`
 
@@ -313,22 +317,21 @@ index beyond its key; a listing reads it whole, newest first.
 
 ### Retention
 
-Three things are deleted: settled reservations, signing keys once every token
-they signed has expired, and `execution_logs` rows of executions that ended
-more than the server's `log_retention` ago (7 days by default,
-[Output retention](background-services.md#output-retention)).
+Four things are deleted: settled reservations, signing keys once every token
+they signed has expired, `execution_logs` rows of executions that ended more
+than the server's `log_retention` ago (7 days by default), and `dispatches`
+done more than `execution_retention` ago (30 days by default), with their
+`executions` and any `execution_logs` rows those still have
+([Garbage collection](background-services.md#garbage-collection)).
 `execution_logs` dominates while it is kept: up to `max_log_mib` (16 MiB by
-default) per attempt. `jobs`, `job_versions`, `dispatches`, `executions` and
-past periods of `quota_usage` grow without bound, a few hundred bytes a row.
-A periodic job adds a dispatch at every launch: one due every minute adds
-1,440 a day.
-Pruning old rows by hand is safe for:
+default) per attempt. `dispatches` and `executions` are a few hundred bytes a
+row; a periodic job due every minute keeps 1,440 dispatches a day. A dispatch
+that has ended but is not done still has executions being released, and is
+kept until it is done.
 
-- `dispatches` that are done (`done_at` set) and their `executions`, older
-  than any history you want from `vagabond job status`, with their
-  `execution_logs` rows. A dispatch that has ended but is not done still has
-  executions being released.
-- `quota_usage` rows for periods that have ended
+`jobs`, `job_versions` and past periods of `quota_usage` grow without bound,
+a few hundred bytes a row. Deleting `quota_usage` rows for periods that have
+ended is safe by hand.
 
 Never delete `quota_reservations` rows by hand. Each is settled by its
 execution's runner, or dropped by the reaper when no execution was recorded

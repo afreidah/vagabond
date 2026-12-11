@@ -95,7 +95,7 @@ window.vagabondDiagram = {
     CHUNKS: {
       title: 'execution_logs',
       badge: 'storage', badgeText: 'store',
-      body: '<p>The output in 256 KiB chunks, chunk <code>seq</code> holding bytes <code>seq &times; 256 KiB</code> onward, so an offset names its chunk. The last chunk grows in place: each write replaces it and drops any after it in one transaction, so no read sees two versions of it. A read hands each chunk over with its number, so a reader sees where a dropped front ends.</p><p>The only copy. Every client, on every server, reads these bytes in this order. After <code>log_retention</code> (7 days) past the execution&rsquo;s end they are pruned.</p><p><a href="../database-schema/">Database schema diagram &rarr;</a></p>'
+      body: '<p>The output in 256 KiB chunks, chunk <code>seq</code> holding bytes <code>seq &times; 256 KiB</code> onward, so an offset names its chunk. The last chunk grows in place: each write replaces it and drops any after it in one transaction, so no read sees two versions of it. A read hands each chunk over with its number, so a reader sees where a dropped front ends.</p><p>The only copy. Every client, on every server, reads these bytes in this order. After <code>log_retention</code> (7 days) past the execution&rsquo;s end garbage collection deletes them, and the record follows <code>execution_retention</code> (30 days) after its dispatch is done.</p><p><a href="../database-schema/">Database schema diagram &rarr;</a></p>'
     },
     WATCHRUN: {
       title: 'Watch: Status Until Terminal',

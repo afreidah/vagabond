@@ -115,7 +115,7 @@ func reclaimIsNewLease(t *testing.T, s Store) {
 func claimTakesLapsed(t *testing.T, s Store) {
 	dispatched(t, s, held())
 	skipped := dispatched(t, s, lapsed())
-	closeUnder(t, s, dispatched(t, s, lapsed()))
+	closeUnder(t, s, dispatched(t, s, lapsed()), time.Now())
 
 	lapsedOne := dispatched(t, s, lapsed())
 
@@ -151,7 +151,7 @@ func leaseOutlivesVerdict(t *testing.T, s Store) {
 	}
 
 	saveUnder(t, s, r, d.Lease())
-	closeUnder(t, s, d)
+	closeUnder(t, s, d, time.Now())
 
 	refusedUnder(t, s, d, r, d.Lease())
 
@@ -182,7 +182,7 @@ func cancelReachesRenewal(t *testing.T, s Store) {
 	}
 
 	done := dispatched(t, s, held())
-	closeUnder(t, s, done)
+	closeUnder(t, s, done, time.Now())
 
 	if err := s.RequestCancel(t.Context(), done.ID, first); err != nil {
 		t.Errorf("RequestCancel() of a done dispatch = %v", err)
@@ -224,12 +224,12 @@ func claim(t *testing.T, s Store, by string) []*execution.Dispatch {
 	return claimed
 }
 
-// closeUnder marks d done under its own lease, failing the test if that is
-// refused.
-func closeUnder(t *testing.T, s Store, d *execution.Dispatch) {
+// closeUnder marks d done at at under its own lease, failing the test if that
+// is refused.
+func closeUnder(t *testing.T, s Store, d *execution.Dispatch, at time.Time) {
 	t.Helper()
 
-	if err := s.CloseDispatch(t.Context(), d.ID, d.Lease(), time.Now()); err != nil {
+	if err := s.CloseDispatch(t.Context(), d.ID, d.Lease(), at); err != nil {
 		t.Fatalf("CloseDispatch() = %v", err)
 	}
 }

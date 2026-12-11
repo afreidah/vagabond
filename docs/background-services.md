@@ -6,7 +6,8 @@ weight: 440
 ---
 
 The server keeps its view of providers, quota and dispatches current, its
-stored output within its retention, its periodic jobs launching and, with a
+stored output and run history within their retention, its periodic jobs
+launching and, with a
 `vault` block, its signing keys rotated, with seven upkeep loops, eight with a
 `vault` block. It runs each dispatch, execution, lease, agent session and
 followed log stream in its own goroutine. The agent holds one connection to the server and reports its
@@ -29,7 +30,7 @@ Interactive version, with notes on each loop:
 | [Disabled provider read](#disabled-provider-read) | 5s | Yes, before serving | Store: `disabled_providers` | Last set kept, warn |
 | [Reservation reaper](#reservation-reaper) | 5m | Yes, before serving | Store: reservations over 1h old and their execution records | Reservation kept, warn |
 | [Dispatch claim](#dispatch-claim) | 30s | Yes, before serving | Store: dispatches not done with a lapsed lease | Warn, retried next tick |
-| [Output retention](#output-retention) | 1h | No | Store: stored output of executions that ended over `log_retention` ago | Warn, retried next tick |
+| [Garbage collection](#garbage-collection) | 1h, and on `POST /v1/system/gc` | No | Store: output of executions that ended over `log_retention` ago; dispatches done over `execution_retention` ago, with their executions | Warn, retried next tick |
 | [Periodic launches](#periodic-launches) | Until the next launch is due, 1m at most | Yes, without holding up serving | Store: periodic jobs and their last launch; one dispatch per launch | Warn, retried within 1m |
 | [Signing key refresh](#signing-key-refresh) | 10m, with a `vault` block | Yes, before serving | Store: `signing_keys` | Last keys kept, warn |
 | [Certificate reload](#certificate-reload) | On `SIGHUP`, with a `tls` or `agent_tls` block | No | The `tls` and `agent_tls` certificate and key files | Pair before kept, warn |
@@ -67,8 +68,8 @@ not pile up. The first tick is one interval after startup. Capability
 refresh, usage refresh, the disabled provider read, the signing key refresh,
 the reaper and the claim each ran once before serving, the disabled provider
 read and the signing key refresh before the claim so resumed dispatches
-already avoid those providers and sign with those keys; output retention has
-no startup pass, so its first pass is 1h in. Periodic launches are the exception: the first pass runs at once,
+already avoid those providers and sign with those keys; garbage collection
+has no startup pass, so its first pass is 1h in. Periodic launches are the exception: the first pass runs at once,
 beside serving, and each pass sets when the next one runs.
 A failure is logged at warn as `upkeep task failed`, with the loop named in
 `task` and the `error`, and waits for the next tick; one loop failing never
@@ -225,28 +226,45 @@ and settlement.
 were dropped; warn `upkeep task failed` with `task=resolving abandoned quota
 reservations` on error.
 
-### Output retention
+### Garbage collection
 
-Deletes the stored output of executions that ended longer ago than the
-server's `log_retention` (default `168h`,
-[Configuration](configuration.md#server-block)). The execution records stay.
+Deletes what finished runs leave behind once it has been kept long enough.
+First the stored output of executions that ended longer ago than the server's
+`log_retention` (default `168h`), then every dispatch done longer ago than
+`execution_retention` (default `720h`), with its executions and any output
+they still have ([Configuration](configuration.md#server-block)).
+[`vagabond system gc`](cli.md#system-gc) runs the same pass at once,
+through [`POST /v1/system/gc`](api.md#collect-garbage).
 
 | | |
 |---|---|
-| Interval | 1h |
+| Interval | 1h, and on `POST /v1/system/gc` |
 | At startup | No; the first pass is one interval in |
-| Selects | Output of executions whose `ended_at` is before now minus `log_retention` |
-| Touches | Store: `execution_logs` ([Database](database.md#execution_logs)) |
+| Selects | Output of executions whose `ended_at` is before now minus `log_retention`; dispatches whose `done_at` is before now minus `execution_retention`, and their executions |
+| Touches | Store: `execution_logs`, `dispatches`, `executions` ([Database](database.md#retention)) |
 
-- One statement per pass, driven from the stored chunks, so its cost follows
-  the output retention keeps rather than every execution ever recorded.
-- An execution still running, or ended within the retention, keeps its
-  output.
-- Once pruned, `GET /v1/execution/{id}/logs` answers 200 with an empty body.
+- Both deletes run in one serializable transaction, retried whole on a
+  serialization failure, up to 10 attempts
+  ([Transactions](database.md#transactions)).
+- The output delete is driven from the stored chunks, so its cost follows the
+  output retention keeps rather than every execution ever recorded. The
+  dispatch delete reads `dispatches`, which `execution_retention` keeps to
+  that many days of runs.
+- A dispatch is done once every execution has ended and released its quota
+  reservation. One still running, or with an execution still releasing, is
+  never deleted, however old.
+- Once output is gone, `GET /v1/execution/{id}/logs` answers 200 with an
+  empty body. Once a dispatch is gone, `GET /v1/dispatch/{id}` and
+  `GET /v1/execution/{id}` of its executions answer 404, and
+  `vagabond job status` no longer lists it.
+- Quota usage is never deleted: the ledger keeps past periods.
 - Idempotent, so several servers running it at once is harmless.
 
-**Logs:** info `pruned stored output` with `count` when any were pruned; warn
-`upkeep task failed` with `task=pruning stored output` and the error.
+**Logs:** info `collected old executions` with `logs`, `dispatches` and
+`executions`, the counts deleted, when anything was; warn
+`upkeep task failed` with `task=collecting old executions` and the error. A
+pass through the API that fails answers the error instead
+([Errors](api.md#errors)).
 
 ### Dispatch claim
 
@@ -589,7 +607,7 @@ store keeps them apart:
 | Periodic launches | One `UPDATE` per launch, guarded by the last launch and version the server read: each launch is made by exactly one server |
 | Execution runners | Every execution and output write is checked against the dispatch's lease, so only the current holder's land; a runner whose write is refused stops |
 | Reservation reaper | Row locks with `SKIP LOCKED`: each stale reservation is resolved by one server |
-| Output retention | Deleting what another server already deleted deletes nothing |
+| Garbage collection | Deleting what another server already deleted deletes nothing |
 | Disabled provider read | Per-server reads of one table; a change made through one server reaches the rest within 5s |
 | Signing key refresh | A rotation inserts only while no recent key exists, so one key is stored; a key signs only once every server has had 10 minutes to read it; deleting a key another server deleted is not an error |
 | Usage refresh, capability refresh | Per-server reads; nothing to coordinate |

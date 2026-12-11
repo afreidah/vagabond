@@ -141,3 +141,8 @@ func TestExecutions_LogContract(t *testing.T) {
 func TestExecutions_ListContract(t *testing.T) {
 	statetest.ListContract(t, func(*testing.T) statetest.Store { return NewExecutions() })
 }
+
+// The memory store keeps the collection rules every store keeps.
+func TestExecutions_CollectContract(t *testing.T) {
+	statetest.CollectContract(t, func(*testing.T) statetest.Store { return NewExecutions() })
+}

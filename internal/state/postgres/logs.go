@@ -16,7 +16,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -74,22 +73,4 @@ func (s *Store) ReadLog(ctx context.Context, id execution.ID, fromSeq int64, eac
 
 		seq = chunk.Seq + 1
 	}
-}
-
-// PruneLogs deletes the output of every execution that ended before before,
-// returning how many lost theirs.
-func (s *Store) PruneLogs(ctx context.Context, before time.Time) (int, error) {
-	var pruned int64
-
-	err := s.serializable(ctx, func(q *db.Queries) error {
-		var err error
-
-		if pruned, err = q.PruneExecutionLogs(ctx, &before); err != nil {
-			return fmt.Errorf("prune output: %w", err)
-		}
-
-		return nil
-	})
-
-	return int(pruned), err
 }
