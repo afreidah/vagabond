@@ -112,6 +112,9 @@ args    = ["-c", "echo started; sleep 10; echo done"]
 	})
 	on := h.pool.Target("box1")
 
+	// Released while the agent still runs, as dispatch would, so its task and mount go with it
+	t.Cleanup(func() { _ = on.(plugin.Releaser).Release(context.Background(), id) })
+
 	testkit.Eventually(t, time.Minute, "the workload to run", func() bool {
 		st, err := on.Status(t.Context(), id)
 

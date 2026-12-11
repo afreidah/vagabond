@@ -1234,6 +1234,7 @@ snapshotter and a vagabond-firecracker answering on the socket too.
 | `-firecracker-uplink <interface>` | the default route's | Interface microVM traffic leaves through |
 | `-data-dir <path>` | `/var/lib/vagabond` | Where workload output is kept. In a container, must be the same path inside and out |
 | `-max-log-mib <MiB>` | `16` | How much of each workload's output the node keeps, its front dropped past it. At least the server's `max_log_mib`, or the server keeps less |
+| `-image-retention <duration>` | `168h` | How long an image no workload has used is kept before it is removed; `0` keeps every image ([agent workloads](agent.md#workloads)) |
 | `-cgroup-parent <path>` | agent's own cgroup | Operator-prepared cgroup to create workloads under, instead of delegating from the agent's own |
 | `-host-network` | off | Run containers on the node's own network. Off, each container gets its own network, which reaches the internet but not the node or its private networks unless the task sets `network.private` ([containerd networking](containerd.md#networking)) |
 | `-container-pool <cidr>` | `172.30.0.0/16` | Range container addresses come from. Must not overlap a network the node routes to |
@@ -1269,6 +1270,7 @@ namespace `vagabond`.
 | `-tls-server-name needs -tls-ca, -tls-cert and -tls-key` | `-tls-server-name` given with no TLS files |
 | `the agent's certificate has no common name` | TLS certificate has an empty CN |
 | `Invalid -max-log-mib <n>: a node keeps at least 1 MiB of each workload's output.` | `-max-log-mib` below 1 |
+| `Invalid -image-retention <duration>: use a duration of 0 or more.` | `-image-retention` below 0 |
 | `invalid value "<value>" for flag -log-level: use debug, info, warn or error` | Bad log level |
 | Telemetry flag errors | As on the server |
 

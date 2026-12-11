@@ -6,8 +6,9 @@
 // Runs workloads in Firecracker microVMs through vagabond-firecracker, the
 // daemon beside the agent. The executor pulls each image through the node's
 // containerd into a devmapper snapshot, a block device the microVM boots its
-// root from, and resolves the image's process as containerd would; the daemon
-// runs it and keeps every record, so its microVMs outlive the agent.
+// root from, resolves the image's process as containerd would, and removes
+// images no workload has used within the retention; the daemon runs it and
+// keeps every record, so its microVMs outlive the agent.
 // -------------------------------------------------------------------------------
 
 package executor
@@ -23,7 +24,6 @@ import (
 
 	"github.com/containerd/containerd/v2/client"
 	"github.com/containerd/containerd/v2/plugins"
-	"github.com/containerd/errdefs"
 	"github.com/containerd/ttrpc"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"google.golang.org/grpc/codes"
@@ -32,6 +32,7 @@ import (
 	"github.com/afreidah/vagabond/internal/agentrpc"
 	"github.com/afreidah/vagabond/internal/backoff"
 	"github.com/afreidah/vagabond/internal/execution"
+	"github.com/afreidah/vagabond/internal/telemetry"
 )
 
 // -------------------------------------------------------------------------
@@ -54,12 +55,16 @@ const (
 
 // FirecrackerConfig is where the executor finds vagabond-firecracker and
 // containerd, the containerd namespace its images' snapshots are kept in, and
-// the cgroup every microVM is created under.
+// the cgroup every microVM is created under. ImageRetention is how long an
+// image no workload uses is kept, forever when zero, and Telemetry logs its
+// removal, discarded when nil.
 type FirecrackerConfig struct {
-	Socket     string
-	Containerd string
-	Namespace  string
-	Cgroup     string
+	Socket         string
+	Containerd     string
+	Namespace      string
+	Cgroup         string
+	ImageRetention time.Duration
+	Telemetry      *telemetry.Telemetry
 }
 
 // Firecracker runs workloads through one vagabond-firecracker. daemon is its
@@ -68,7 +73,7 @@ type FirecrackerConfig struct {
 // retryAt.
 type Firecracker struct {
 	cfg        FirecrackerConfig
-	containerd *client.Client
+	containerd *namespace
 
 	mu       sync.Mutex
 	conn     *ttrpc.Client
@@ -81,18 +86,19 @@ type Firecracker struct {
 // CONSTRUCTOR
 // -------------------------------------------------------------------------
 
-// NewFirecracker connects to containerd. The daemon is dialled on the first
-// call, which Info makes at startup.
-func NewFirecracker(cfg FirecrackerConfig) (*Firecracker, error) {
-	c, err := client.New(cfg.Containerd, client.WithDefaultNamespace(cfg.Namespace))
+// NewFirecracker connects to containerd, which starts removing unused images.
+// The daemon is dialled on the first call, which Info makes at startup.
+func NewFirecracker(cfg *FirecrackerConfig) (*Firecracker, error) {
+	ns, err := connect(cfg.Containerd, cfg.Namespace, cfg.ImageRetention, cfg.Telemetry.Named("executor"))
 	if err != nil {
-		return nil, fmt.Errorf("connecting to containerd at %s: %w", cfg.Containerd, err)
+		return nil, err
 	}
 
-	return &Firecracker{cfg: cfg, containerd: c}, nil
+	return &Firecracker{cfg: *cfg, containerd: ns}, nil
 }
 
-// Close disconnects from the daemon and containerd. MicroVMs keep running.
+// Close disconnects from the daemon and containerd, which stops removing
+// images. MicroVMs keep running.
 func (f *Firecracker) Close() error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -160,17 +166,17 @@ func (f *Firecracker) Submit(ctx context.Context, id string, w *agentrpc.Workloa
 
 	// A container of id with no microVM is left from a submission that failed
 	// before it reached the daemon.
-	if err := f.remove(ctx, id); err != nil {
+	if err := f.containerd.delete(ctx, id); err != nil {
 		return err
 	}
 
-	container, err := create(ctx, f.containerd, id, w, rootfs{snapshotter: snapshotter}, nil)
+	container, err := f.containerd.create(ctx, id, w, rootfs{snapshotter: snapshotter}, nil)
 	if err != nil {
 		return err
 	}
 
 	if err := f.boot(ctx, container, w); err != nil {
-		_ = f.remove(context.WithoutCancel(ctx), id)
+		_ = f.containerd.delete(context.WithoutCancel(ctx), id)
 
 		return err
 	}
@@ -254,26 +260,7 @@ func (f *Firecracker) Release(ctx context.Context, id string) error {
 		return err
 	}
 
-	return f.remove(ctx, id)
-}
-
-// remove deletes id's container and its snapshot. One already gone counts as
-// deleted.
-func (f *Firecracker) remove(ctx context.Context, id string) error {
-	container, err := f.containerd.LoadContainer(ctx, id)
-	if errdefs.IsNotFound(err) {
-		return nil
-	}
-
-	if err != nil {
-		return fmt.Errorf("loading %s: %w", id, err)
-	}
-
-	if err := container.Delete(ctx, client.WithSnapshotCleanup); err != nil && !errdefs.IsNotFound(err) {
-		return fmt.Errorf("deleting the container of %s: %w", id, err)
-	}
-
-	return nil
+	return f.containerd.delete(ctx, id)
 }
 
 // -------------------------------------------------------------------------

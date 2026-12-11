@@ -23,6 +23,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/posener/complete"
 
@@ -64,6 +65,7 @@ type AgentCommand struct {
 	firecracker, noUserNS, readOnlyRoot               bool
 	vmm                                               executor.DaemonConfig
 	maxLogMiB                                         int
+	imageRetention                                    time.Duration
 	telOpts                                           telemetry.Options
 	network                                           executor.NetworkConfig
 	capAdd                                            []string
@@ -136,6 +138,10 @@ Agent Options:
     How much of each workload's output the node keeps, its front dropped past
     it. At least the server's max_log_mib, or the server keeps less. Default 16.
 
+  -image-retention <duration>
+    How long an image no workload has used is kept before it is removed, such
+    as 168h or 30m; 0 keeps every image. Defaults to 168h.
+
   -tls-ca <path>, -tls-cert <path>, -tls-key <path>
     Mutual TLS with a server that has agent_tls: the CA file or directory the
     server's certificate chains to, and this agent's certificate and key. All
@@ -207,8 +213,8 @@ func (c *AgentCommand) Run(args []string) int {
 		return c.Errorf("%s", err)
 	}
 
-	if c.maxLogMiB < 1 {
-		return c.Errorf("Invalid -max-log-mib %d: a node keeps at least 1 MiB of each workload's output.", c.maxLogMiB)
+	if invalid := c.invalid(); invalid != "" {
+		return c.Errorf("%s", invalid)
 	}
 
 	ctx, stop := interruptible()
@@ -235,7 +241,7 @@ func (c *AgentCommand) Run(args []string) int {
 
 	exec, err := executor.New(&executor.Config{
 		Socket: c.socket, Namespace: workloadNamespace, DataDir: c.dataDir, Cgroup: parent,
-		MaxLogBytes: int64(c.maxLogMiB) << 20, Network: c.network, Telemetry: tel,
+		MaxLogBytes: int64(c.maxLogMiB) << 20, ImageRetention: c.imageRetention, Network: c.network, Telemetry: tel,
 		CapAdd: c.capAdd, NoUserNS: c.noUserNS, ReadOnlyRoot: c.readOnlyRoot,
 	})
 	if err != nil {
@@ -258,7 +264,12 @@ func (c *AgentCommand) Run(args []string) int {
 			done func()
 		)
 
-		if ctx, vm, done, err = startFirecracker(ctx, &c.vmm, c.ErrStream, c.socket, parent); err != nil {
+		vmCfg := &executor.FirecrackerConfig{
+			Containerd: c.socket, Namespace: firecrackerNamespace, Cgroup: parent,
+			ImageRetention: c.imageRetention, Telemetry: tel,
+		}
+
+		if ctx, vm, done, err = startFirecracker(ctx, &c.vmm, c.ErrStream, vmCfg); err != nil {
 			return c.Errorf("%s", err)
 		}
 
@@ -293,6 +304,19 @@ func (c *AgentCommand) Run(args []string) int {
 	return ExitSuccess
 }
 
+// invalid says what is wrong with a flag value the agent cannot run with, or
+// is empty when every value is usable.
+func (c *AgentCommand) invalid() string {
+	switch {
+	case c.maxLogMiB < 1:
+		return fmt.Sprintf("Invalid -max-log-mib %d: a node keeps at least 1 MiB of each workload's output.", c.maxLogMiB)
+	case c.imageRetention < 0:
+		return fmt.Sprintf("Invalid -image-retention %s: use a duration of 0 or more.", c.imageRetention)
+	}
+
+	return ""
+}
+
 // flags registers what Run parses: the node's identity and caps, how its
 // workloads run, the telemetry options and the TLS to the server.
 func (c *AgentCommand) flags() *flag.FlagSet {
@@ -312,6 +336,7 @@ func (c *AgentCommand) flags() *flag.FlagSet {
 	fs.StringVar(&c.vmm.Uplink, "firecracker-uplink", "", "the interface microVM traffic leaves through")
 	fs.StringVar(&c.dataDir, "data-dir", defaultDataDir, "where workload output is kept")
 	fs.IntVar(&c.maxLogMiB, "max-log-mib", int(execution.DefaultMaxLogBytes>>20), "MiB of each workload's output kept")
+	fs.DurationVar(&c.imageRetention, "image-retention", executor.DefaultImageRetention, "how long an image no workload uses is kept")
 	fs.StringVar(&c.cgroupParent, "cgroup-parent", "", "a cgroup to create workloads under")
 	fs.BoolVar(&c.network.Host, "host-network", false, "run containers on the node's own network")
 	fs.TextVar(&c.network.Pool, "container-pool", executor.DefaultContainerPool, "the range container addresses come from")
@@ -345,10 +370,11 @@ func (c *AgentCommand) AutocompleteFlags() complete.Flags {
 var errExitedZero = errors.New("exit status 0")
 
 // startFirecracker starts the agent's vagabond-firecracker and an executor on
-// it, and returns ctx ended when the daemon exits, with a function that closes
-// the executor and stops the daemon.
+// it, configured as cfg with the daemon's socket, and returns ctx ended when
+// the daemon exits, with a function that closes the executor and stops the
+// daemon.
 func startFirecracker(
-	ctx context.Context, vmm *executor.DaemonConfig, logs io.Writer, containerd, cgroup string,
+	ctx context.Context, vmm *executor.DaemonConfig, logs io.Writer, cfg *executor.FirecrackerConfig,
 ) (context.Context, *executor.Firecracker, func(), error) {
 	daemon, err := executor.StartDaemon(ctx, vmm, logs)
 	if err != nil {
@@ -365,9 +391,9 @@ func startFirecracker(
 		}
 	}()
 
-	vm, err := executor.NewFirecracker(executor.FirecrackerConfig{
-		Socket: daemon.Socket, Containerd: containerd, Namespace: firecrackerNamespace, Cgroup: cgroup,
-	})
+	cfg.Socket = daemon.Socket
+
+	vm, err := executor.NewFirecracker(cfg)
 	if err != nil {
 		cancel(nil)
 		_ = daemon.Stop()

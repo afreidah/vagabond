@@ -63,6 +63,7 @@ vagabond agent -server 10.0.0.5:4748 -pool homelab -label gpu=no -memory 12288 \
 | `-firecracker-uplink <interface>` | the default route's | Interface microVM traffic leaves through, behind NAT. |
 | `-data-dir <path>` | `/var/lib/vagabond` | Workload output, under `<data-dir>/logs`. Created mode `0750` if missing. In a container it must be the same path inside and out. |
 | `-max-log-mib <MiB>` | `16` | How much of each workload's output the node keeps, on both executors; the front of longer output is freed in 256 KiB chunks. Set it to at least the server's `max_log_mib`, or the server stores only what the node kept. At least `1`. |
+| `-image-retention <duration>` | `168h` | How long an image no workload has used is kept, on both executors, before it is removed with its content and snapshots ([Workloads](#workloads)). Every submission counts as a use. `0` keeps every image; a negative value is refused. |
 | `-cgroup-parent <path>` | empty | cgroup v2 path to create workloads under, prepared by the operator. Skips [cgroup delegation](#cgroup-delegation). |
 | `-host-network` | off | Run containers on the node's own network, reaching everything the node reaches. Off, each container gets a network of its own ([Networking](containerd.md#networking)). |
 | `-container-pool <cidr>` | `172.30.0.0/16` | Range container addresses come from. Must not overlap a network the node routes to. |
@@ -88,9 +89,9 @@ The full CLI reference is in [CLI](cli.md).
    the limits above it ([Capacity](#capacity)).
 3. Delegate the agent's cgroup, unless `-cgroup-parent` is set
    ([cgroup delegation](#cgroup-delegation)).
-4. Connect to containerd and create `<data-dir>/logs`. Unless
-   `-host-network`, check the CNI plugins are in `-cni-path` and write
-   `<data-dir>/cni/resolv.conf`.
+4. Connect to containerd, which starts the hourly removal of unused images,
+   and create `<data-dir>/logs`. Unless `-host-network`, check the CNI plugins
+   are in `-cni-path` and write `<data-dir>/cni/resolv.conf`.
 5. With `-firecracker`, start vagabond-firecracker, its log on the agent's
    stderr, and wait up to 30s for it to serve; then connect to containerd
    again for the `vagabond-firecracker` namespace.
@@ -698,6 +699,7 @@ Every executor keeps the same contract, which the server relies on:
 | Timeout | Measured from the saved start: `SIGTERM`, then `SIGKILL` 10 seconds later; ends `failed` |
 | Cancel | `SIGTERM`, then `SIGKILL` 10 seconds later; ends `cancelled` whatever the exit |
 | Release | Deletes everything kept for it; one not held is released already |
+| Images | Pulled on every `Submit`, which resolves the tag against the registry and downloads only layers the node lacks. One no container names and no submission has pulled within `-image-retention` is removed within the hour, its content and snapshots with it ([Image cleanup](background-services.md#image-cleanup)) |
 | Restarts | Workloads outlive the agent, which finds them again when it starts |
 
 How each executor keeps it, and where it differs, is on its own page. A
@@ -895,7 +897,8 @@ vagabond agent -server 10.0.0.5:4748 -pool homelab \
 | Dispatch reports `no node in pool "<pool>" has room for ...` | Every admitted node full, or reservations pending | Wait for work to finish or add capacity. Reservations expire after 2 minutes. |
 | Two agents alternate in `node status`, both logging `lost the server` | Same `-name` on two hosts. The server logs nothing while they alternate. | Give each a unique `-name`. |
 | Agent logs `connecting to the server failed ... registering: rpc error: code = Unavailable ...`; server logs `agent connection failed ... tls: first record does not look like a TLS handshake` | Agent started without `-tls-*` against a server with `agent_tls` | Pass `-tls-ca`, `-tls-cert` and `-tls-key`. |
-| Node disk fills under containerd's root | Pulled images are never removed | `ctr -n vagabond images rm <ref>`. |
+| Node disk fills under containerd's root | Images in use, or pulled within `-image-retention`, are kept; with `-image-retention 0`, none is ever removed | Lower `-image-retention`, or remove one at once with `ctr -n vagabond images rm <ref>` (`-n vagabond-firecracker` for a microVM's). |
+| `removing unused images failed` every hour | containerd refused a removal; the error names the image | The rest are still removed; the image is tried again the next hour. |
 | `trimming a workload's output failed error=... operation not supported` every 10 seconds | `-data-dir` is on a filesystem that cannot free part of a file, so logs grow until `Release` | Put `-data-dir` on ext4, XFS, btrfs or tmpfs. |
 | `cannot manage cgroups under ...` at startup | cgroup not delegated | `Delegate=yes`, or privileged container with `--cgroupns=host`. |
 | `the agent's cgroup is the root` at startup | Container without `--cgroupns=host` | Add it, or pass `-cgroup-parent`. |
