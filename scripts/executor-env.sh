@@ -7,9 +7,9 @@
 # Starts and stops what the executor tests run against, apart from anything the
 # host runs: a containerd of its own, with the devmapper snapshotter on a thin
 # pool over loop devices, and a vagabond-firecracker booting the pinned kernel
-# and initramfs. down clears everything up made, and the firewall rules the
-# tests leave for microVMs and containers, and passes over whatever is already
-# gone. Run as root, by make.
+# and initramfs. down clears everything up made, the firewall rules the tests
+# leave for microVMs and containers, and the agent container an interrupted
+# test leaves, and passes over whatever is already gone. Run as root, by make.
 #
 # Usage: KVM_DIR=<dir> DAEMON=<vagabond-firecracker> executor-env.sh up|down
 # -------------------------------------------------------------------------------
@@ -156,6 +156,9 @@ down() {
 	iptables -w -D DOCKER-USER -i vfc+ -o "${out}" -j ACCEPT 2>/dev/null || true
 	iptables -w -D DOCKER-USER -i "${out}" -o vfc+ -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || true
 	rm -rf "${JAILS}"
+
+	# The agent's container, which an interrupted test leaves running.
+	docker rm -f vagabond-test-agent >/dev/null 2>&1 || true
 
 	# The containers' table and Docker rules, which the containerd executor tests leave.
 	nft delete table ip vagabond_test_containers 2>/dev/null || true

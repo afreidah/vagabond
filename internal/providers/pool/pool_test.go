@@ -108,18 +108,27 @@ func task(t *testing.T, memory int) *job.Task {
 	}
 }
 
-// place reserves room on node and submits the task there, as dispatch does.
+// place reserves room on node and submits a task declaring memory MiB there,
+// as dispatch does.
 func (h *harness) place(t *testing.T, node string, memory int) execution.ID {
+	t.Helper()
+
+	return h.submit(t, node, task(t, memory))
+}
+
+// submit reserves room on node for work and submits it there, as dispatch
+// does.
+func (h *harness) submit(t *testing.T, node string, work *job.Task) execution.ID {
 	t.Helper()
 
 	id := testkit.NewID(t)
 	on := h.pool.Target(node)
 
-	if err := on.(plugin.Reserver).Reserve(id, task(t, memory)); err != nil {
+	if err := on.(plugin.Reserver).Reserve(id, work); err != nil {
 		t.Fatalf("Reserve() = %v", err)
 	}
 
-	if _, err := on.Submit(t.Context(), id, task(t, memory)); err != nil {
+	if _, err := on.Submit(t.Context(), id, work); err != nil {
 		t.Fatalf("Submit() = %v", err)
 	}
 
