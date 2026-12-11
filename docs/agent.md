@@ -250,65 +250,127 @@ unit too, so the agent starts once the daemon serves
 ### Container
 
 The agent in a container drives the host's containerd, so workloads run on the
-host, not inside the agent's container.
+host, not inside the agent's container. They need a cgroup outside the
+container's, made before the agent starts; it does not survive a reboot, so
+make it at boot, before the agent:
+
+```bash
+mkdir -p /sys/fs/cgroup/vagabond
+echo "+cpu +memory" > /sys/fs/cgroup/vagabond/cgroup.subtree_control
+echo "400000 100000" > /sys/fs/cgroup/vagabond/cpu.max           # optional: 4 cores in all
+echo $((16 * 1024 ** 3)) > /sys/fs/cgroup/vagabond/memory.max    # optional: 16 GiB in all
+```
 
 ```bash
 docker run -d --name vagabond-agent --restart unless-stopped \
   --privileged --cgroupns=host --network host --pid host \
   -v /run/containerd/containerd.sock:/run/containerd/containerd.sock \
+  -v /var/lib/containerd:/var/lib/containerd:ro \
   -v /var/lib/vagabond:/var/lib/vagabond \
   -v /etc/vagabond:/etc/vagabond:ro \
   --cpus 4 --memory 16g \
-  <image-with-vagabond> agent -server 10.0.0.5:4748 -pool homelab \
+  <image-with-vagabond> agent -server 10.0.0.5:4748 -pool homelab -cgroup-parent /vagabond \
     -tls-ca /etc/vagabond/ca.pem -tls-cert /etc/vagabond/box1.pem -tls-key /etc/vagabond/box1-key.pem
 ```
 
 | Setting | Why |
 |---|---|
 | containerd socket mounted | The agent creates workloads through it. |
-| `--cgroupns=host` | `/proc/self/cgroup` must show the host path of the container's cgroup, since containerd places workloads by that path. Otherwise the agent sees `/` and refuses to start. |
-| `--privileged` | Mounts `/sys/fs/cgroup` writable, for delegation, and lets the agent create network links and firewall rules. |
+| `/var/lib/containerd` mounted read-only at the same path | Before each container is created, the agent mounts its image's root filesystem to read `/etc/group` for the user's groups. That mount's layers are host paths under containerd's root, so without it every submission fails `open /var/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/<n>/fs: no such file or directory`. |
+| `-cgroup-parent /vagabond` | Workloads go under the cgroup made above. Without it they go under the agent's own cgroup, which is the container's systemd scope, so stopping or recreating the container stops them: SIGTERM at once, then SIGKILL for any still running after systemd's stop timeout, 90 seconds by default. The cgroup must hold no processes and lie outside the container's scope; its `cpu.max` and `memory.max` cap the workloads' total ([Capacity](#capacity)). |
+| `--cgroupns=host` | `/proc/self/cgroup` must show the host path of the container's cgroup: the agent reads its capacity along that path, and without `-cgroup-parent` places workloads under it. Otherwise the agent sees `/`, misses the container's limits, and without `-cgroup-parent` refuses to start. |
+| `--privileged` | Mounts `/sys/fs/cgroup` writable, for delegation without `-cgroup-parent`, and lets the agent create network links and firewall rules. |
 | `--network host` | Each container's link to the node, the containers' nftables table and the Docker rules belong on the host's network. Not needed with `-host-network`. |
 | `--pid host` | The agent attaches each container through its process's `/proc/<pid>/ns/net`, a host pid. Not needed with `-host-network`. |
 | `-data-dir` mounted at the same path | containerd on the host writes workload output to the path the agent names, and the agent reads it back from the same path. |
-| `--cpus`, `--memory` | Become the container cgroup's limits, and so the node's capacity. Optional. |
+| `--cpus`, `--memory` | Become the container cgroup's limits, which the agent reads as the node's capacity. Optional. The kernel holds workloads to the `-cgroup-parent` cgroup's limits instead, so give it the same. |
 | `/etc/vagabond` mounted read-only | The CA and the node's certificate and key. The node's name comes from the certificate, not the container's hostname, which is its ID and changes when the container is recreated. |
 | With `-firecracker`: `--pid host` and `/dev` mounted | Each record keeps Firecracker's host pid, so a restarted daemon finds it, and the microVMs outlive the container; the devmapper devices the agent's snapshots appear as are made after the container started. amd64 images only. |
 
 ### Nomad
 
-The agent has no Nomad-specific behaviour. As a `raw_exec` task it needs the
-same delegation as any process; as a container task, the container settings
-above. Capacity comes from the task's cgroup chain, so set `-cpu` and
-`-memory` when that chain carries no `cpu.max` or `memory.max`.
+The agent has no Nomad-specific behaviour. As a Docker task it takes the
+container settings above, with a prestart task making the workloads' cgroup
+each time the job starts, a reboot included. `cpu_hard_limit` makes Nomad
+write the task's `cpu` as the container's `cpu.max`, and `memory` becomes its
+`memory.max`; the agent reads both as the node's capacity and logs it at
+startup as `node read ... cpu=<millicores> memory=<MiB>`. Give the prestart
+task's `cpu.max` and `memory.max` the same. The Docker driver's plugin
+configuration must allow both: `allow_privileged = true` and
+`volumes { enabled = true }`. Each Nomad client holds its own node certificate
+at the `-tls-*` paths, and the node's name is the certificate's common name.
 
 ```hcl
 job "vagabond-agent" {
   type = "system"
 
   group "agent" {
-    task "agent" {
-      driver = "raw_exec"
+    task "cgroup" {
+      driver = "docker"
+
+      lifecycle {
+        hook    = "prestart"
+        sidecar = false
+      }
 
       config {
-        command = "/usr/local/bin/vagabond"
+        image      = "busybox:1.38.0"
+        privileged = true
+        cgroupns   = "host"
+        command    = "sh"
+        args = ["-ec", <<-EOT
+          cg=/sys/fs/cgroup/vagabond
+          mkdir -p "$cg"
+          echo "+cpu +memory" > "$cg/cgroup.subtree_control"
+          echo "400000 100000" > "$cg/cpu.max"
+          echo $((8192 * 1024 * 1024)) > "$cg/memory.max"
+        EOT
+        ]
+      }
+    }
+
+    task "agent" {
+      driver = "docker"
+      user   = "root" # containerd's socket is root's
+
+      config {
+        image          = "<image-with-vagabond>"
+        network_mode   = "host"
+        pid_mode       = "host"
+        privileged     = true
+        cgroupns       = "host"
+        cpu_hard_limit = true
+
         args = [
           "agent",
           "-server", "10.0.0.5:4748",
           "-pool", "homelab",
-          # Each Nomad client holds its own node certificate at these paths;
-          # the node's name is the certificate's common name.
+          "-cgroup-parent", "/vagabond",
           "-tls-ca", "/etc/vagabond/ca.pem",
           "-tls-cert", "/etc/vagabond/node.pem",
           "-tls-key", "/etc/vagabond/node-key.pem",
-          "-cpu", "4000",
-          "-memory", "8192",
         ]
+
+        volumes = [
+          "/run/containerd/containerd.sock:/run/containerd/containerd.sock",
+          "/var/lib/containerd:/var/lib/containerd:ro",
+          "/var/lib/vagabond:/var/lib/vagabond",
+          "/etc/vagabond:/etc/vagabond:ro",
+        ]
+      }
+
+      resources {
+        cpu    = 4000
+        memory = 8192
       }
     }
   }
 }
 ```
+
+As a `raw_exec` task the agent needs the same delegation as any process, and
+`-cpu` and `-memory` when its cgroup chain carries no `cpu.max` or
+`memory.max`.
 
 ### Server side
 
@@ -838,6 +900,8 @@ vagabond agent -server 10.0.0.5:4748 -pool homelab \
 | `cannot manage cgroups under ...` at startup | cgroup not delegated | `Delegate=yes`, or privileged container with `--cgroupns=host`. |
 | `the agent's cgroup is the root` at startup | Container without `--cgroupns=host` | Add it, or pass `-cgroup-parent`. |
 | Workloads die when the agent restarts under systemd | `KillMode=control-group` kills the unit's subtree | `KillMode=process`. |
+| Workloads die when the agent's container stops or is recreated | No `-cgroup-parent`, so they run under the container's scope, which stopping the container stops | Pass `-cgroup-parent` with a cgroup outside the container's ([Container](#container)). |
+| Every submission fails `creating the container: open /var/lib/containerd/.../snapshots/<n>/fs: no such file or directory` | The agent in a container without containerd's root | Mount `/var/lib/containerd` read-only at the same path. |
 | Result has no output from a containerised agent | `-data-dir` path differs inside and outside the container | Mount it at the same path. |
 | Executions still `lost` after a node went away | The node has not reconnected; they wait for it up to 24 hours | Check the agent starts on boot and can reach the server. |
 | `Internal ... pulling <image>` | Image unreachable or private | The agent pulls from the registry on every new submission, without credentials; use an image the node can pull anonymously. |
@@ -851,8 +915,8 @@ which is retried 5ms doubling to 1s.
 ## Testing
 
 ```bash
-make executor-test       # both executors' tests, verbose
-make executor-coverage   # the same, into executor-coverage.out, as CI runs it
+make executor-test       # both executors' tests, then the agent in a container, verbose
+make executor-coverage   # the same, the executors into executor-coverage.out, as CI runs it
 ```
 
 Starts a containerd of its own, with the devmapper snapshotter on a thin pool
@@ -866,6 +930,15 @@ root-written profile back to your user. `make executor-env-down` clears what
 an interrupted run left. It needs root, `/dev/kvm`, `containerd` and
 `dmsetup`; the tests skip without the environment, which the make targets
 always start.
+
+After them, the agent runs in a container as [Container](#container) deploys
+it: the static binary in `alpine:3.21` under Docker, against the same
+containerd, joining a pool the test serves, with `-host-network` so it needs
+no CNI plugins. A workload placed on it must survive the container being
+stopped and started again, and finish with exit code 0 and all of its
+output. A missing containerd mount fails the submission; a missing
+`-cgroup-parent` kills the workload with the container. This needs Docker as
+well.
 
 CI's `firecracker` job runs `make executor-coverage` after the microVM tests
 ([Testing](firecracker.md#testing)). The profile joins the unit and

@@ -684,9 +684,10 @@ root back to your user.
 beside a containerd of its own, with the devmapper snapshotter on a thin pool
 over loop devices, apart from anything the host runs. The agent's containerd
 and firecracker executor tests run against both as one binary through
-`sudo`, and the environment is cleared after, pass or fail;
-`make executor-env-down` clears what an interrupted run left. They need root,
-`/dev/kvm`, `containerd` and `dmsetup`.
+`sudo`, then the agent in a container against the same containerd
+([Testing](agent.md#testing)), and the environment is cleared after, pass or
+fail; `make executor-env-down` clears what an interrupted run left. They need
+root, `/dev/kvm`, `containerd`, `dmsetup` and Docker.
 
 CI's `firecracker` job runs `make firecracker-coverage`, then
 `make executor-coverage`, on the runner's KVM, and fails first if `/dev/kvm`

@@ -311,10 +311,16 @@ firecracker-coverage: $(KVM_FILES) ## Write firecracker-coverage.lcov from the m
 # The agent's executors are tested against a containerd and a
 # vagabond-firecracker of their own, apart from anything the host runs, which
 # executor-env starts as root and executor-env-down clears away. The tests find
-# them by the sockets in EXECUTOR_SOCKETS, and skip without them, and attach
-# containers with the CNI plugins it names.
+# them by the sockets in EXECUTOR_SOCKETS, and skip without them, and find
+# containerd's root and the CNI plugins containers are attached with there too.
 EXECUTOR_ENV     = sudo env KVM_DIR=$(abspath $(KVM_DIR)) DAEMON=$(abspath $(FC_CRATE))/target/debug/vagabond-firecracker scripts/executor-env.sh
-EXECUTOR_SOCKETS = VAGABOND_CONTAINERD=/run/vagabond-test/containerd.sock VAGABOND_FIRECRACKER=/run/vagabond-test/firecracker.sock VAGABOND_CNI=$(abspath $(CNI_BIN))
+EXECUTOR_SOCKETS = VAGABOND_CONTAINERD=/run/vagabond-test/containerd.sock VAGABOND_CONTAINERD_ROOT=$(abspath $(KVM_DIR))/executor-env/containerd VAGABOND_FIRECRACKER=/run/vagabond-test/firecracker.sock VAGABOND_CNI=$(abspath $(CNI_BIN))
+
+# The agent in a container, as docs/agent.md deploys it: the static binary in
+# Alpine under Docker, against the same containerd, driven through the pool
+# provider. Outside the coverage, since the agent is a process of its own.
+AGENT_CONTAINER_BUILD = CGO_ENABLED=0 $(GO) build -o bin/vagabond ./cmd/vagabond && $(GO) test -c -tags=containerd -o bin/pool.test ./internal/providers/pool
+AGENT_CONTAINER_TEST  = sudo env $(EXECUTOR_SOCKETS) VAGABOND_BINARY=$(abspath bin/vagabond) ./bin/pool.test -test.v -test.run TestAgentContainer -test.timeout 5m
 
 firecracker-daemon:
 	cd $(FC_CRATE) && cargo build --bin vagabond-firecracker
@@ -325,18 +331,21 @@ executor-env: firecracker-daemon $(KVM_BOOT) $(CNI_BIN) ## Start the executor te
 executor-env-down: ## Stop the executor tests' containerd and vagabond-firecracker, and clear what they left
 	$(EXECUTOR_ENV) down
 
-# Both executors' tests are one binary, built as the user and run with sudo so
-# the build cache stays the user's, and the environment is cleared after.
-executor-test: executor-env ## Run the executor tests against their own containerd and vagabond-firecracker (requires root and /dev/kvm)
+# Both executors' tests are one binary and the agent in a container another,
+# built as the user and run with sudo so the build cache stays the user's, and
+# the environment is cleared after.
+executor-test: executor-env ## Run the executor tests and the agent in a container against their own containerd and vagabond-firecracker (requires root, /dev/kvm and Docker)
 	$(GO) test -c -race -tags=containerd,firecracker -o bin/executor.test ./internal/agent/executor
+	$(AGENT_CONTAINER_BUILD)
 	$(call finally, \
-		sudo env $(EXECUTOR_SOCKETS) ./bin/executor.test -test.v -test.timeout 10m, \
+		sudo env $(EXECUTOR_SOCKETS) ./bin/executor.test -test.v -test.timeout 10m && $(AGENT_CONTAINER_TEST), \
 		$(EXECUTOR_ENV) down)
 
-executor-coverage: executor-env ## Write executor-coverage.out from the executor tests (requires root and /dev/kvm)
+executor-coverage: executor-env ## Write executor-coverage.out from the executor tests, and run the agent in a container (requires root, /dev/kvm and Docker)
 	$(GO) test -c $(COVER_FLAGS) -tags=containerd,firecracker -o bin/executor.test ./internal/agent/executor
+	$(AGENT_CONTAINER_BUILD)
 	$(call finally, \
-		sudo env $(EXECUTOR_SOCKETS) ./bin/executor.test -test.v -test.timeout 10m -test.coverprofile=executor-coverage.out, \
+		sudo env $(EXECUTOR_SOCKETS) ./bin/executor.test -test.v -test.timeout 10m -test.coverprofile=executor-coverage.out && $(AGENT_CONTAINER_TEST), \
 		$(EXECUTOR_ENV) down; sudo chown "$$(id -u):$$(id -g)" executor-coverage.out)
 
 # -------------------------------------------------------------------------
