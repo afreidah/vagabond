@@ -48,7 +48,7 @@ func newTestFirecracker(t *testing.T) *Firecracker {
 		t.Skip("VAGABOND_FIRECRACKER and VAGABOND_CONTAINERD name no daemon; make executor-test starts one")
 	}
 
-	f, err := NewFirecracker(FirecrackerConfig{
+	f, err := NewFirecracker(&FirecrackerConfig{
 		Socket:     socket,
 		Containerd: containerd,
 		Namespace:  "vagabond-firecracker-test",

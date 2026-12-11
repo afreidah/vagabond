@@ -5,7 +5,7 @@ description: "Interactive diagram of every loop and long-running goroutine the s
 weight: 9
 ---
 
-Every loop the server and the agent run, with its interval and what it touches. The server runs seven upkeep loops, eight with a `vault` block, plus one goroutine per dispatch, lease, execution, output capture, agent session and followed log; the agent holds one connection to the server and reports its workloads on a timer. Both read their TLS certificates again on SIGHUP. **Hover over any component** for implementation details.
+Every loop the server and the agent run, with its interval and what it touches. The server runs seven upkeep loops, eight with a `vault` block, plus one goroutine per dispatch, lease, execution, output capture, agent session and followed log; the agent holds one connection to the server, reports its workloads on a timer, cuts its containers' logs back to the cap, and removes images unused past its retention. Both read their TLS certificates again on SIGHUP. **Hover over any component** for implementation details.
 
 {{< diagram >}}
 
@@ -39,6 +39,8 @@ window.vagabondDiagram = {
     '    CONN[Server<br>connection]:::process',
     '    REPORT[Workload<br>report 10s]:::background',
     '    TIMEOUT[Timeout<br>watcher]:::process',
+    '    TRIM[Log<br>trim 10s]:::background',
+    '    IMAGES[Image<br>cleanup 1h]:::background',
     '    CONTAINERD[(containerd)]:::data',
     '    FIRECRACKER[(vagabond-firecracker:<br>supervision, timeouts)]:::data',
     '',
@@ -89,12 +91,15 @@ window.vagabondDiagram = {
     '',
     '    AGENT --> CONN',
     '    AGENT --> TIMEOUT',
+    '    AGENT --> TRIM',
+    '    AGENT --> IMAGES',
     '    CONN -->|dials| LISTENER',
     '    CONN --> REPORT',
     '    REPORT -->|Node.Register| LISTENER',
     '    REPORT --> CONTAINERD',
     '    REPORT -->|Held| FIRECRACKER',
     '    TIMEOUT --> CONTAINERD',
+    '    IMAGES -->|unused images| CONTAINERD',
   ].join('\n'),
 
   info: {
@@ -203,6 +208,16 @@ window.vagabondDiagram = {
       badge: 'process', badgeText: 'per workload',
       body: '<p>One goroutine per container that declares a timeout, stopping it once it has run that long: SIGTERM, then SIGKILL 10s later if it has not exited. A microVM&rsquo;s timeout is vagabond-firecracker&rsquo;s to watch.</p><p><b>Deadline:</b> the workload&rsquo;s start plus its timeout, both stored as container labels (<code>vagabond.started</code>, <code>vagabond.timeout</code>), so a restarted agent watches the same deadline.<br><b>Started:</b> on submit, and for every held workload when the agent starts.</p><p>A workload without a timeout gets no watcher. A watcher that cannot load the task exits and leaves the workload running.</p><p class="dg-metric">Logs: none</p><p><a href="../agents/">Agents diagram &rarr;</a></p>'
     },
+    TRIM: {
+      title: 'Log trim',
+      badge: 'background', badgeText: 'every 10 s',
+      body: '<p><code>Containerd.trim</code> frees the front of every container&rsquo;s log in <code>&lt;data-dir&gt;/logs</code> past <code>-max-log-mib</code>, in whole 256 KiB chunks, as a hole: the file keeps its length, so offsets still count from the first byte. vagabond-firecracker trims its microVMs&rsquo; logs itself after each write.</p><p>A log released meanwhile is skipped. One that cannot be trimmed grows until its workload is released.</p><p class="dg-metric">Logs: warn <code>trimming a workload&rsquo;s output failed</code> with <code>error</code></p>'
+    },
+    IMAGES: {
+      title: 'Image cleanup',
+      badge: 'background', badgeText: 'every 1 h',
+      body: '<p><code>namespace.sweep</code>, one per executor&rsquo;s containerd namespace: <code>vagabond</code>, and <code>vagabond-firecracker</code> with <code>-firecracker</code>. Removes each image no container names whose record was last updated <code>-image-retention</code> or more ago, 7 days by default; containerd frees its content and snapshots before the removal returns.</p><p>Every submission pulls its image, which updates its record even when nothing is downloaded, so an image in regular use stays. A submission holds off a removal from its pull until its container exists. With <code>-image-retention 0</code> it never runs.</p><p class="dg-metric">Logs: info <code>removed an unused image</code> with <code>image</code>; warn <code>removing unused images failed</code> with <code>error</code></p>'
+    },
     STORE: {
       title: 'Store (Postgres or CockroachDB)',
       badge: 'storage', badgeText: 'shared state',
@@ -231,7 +246,7 @@ window.vagabondDiagram = {
     CONTAINERD: {
       title: 'containerd',
       badge: 'data', badgeText: 'node runtime',
-      body: '<p>The node&rsquo;s containerd, <code>vagabond</code> namespace. It owns the workloads, so they keep running while the agent is disconnected. The workload report lists its containers; the timeout watcher stops their tasks.</p>'
+      body: '<p>The node&rsquo;s containerd, <code>vagabond</code> namespace. It owns the workloads, so they keep running while the agent is disconnected. The workload report lists its containers; the timeout watcher stops their tasks; the image cleanup removes the images they no longer use.</p>'
     },
     FIRECRACKER: {
       title: 'vagabond-firecracker',
@@ -276,4 +291,6 @@ window.vagabondDiagram = {
 | Workload report | Agent | 10s, and on every change | On connecting | `Agent.connect` |
 | Certificate reload | Agent | On SIGHUP, with TLS | No | `reloadCertificate` |
 | Timeout watcher | Agent | Per container | For every held container | `Containerd.watch` |
+| Log trim | Agent | 10s | No | `Containerd.trim` |
+| Image cleanup | Agent | 1h per containerd namespace, none with `-image-retention 0` | No | `namespace.sweep` |
 | MicroVM supervision and timeout | vagabond-firecracker | Per microVM | Taken back at start | `Executor::supervise`, `Executor::watch` |

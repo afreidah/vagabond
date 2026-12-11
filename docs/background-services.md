@@ -11,7 +11,9 @@ launching and, with a
 `vault` block, its signing keys rotated, with seven upkeep loops, eight with a
 `vault` block. It runs each dispatch, execution, lease, agent session and
 followed log stream in its own goroutine. The agent holds one connection to the server and reports its
-workloads on a timer. Both read their TLS certificates again on `SIGHUP`.
+workloads on a timer, cuts its containers' logs back to the cap, and removes
+images unused past its retention. Both read their TLS certificates again on
+`SIGHUP`.
 None of the loops apply jitter, and none take a lock
 across servers: where two servers could collide, the store statement itself
 decides (see [Multiple servers](#multiple-servers)).
@@ -51,6 +53,8 @@ Interactive version, with notes on each loop:
 | [Workload report](#workload-report) | 10s, and on every change | containerd, vagabond-firecracker; server `Register` | Warn, next report carries everything |
 | [Log stream](#log-stream) | 250ms, per captured workload | Log file or `ReadLogs`; containerd task | Stream ends with an error |
 | [Timeout watcher](#timeout-watcher) | Per container | containerd task | Workload left running |
+| [Log trim](#log-trim) | 10s | `<data-dir>/logs` | Warn, log grows until the next pass |
+| [Image cleanup](#image-cleanup) | 1h, per containerd namespace | containerd images and containers in `vagabond` and `vagabond-firecracker` | Warn, image tried again next hour |
 
 vagabond-firecracker watches its own microVMs' timeouts and follows their
 output itself ([Workloads](firecracker.md#workloads)), so a microVM's deadline
@@ -595,6 +599,49 @@ file, or a microVM's output through vagabond-firecracker's `ReadLogs`.
 | Touches | `<data-dir>/logs/<id>.log` and containerd task status; or vagabond-firecracker's `ReadLogs` |
 
 **Logs:** none on the agent; the server logs a broken stream.
+
+### Log trim
+
+Frees the front of every container's log past `-max-log-mib`, so a workload
+printing without end cannot fill the disk. vagabond-firecracker trims its
+microVMs' logs itself after each write ([Output](firecracker.md#output)).
+
+| | |
+|---|---|
+| Interval | 10s |
+| Touches | Every `<data-dir>/logs/*.log` |
+| Frees | Whole 256 KiB chunks before where the kept part begins, as a hole: the file keeps its length, so offsets still count from the first byte |
+
+- A log released between the listing and the trim is skipped.
+- A log that cannot be trimmed keeps growing until its workload is released.
+
+**Logs:** `component=executor`. Warn `trimming a workload's output failed`
+with `error`.
+
+### Image cleanup
+
+Removes the images in each executor's containerd namespace that no container
+names and no submission has pulled within `-image-retention`, so a node does
+not keep every image it has ever run. Every submission pulls its image, which
+updates the image's record even when nothing is downloaded, so an image in
+regular use is never removed.
+
+| | |
+|---|---|
+| Interval | 1h, the first an hour after the agent starts; none with `-image-retention 0` |
+| Touches | containerd containers and images in `vagabond`, and in `vagabond-firecracker` with `-firecracker` |
+| Removes | Each image whose record was last updated `-image-retention` or more ago, 7 days by default, and that no container names |
+| Frees | The image's content and snapshots, which containerd collects before the removal returns |
+
+- A submission holds off a removal from its pull until its container exists,
+  so an image is never removed between the two.
+- A container made by an agent from before this cleanup names no image, so
+  its image can be removed while it runs; the workload keeps running, since
+  containerd keeps a container's snapshot and the layers under it.
+- An image that cannot be removed is reported; the rest are still removed.
+
+**Logs:** `component=executor`. Info `removed an unused image` with `image`;
+warn `removing unused images failed` with `error`.
 
 ## Multiple servers
 

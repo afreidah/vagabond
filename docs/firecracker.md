@@ -48,6 +48,10 @@ The agent started with `-firecracker` runs it as a child and drives it: it pulls
 workload's image through the node's containerd into a devmapper snapshot,
 resolves the image's process and user as containerd would, and hands the
 daemon the snapshot's block device as the root drive ([Agent](agent.md)).
+Images in the `vagabond-firecracker` namespace that no microVM's container
+names and no submission has pulled within the agent's `-image-retention` are
+removed, freeing their snapshots from the thin pool
+([Image cleanup](background-services.md#image-cleanup)).
 
 ![The agent pulls each image through containerd into a devmapper snapshot and resolves its process and user, then calls vagabond-firecracker over the executor protocol, ttRPC on a socket only root can open. The daemon gives each workload a jail, a cgroup, and a tap behind NAT, and starts Firecracker through the jailer, its memory limited to what the workload declared plus Firecracker's overhead. The microVM boots into vagabond-init, which mounts the snapshot as its root drive, runs the workload as the image's user, and talks to the daemon over vsock.](assets/firecracker.svg)
 

@@ -167,6 +167,10 @@ down() {
 
 	stop "${RUN}/containerd.pid"
 
+	# Shims outlive containerd, and one whose task was never deleted keeps its root filesystem mounted.
+	pkill -KILL -f "containerd-shim-runc-v2 .*-address ${RUN}/containerd.sock" || true
+	findmnt -rn -o TARGET | awk -v run="${RUN}/" 'index($0, run) == 1' | sort -r | xargs -r umount --lazy
+
 	# The pool's thin devices before the pool itself, which their names start with.
 	local device
 	for device in $(dmsetup ls 2>/dev/null | awk -v pool="${POOL}" 'index($1, pool) == 1 { print $1 }' | sort -r); do

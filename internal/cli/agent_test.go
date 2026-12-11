@@ -45,7 +45,9 @@ func daemonConfig(t *testing.T, mode string) *executor.DaemonConfig {
 func TestStartFirecracker_StartsAndStops(t *testing.T) {
 	containerd := filepath.Join(t.TempDir(), "containerd.sock")
 
-	ctx, vm, done, err := startFirecracker(t.Context(), daemonConfig(t, "serve"), io.Discard, containerd, "/vagabond-test")
+	cfg := &executor.FirecrackerConfig{Containerd: containerd, Cgroup: "/vagabond-test"}
+
+	ctx, vm, done, err := startFirecracker(t.Context(), daemonConfig(t, "serve"), io.Discard, cfg)
 	if err != nil {
 		t.Fatalf("startFirecracker() = %v", err)
 	}
@@ -66,7 +68,9 @@ func TestStartFirecracker_StartsAndStops(t *testing.T) {
 func TestStartFirecracker_DaemonExitEndsTheAgent(t *testing.T) {
 	containerd := filepath.Join(t.TempDir(), "containerd.sock")
 
-	ctx, _, done, err := startFirecracker(t.Context(), daemonConfig(t, "brief"), io.Discard, containerd, "/vagabond-test")
+	cfg := &executor.FirecrackerConfig{Containerd: containerd, Cgroup: "/vagabond-test"}
+
+	ctx, _, done, err := startFirecracker(t.Context(), daemonConfig(t, "brief"), io.Discard, cfg)
 	if err != nil {
 		t.Fatalf("startFirecracker() = %v", err)
 	}
@@ -114,7 +118,7 @@ func TestAgent_HelpNamesEveryFlag(t *testing.T) {
 
 	for _, flag := range []string{
 		"-server", "-pool", "-name", "-label", "-cpu", "-memory", "-containerd", "-firecracker",
-		"-firecracker-uid", "-firecracker-gid", "-firecracker-uplink", "-data-dir", "-max-log-mib",
+		"-firecracker-uid", "-firecracker-gid", "-firecracker-uplink", "-data-dir", "-max-log-mib", "-image-retention",
 		"-tls-ca", "-tls-cert", "-tls-key", "-tls-server-name", "-cgroup-parent", "-host-network",
 		"-container-pool", "-dns", "-cni-path", "-cap-add", "-no-userns", "-read-only-root", "-log-level", "-log-json",
 	} {
@@ -173,9 +177,19 @@ func TestAgent_RefusesAMaxLogUnderAMiB(t *testing.T) {
 	}
 }
 
+// A negative image retention is refused before the agent reads the node.
+func TestAgent_RefusesANegativeImageRetention(t *testing.T) {
+	var stderr bytes.Buffer
+
+	code := Run([]string{"agent", "-image-retention", "-1h"}, strings.NewReader(""), io.Discard, &stderr)
+	if code != ExitFailure || !strings.Contains(stderr.String(), "Invalid -image-retention -1h0m0s") {
+		t.Errorf("agent -image-retention -1h = %d, %q; want it refused", code, stderr.String())
+	}
+}
+
 // An executor that cannot be made stops the daemon it was for.
 func TestStartFirecracker_NoContainerd(t *testing.T) {
-	if _, _, _, err := startFirecracker(t.Context(), daemonConfig(t, "serve"), io.Discard, "", ""); err == nil {
+	if _, _, _, err := startFirecracker(t.Context(), daemonConfig(t, "serve"), io.Discard, &executor.FirecrackerConfig{}); err == nil {
 		t.Fatal("startFirecracker() without containerd = nil, want an error")
 	}
 }
@@ -191,7 +205,7 @@ func TestGroupCommand_AsksForHelp(t *testing.T) {
 func TestStartFirecracker_DaemonFails(t *testing.T) {
 	cfg := daemonConfig(t, "exit")
 
-	if _, _, _, err := startFirecracker(t.Context(), cfg, io.Discard, "", ""); err == nil {
+	if _, _, _, err := startFirecracker(t.Context(), cfg, io.Discard, &executor.FirecrackerConfig{}); err == nil {
 		t.Fatal("startFirecracker() = nil, want the daemon's failure")
 	}
 }

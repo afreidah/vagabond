@@ -27,7 +27,6 @@ import (
 
 	"github.com/containerd/containerd/v2/client"
 	"github.com/containerd/containerd/v2/defaults"
-	"github.com/containerd/errdefs"
 
 	"github.com/afreidah/vagabond/internal/agentrpc"
 	"github.com/afreidah/vagabond/internal/execution"
@@ -214,6 +213,32 @@ func TestContainerd_RunsAWorkload(t *testing.T) {
 
 	if _, err := c.Status(t.Context(), id); !errors.Is(err, ErrUnknown) {
 		t.Errorf("Status() after release = %v, want ErrUnknown", err)
+	}
+}
+
+// A workload's args run in place of the image's command, with its
+// environment and working directory over the image's.
+func TestContainerd_RunsTheTasksProcess(t *testing.T) {
+	c := newTestExecutor(t)
+	id := "exec-process-" + time.Now().Format("150405.000")
+
+	w := workload(0)
+	w.Args = []string{"sh", "-c", "echo $GREETING; pwd"}
+	w.Env = map[string]string{"GREETING": "hello"}
+	w.WorkingDir = "/tmp"
+
+	if err := c.Submit(t.Context(), id, w); err != nil {
+		t.Fatalf("Submit() = %v", err)
+	}
+
+	t.Cleanup(func() { _ = c.Release(context.Background(), id) })
+
+	if state := ended(t, c.Status, id); state != execution.StateSucceeded {
+		t.Fatalf("state = %s, want succeeded", state)
+	}
+
+	if out := outputOf(t, c.Logs, id); out != "hello\n/tmp\n" {
+		t.Errorf("output = %q, want the variable and the working directory", out)
 	}
 }
 
@@ -798,7 +823,7 @@ func TestContainerd_EachWorkloadItsOwnIDRange(t *testing.T) {
 		id := fmt.Sprintf("exec-range-%d-%s", i, time.Now().Format("150405.000"))
 		run(t, c, id, "sleep 30", 0)
 
-		container, err := c.client.LoadContainer(t.Context(), id)
+		container, err := c.containerd.LoadContainer(t.Context(), id)
 		if err != nil {
 			t.Fatalf("LoadContainer() = %v", err)
 		}
@@ -870,15 +895,9 @@ func defaultingTo(t *testing.T, base *Config, snapshotter string) *Containerd {
 	}
 
 	t.Cleanup(func() { _ = c.Close() })
+	owned(t, c.containerd, cfg.Namespace)
 
-	namespaces := c.client.NamespaceService()
-	if err := namespaces.Create(t.Context(), cfg.Namespace, nil); err != nil && !errdefs.IsAlreadyExists(err) {
-		t.Fatalf("creating namespace %s: %v", cfg.Namespace, err)
-	}
-
-	t.Cleanup(func() { _ = namespaces.Delete(context.Background(), cfg.Namespace) })
-
-	if err := namespaces.SetLabel(t.Context(), cfg.Namespace, defaults.DefaultSnapshotterNSLabel, snapshotter); err != nil {
+	if err := c.containerd.NamespaceService().SetLabel(t.Context(), cfg.Namespace, defaults.DefaultSnapshotterNSLabel, snapshotter); err != nil {
 		t.Fatalf("labelling namespace %s: %v", cfg.Namespace, err)
 	}
 

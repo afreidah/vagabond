@@ -61,7 +61,7 @@ One container per execution, on the node's containerd.
 | `/etc/resolv.conf` | `nameserver <-dns>`; the host's when the task sets `network.private` or with `-host-network` |
 | `/etc/hosts` | The host's |
 | Mounts | containerd's default OCI spec; no host paths or volumes from the job |
-| Image | Pulled and unpacked on every new submission for the node's platform, name normalised (`alpine` -> `docker.io/library/alpine:latest`). Layers already on the node are not downloaded again, but the reference is always resolved against the registry, so an unreachable registry fails the submission even for a cached image. No registry credentials are passed. Images are never removed; delete them with `ctr -n vagabond images rm <ref>`. |
+| Image | Pulled and unpacked on every new submission for the node's platform, name normalised (`alpine` -> `docker.io/library/alpine:latest`). Layers already on the node are not downloaded again, but the reference is always resolved against the registry, so an unreachable registry fails the submission even for a cached image. No registry credentials are passed. The container names its image, and an image no container names and no submission has pulled within the agent's `-image-retention`, 7 days by default, is removed within the hour ([Image cleanup](background-services.md#image-cleanup)). |
 | Snapshotter | containerd's default, `overlayfs`, unless the `vagabond` namespace carries a `containerd.io/defaults/snapshotter` label |
 | User | The image's, in a user namespace of its own, so root in the container is an unprivileged user on the node ([Hardening](#hardening)) |
 | Privileges | `no_new_privileges`, eight capabilities, containerd's default seccomp profile ([Hardening](#hardening)) |
@@ -314,13 +314,15 @@ also sets the label, so its state becomes `cancelled` whatever it exited with.
 
 `Release` deletes the task (killing it if still running), frees the
 container's address through CNI, and deletes the container, its snapshot, and
-its log file. The container's link went with its network namespace when the
-task ended. A freed address can be given to the next container, whose start
-rewrites the table first. Releasing an execution the node does not hold
-succeeds. The execution's runner releases it last, after its output is
-captured, however it ended ([Release](dispatch.md#release)). While the node is
-offline the server records the execution released without calling it, and
-the node releases the workload when it returns; see
+its log file. The image stays for the next workload that runs it, until the
+[image cleanup](background-services.md#image-cleanup) removes it after
+`-image-retention` unused. The container's link went with its network
+namespace when the task ended. A freed address can be given to the next
+container, whose start rewrites the table first. Releasing an execution the
+node does not hold succeeds. The execution's runner releases it last, after
+its output is captured, however it ended ([Release](dispatch.md#release)).
+While the node is offline the server records the execution released without
+calling it, and the node releases the workload when it returns; see
 [Releasing what nothing needs](agent.md#releasing-what-nothing-needs).
 
 ## Agent restarts

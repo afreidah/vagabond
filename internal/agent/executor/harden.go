@@ -105,7 +105,7 @@ func (c *Containerd) takeRange(ctx context.Context) (int, func(), error) {
 	defer c.ranges.Unlock()
 
 	// Listed under the lock, so a container made since the last reservation counts
-	containers, err := c.client.Containers(ctx)
+	containers, err := c.containerd.Containers(ctx)
 	if err != nil {
 		return 0, nil, fmt.Errorf("listing containers: %w", err)
 	}
@@ -139,11 +139,11 @@ func (c *Containerd) takeRange(ctx context.Context) (int, func(), error) {
 // or newer on Linux 5.19 or newer.
 func (c *Containerd) idMapped(ctx context.Context) error {
 	name := defaults.DefaultSnapshotter
-	if labels, err := c.client.NamespaceService().Labels(ctx, c.cfg.Namespace); err == nil && labels[defaults.DefaultSnapshotterNSLabel] != "" {
+	if labels, err := c.containerd.NamespaceService().Labels(ctx, c.cfg.Namespace); err == nil && labels[defaults.DefaultSnapshotterNSLabel] != "" {
 		name = labels[defaults.DefaultSnapshotterNSLabel]
 	}
 
-	caps, err := c.client.GetSnapshotterCapabilities(ctx, name)
+	caps, err := c.containerd.GetSnapshotterCapabilities(ctx, name)
 	if err != nil {
 		return fmt.Errorf("reading what containerd's %s snapshotter can do: %w", name, err)
 	}

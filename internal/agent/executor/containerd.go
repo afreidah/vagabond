@@ -33,11 +33,9 @@ import (
 	"time"
 
 	"github.com/containerd/containerd/v2/client"
-	"github.com/containerd/containerd/v2/core/snapshots"
 	"github.com/containerd/containerd/v2/pkg/cio"
 	"github.com/containerd/containerd/v2/pkg/oci"
 	"github.com/containerd/errdefs"
-	"github.com/distribution/reference"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"
 
@@ -96,36 +94,38 @@ var (
 // Config is where the executor runs workloads. Cgroup is the parent every
 // workload's cgroup is created under. MaxLogBytes is how much of each
 // workload's output is kept, execution.DefaultMaxLogBytes when zero, and
-// Telemetry logs what goes wrong in the background, discarded when nil. CapAdd
-// adds capabilities to the few every workload keeps, NoUserNS runs workloads
-// without a user namespace of their own, and ReadOnlyRoot makes their root
-// read-only with /tmp writable.
+// ImageRetention how long an image no workload uses is kept, forever when
+// zero. Telemetry logs what goes wrong in the background, discarded when nil.
+// CapAdd adds capabilities to the few every workload keeps, NoUserNS runs
+// workloads without a user namespace of their own, and ReadOnlyRoot makes
+// their root read-only with /tmp writable.
 type Config struct {
-	Socket       string
-	Namespace    string
-	DataDir      string
-	Cgroup       string
-	MaxLogBytes  int64
-	Network      NetworkConfig
-	CapAdd       []string
-	NoUserNS     bool
-	ReadOnlyRoot bool
-	Telemetry    *telemetry.Telemetry
+	Socket         string
+	Namespace      string
+	DataDir        string
+	Cgroup         string
+	MaxLogBytes    int64
+	ImageRetention time.Duration
+	Network        NetworkConfig
+	CapAdd         []string
+	NoUserNS       bool
+	ReadOnlyRoot   bool
+	Telemetry      *telemetry.Telemetry
 }
 
 // Containerd runs workloads on one containerd. net is nil when workloads share
 // the node's network. taking holds the user ID ranges of containers being
 // made, which no label shows yet.
 type Containerd struct {
-	client  *client.Client
-	cfg     Config
-	net     *network
-	caps    []string
-	mu      sync.Mutex
-	watched map[string]bool
-	untrim  context.CancelFunc
-	ranges  sync.Mutex
-	taking  map[int]bool
+	containerd *namespace
+	cfg        Config
+	net        *network
+	caps       []string
+	mu         sync.Mutex
+	watched    map[string]bool
+	untrim     context.CancelFunc
+	ranges     sync.Mutex
+	taking     map[int]bool
 }
 
 // workloadLabels are a container's labels read back: when its task started,
@@ -146,23 +146,26 @@ type workloadLabels struct {
 // CONSTRUCTOR
 // -------------------------------------------------------------------------
 
-// New checks the capabilities to add, connects to containerd, makes the log
-// and file directories, readies workloads' networks unless they share the
-// node's, and starts cutting logs back to the cap.
+// New checks the capabilities to add, connects to containerd, which starts
+// removing unused images, makes the log and file directories, readies
+// workloads' networks unless they share the node's, and starts cutting logs
+// back to the cap.
 func New(cfg *Config) (*Containerd, error) {
 	caps, err := capabilities(cfg.CapAdd)
 	if err != nil {
 		return nil, err
 	}
 
-	cl, err := client.New(cfg.Socket, client.WithDefaultNamespace(cfg.Namespace))
+	tel := cfg.Telemetry.Named("executor")
+
+	ns, err := connect(cfg.Socket, cfg.Namespace, cfg.ImageRetention, tel)
 	if err != nil {
-		return nil, fmt.Errorf("connecting to containerd at %s: %w", cfg.Socket, err)
+		return nil, err
 	}
 
 	for _, dir := range []string{logsDir, filesDir} {
 		if err := os.MkdirAll(filepath.Join(cfg.DataDir, dir), 0o750); err != nil {
-			_ = cl.Close()
+			_ = ns.Close()
 
 			return nil, fmt.Errorf("creating the %s directory: %w", dir, err)
 		}
@@ -172,7 +175,7 @@ func New(cfg *Config) (*Containerd, error) {
 
 	if !cfg.Network.Host {
 		if nw, err = newNetwork(&cfg.Network, cfg.DataDir, cfg.Namespace); err != nil {
-			_ = cl.Close()
+			_ = ns.Close()
 
 			return nil, err
 		}
@@ -181,30 +184,30 @@ func New(cfg *Config) (*Containerd, error) {
 	ctx, untrim := context.WithCancel(context.Background())
 
 	c := &Containerd{
-		client: cl, cfg: *cfg, net: nw, caps: caps, untrim: untrim,
+		containerd: ns, cfg: *cfg, net: nw, caps: caps, untrim: untrim,
 		watched: make(map[string]bool), taking: make(map[int]bool),
 	}
 	c.cfg.MaxLogBytes = cmp.Or(c.cfg.MaxLogBytes, execution.DefaultMaxLogBytes)
-	c.cfg.Telemetry = c.cfg.Telemetry.Named("executor")
+	c.cfg.Telemetry = tel
 
 	go c.trim(ctx)
 
 	return c, nil
 }
 
-// Close stops cutting logs back and disconnects from containerd, and may be
-// called again. Workloads keep running.
+// Close stops cutting logs back and removing images, and disconnects from
+// containerd, and may be called again. Workloads keep running.
 func (c *Containerd) Close() error {
 	c.untrim()
 
-	return c.client.Close()
+	return c.containerd.Close()
 }
 
 // Info names the executor, once containerd answers and, unless user namespaces
 // are off, can mount images ID-mapped. Its workloads take nothing of the node
 // beyond what they declare.
 func (c *Containerd) Info(ctx context.Context) (*agentrpc.NodeExecutor, error) {
-	if _, err := c.client.Version(ctx); err != nil {
+	if _, err := c.containerd.Version(ctx); err != nil {
 		return nil, fmt.Errorf("containerd at %s does not answer: %w", c.cfg.Socket, err)
 	}
 
@@ -241,21 +244,21 @@ func (c *Containerd) Submit(ctx context.Context, id string, w *agentrpc.Workload
 		timeout: w.GetTimeout().AsDuration(), declared: w.GetResources(), private: w.GetPrivateNetwork(), idRange: n,
 	}
 
-	container, err := create(ctx, c.client, id, w, rootfs{opts: snapshotFor(n)}, c.limits(id, w, n),
+	container, err := c.containerd.create(ctx, id, w, rootfs{opts: snapshotFor(n)}, c.limits(id, w, n),
 		client.WithContainerLabels(labels.encode(labelTimeout, labelCPU, labelMemory, labelPrivate, labelIDRange)),
 	)
 	if err != nil {
 		return err
 	}
 
-	// Written once the container exists, so removing it takes them too
+	// Written once the container exists, so releasing it takes them too
 	err = c.place(id, w.GetFiles(), n)
 	if err == nil {
 		err = c.start(ctx, container)
 	}
 
 	if err != nil {
-		_ = c.remove(context.WithoutCancel(ctx), container)
+		_ = c.Release(context.WithoutCancel(ctx), id)
 
 		return err
 	}
@@ -284,7 +287,7 @@ func (c *Containerd) submitted(ctx context.Context, id string) (bool, error) {
 		return true, nil
 	}
 
-	return false, c.remove(ctx, container)
+	return false, c.Release(ctx, id)
 }
 
 // start creates the container's task writing to its log, attaches its network
@@ -459,49 +462,37 @@ func (c *Containerd) stop(ctx context.Context, task client.Task) error {
 	return nil
 }
 
-// Release deletes a workload and everything kept for it. One the executor does
-// not hold is released already.
+// Release deletes a workload and everything kept for it: its task, killing it
+// if it still runs, its network address, its container and snapshot, and its
+// log and files. Parts already gone are skipped, and a workload the executor
+// does not hold is released already.
 func (c *Containerd) Release(ctx context.Context, id string) error {
-	container, err := c.client.LoadContainer(ctx, id)
-	if errdefs.IsNotFound(err) {
-		return nil
-	}
-
-	if err != nil {
-		return fmt.Errorf("loading %s: %w", id, err)
-	}
-
-	return c.remove(ctx, container)
-}
-
-// remove deletes a workload: its task, killing it if it still runs, its
-// network address, its container and snapshot, and its log. Parts already
-// gone are skipped.
-func (c *Containerd) remove(ctx context.Context, container client.Container) error {
-	task, err := container.Task(ctx, nil)
+	_, task, err := c.load(ctx, id)
 
 	switch {
-	case err == nil:
+	case errors.Is(err, ErrUnknown):
+		return nil
+	case err != nil:
+		return err
+	case task != nil:
 		if _, err := task.Delete(ctx, client.WithProcessKill); err != nil && !errdefs.IsNotFound(err) {
 			return fmt.Errorf("deleting the task: %w", err)
 		}
-	case !errdefs.IsNotFound(err):
-		return fmt.Errorf("loading the task: %w", err)
 	}
 
 	// Freed before the container goes, so a failure leaves it for the retry
 	if c.net != nil {
-		if err := c.net.detach(ctx, container.ID()); err != nil {
+		if err := c.net.detach(ctx, id); err != nil {
 			return err
 		}
 	}
 
-	if err := container.Delete(ctx, client.WithSnapshotCleanup); err != nil && !errdefs.IsNotFound(err) {
-		return fmt.Errorf("deleting the container: %w", err)
+	if err := c.containerd.delete(ctx, id); err != nil {
+		return err
 	}
 
 	// Either may be gone already, which RemoveAll does not count as failing
-	if err := errors.Join(os.RemoveAll(c.logPath(container.ID())), os.RemoveAll(c.filePath(container.ID()))); err != nil {
+	if err := errors.Join(os.RemoveAll(c.logPath(id)), os.RemoveAll(c.filePath(id))); err != nil {
 		return fmt.Errorf("removing the log and files: %w", err)
 	}
 
@@ -723,7 +714,7 @@ func (c *Containerd) trimLog(path string) error {
 // whether it is still using it: running, or created and about to, and not once
 // its task stopped or went.
 func (c *Containerd) Held(ctx context.Context) ([]*agentrpc.Held, error) {
-	containers, err := c.client.Containers(ctx)
+	containers, err := c.containerd.Containers(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("listing containers: %w", err)
 	}
@@ -754,7 +745,7 @@ func (c *Containerd) Held(ctx context.Context) ([]*agentrpc.Held, error) {
 // Recover restarts the timeout watch on every workload still running, and
 // rewrites the firewall rules, which are gone if the node rebooted.
 func (c *Containerd) Recover(ctx context.Context) error {
-	containers, err := c.client.Containers(ctx)
+	containers, err := c.containerd.Containers(ctx)
 	if err != nil {
 		return fmt.Errorf("listing containers: %w", err)
 	}
@@ -774,7 +765,7 @@ func (c *Containerd) rules(ctx context.Context) error {
 		return nil
 	}
 
-	containers, err := c.client.Containers(ctx)
+	containers, err := c.containerd.Containers(ctx)
 	if err != nil {
 		return fmt.Errorf("listing containers: %w", err)
 	}
@@ -791,91 +782,13 @@ func (c *Containerd) rules(ctx context.Context) error {
 }
 
 // -------------------------------------------------------------------------
-// CONTAINERS
-// -------------------------------------------------------------------------
-
-// rootfs is how a container's root filesystem is made: by snapshotter,
-// containerd's default when empty, with opts.
-type rootfs struct {
-	snapshotter string
-	opts        []snapshots.Opt
-}
-
-// create pulls w's image, unpacked into root's snapshotter, and makes a
-// container for it under id: a snapshot of the image as its root filesystem,
-// made as root says, and a spec of the image's process with w's overrides,
-// then spec. A bad image reference, or an image its registry does not have, is
-// ErrInvalid. Nothing is left behind when it fails, the snapshot made before
-// the container included, which would otherwise stop a retry.
-func create(
-	ctx context.Context, cl *client.Client, id string, w *agentrpc.Workload, root rootfs,
-	spec []oci.SpecOpts, opts ...client.NewContainerOpts,
-) (client.Container, error) {
-	ref, err := reference.ParseDockerRef(w.GetImage())
-	if err != nil {
-		return nil, fmt.Errorf("%w: image %q: %w", ErrInvalid, w.GetImage(), err)
-	}
-
-	image, err := cl.Pull(ctx, ref.String(), client.WithPullUnpack, client.WithPullSnapshotter(root.snapshotter))
-
-	// A registry without the image says so to every node alike
-	switch {
-	case errdefs.IsNotFound(err):
-		return nil, fmt.Errorf("%w: pulling %s: %w", ErrInvalid, ref, err)
-	case err != nil:
-		return nil, fmt.Errorf("pulling %s: %w", ref, err)
-	}
-
-	container, err := cl.NewContainer(ctx, id, append([]client.NewContainerOpts{
-		client.WithSnapshotter(root.snapshotter),
-		client.WithNewSnapshot(id, image, root.opts...),
-		client.WithNewSpec(append(process(image, w), spec...)...),
-	}, opts...)...)
-	if err != nil {
-		_ = cl.SnapshotService(root.snapshotter).Remove(context.WithoutCancel(ctx), id)
-
-		return nil, fmt.Errorf("creating the container: %w", err)
-	}
-
-	return container, nil
-}
-
-// process is a workload's process: the image's entrypoint, command,
-// environment, working directory and user, with w's overrides on top.
-func process(image client.Image, w *agentrpc.Workload) []oci.SpecOpts {
-	opts := []oci.SpecOpts{oci.WithImageConfig(image)}
-
-	switch {
-	case len(w.GetCommand()) > 0:
-		opts = append(opts, oci.WithProcessArgs(slices.Concat(w.GetCommand(), w.GetArgs())...))
-	case len(w.GetArgs()) > 0:
-		opts = append(opts, oci.WithImageConfigArgs(image, w.GetArgs()))
-	}
-
-	if len(w.GetEnv()) > 0 {
-		env := make([]string, 0, len(w.GetEnv()))
-		for k, v := range w.GetEnv() {
-			env = append(env, k+"="+v)
-		}
-
-		opts = append(opts, oci.WithEnv(env))
-	}
-
-	if w.GetWorkingDir() != "" {
-		opts = append(opts, oci.WithProcessCwd(w.GetWorkingDir()))
-	}
-
-	return opts
-}
-
-// -------------------------------------------------------------------------
 // HELPERS
 // -------------------------------------------------------------------------
 
 // load returns a workload's container and its task, the task nil when none was
 // created. An unknown workload is ErrUnknown.
 func (c *Containerd) load(ctx context.Context, id string) (client.Container, client.Task, error) {
-	container, err := c.client.LoadContainer(ctx, id)
+	container, err := c.containerd.LoadContainer(ctx, id)
 	if errdefs.IsNotFound(err) {
 		return nil, nil, fmt.Errorf("%w: %s", ErrUnknown, id)
 	}

@@ -69,7 +69,7 @@ Every line carries `component`, the part of Vagabond that wrote it:
 | `render` | A task's Vault token that could not be revoked after its templates rendered | `internal/render` |
 | `nodes` | Agent connections to the server: serving, registering, disconnecting | `internal/nodes` |
 | `agent` | The agent's node and its connection to the server; every line also carries `node` and `server_addr` | `internal/agent` |
-| `executor` | The containerd executor on a node | `internal/agent/executor` |
+| `executor` | The containerd and Firecracker executors on a node: trimming logs and removing unused images | `internal/agent/executor` |
 | `telemetry` | The metrics listener, on the server and the agent | `internal/telemetry` |
 
 ## Context fields
@@ -107,6 +107,7 @@ for the whole run, so request lines pass them themselves.
 | `execution_id` | An execution's ID |
 | `namespace`, `job`, `job_version` | The job a dispatch runs, and its registered version |
 | `node`, `pool` | An agent node's name and its pool |
+| `image` | An image on an agent node, by its full reference |
 | `provider` | A provider's name |
 | `task` | The task an execution runs, or the upkeep task that failed |
 | `attempt` | Which attempt at its task an execution is, from 1 |
@@ -169,8 +170,8 @@ server and the agent alike, when `-telemetry-bind` is set
 
 | Level | `component=agent` | `component=executor` |
 |---|---|---|
-| `info` | `node read`, `connected`, `released a workload the server has no use for`, `reloaded the certificate` | |
-| `warn` | `lost the server`, `connecting to the server failed`, `reporting workloads failed`, `releasing a workload the server has no use for failed`, `reloading the certificate failed` | `trimming a workload's output failed` |
+| `info` | `node read`, `connected`, `released a workload the server has no use for`, `reloaded the certificate` | `removed an unused image` |
+| `warn` | `lost the server`, `connecting to the server failed`, `reporting workloads failed`, `releasing a workload the server has no use for failed`, `reloading the certificate failed` | `trimming a workload's output failed`, `removing unused images failed` |
 | `error` | `recovered a panic` | |
 
 ## Levels
