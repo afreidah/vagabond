@@ -14,21 +14,15 @@
 
 package execution
 
-import (
-	"io"
-	"time"
-)
+import "io"
 
 // LogChunk is how much output one stored chunk holds. Chunk k holds bytes
 // k*LogChunk up to (k+1)*LogChunk of the whole output.
 const LogChunk = 256 << 10
 
-// How much of an execution's output is kept, and for how long after it ends,
-// when the server sets neither.
-const (
-	DefaultMaxLogBytes  = 16 << 20
-	DefaultLogRetention = 7 * 24 * time.Hour
-)
+// DefaultMaxLogBytes is how much of an execution's output is kept when the
+// server does not say.
+const DefaultMaxLogBytes = 16 << 20
 
 // KeepFrom returns the first chunk to keep of output end bytes long, so that
 // what is kept is at most limit bytes. Whole chunks are dropped, so as little

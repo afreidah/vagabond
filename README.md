@@ -69,8 +69,8 @@ does not use or require Nomad.
   server sharing the store, optionally skipping a launch while the last one
   runs.
 - Namespaces, declared in configuration.
-- Execution history: every dispatch and attempt, with its whole output up to a
-  16 MiB ceiling that keeps the end, for 7 days by default.
+- Execution history: every dispatch and attempt for 30 days by default, with
+  its whole output up to a 16 MiB ceiling that keeps the end, for 7 days.
 - Live output: the server copies each task's output into its store while the
   task runs, from Cloud Run, Cloud Build, Code Engine and agent nodes, and
   `job run`, `job dispatch` and `execution logs -f` print it as it is stored,
@@ -164,6 +164,7 @@ See [quickstart.md](docs/quickstart.md). `make install` puts the binary on your
 | `execution status <id>` | One execution's record and result |
 | `execution logs <id>` | One execution's stored output, or with `-f` followed as it is stored |
 | `dispatch status <id>` | One run and every execution it created |
+| `system gc` | Delete output and done dispatches past the server's retention now, rather than at its hourly pass |
 | `server [-dev]` | Serve the [HTTP API](docs/api.md) and accept agents |
 
 ## Job file
@@ -282,7 +283,7 @@ Not implemented yet. Tracked in [issues](https://github.com/afreidah/vagabond/is
   for jobs that have no checkpoint code of their own.
 - Jobs: dispatch payloads, artifacts, build caches, checking out a task's
   source, submission hooks, provider pools a job selects by name, variables,
-  an identity a task can present to a cloud, and execution garbage collection.
+  and an identity a task can present to a cloud.
 - CI: commit statuses and push webhooks.
 - Own nodes: Firecracker on arm64, draining a node, removing unused images.
 - Server: degraded mode that keeps dispatching through a store outage, an

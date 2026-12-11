@@ -378,27 +378,34 @@ provider "fn" {
 	}
 }
 
-// With no setting the output ceiling and retention are the defaults, and set
-// ones are read in MiB and as a duration.
+// With no setting the output ceiling and retentions are the defaults, and set
+// ones are read in MiB and as durations, each on its own.
 func TestServerOutput(t *testing.T) {
 	t.Parallel()
 
 	unset := load(t, `server {}`).Server
-	if unset.MaxLogBytes() != execution.DefaultMaxLogBytes || unset.RetainLogs() != execution.DefaultLogRetention {
-		t.Errorf("empty block: %d bytes for %s, want the defaults", unset.MaxLogBytes(), unset.RetainLogs())
+	if unset.MaxLogBytes() != execution.DefaultMaxLogBytes || unset.Retention() != execution.DefaultRetention {
+		t.Errorf("empty block: %d bytes for %+v, want the defaults", unset.MaxLogBytes(), unset.Retention())
 	}
 
 	var none *ServerBlock
-	if none.MaxLogBytes() != execution.DefaultMaxLogBytes || none.RetainLogs() != execution.DefaultLogRetention {
-		t.Errorf("no block: %d bytes for %s, want the defaults", none.MaxLogBytes(), none.RetainLogs())
+	if none.MaxLogBytes() != execution.DefaultMaxLogBytes || none.Retention() != execution.DefaultRetention {
+		t.Errorf("no block: %d bytes for %+v, want the defaults", none.MaxLogBytes(), none.Retention())
 	}
 
 	set := load(t, `server {
-  max_log_mib   = 4
-  log_retention = "36h"
+  max_log_mib         = 4
+  log_retention       = "36h"
+  execution_retention = "72h"
 }`).Server
-	if set.MaxLogBytes() != 4<<20 || set.RetainLogs() != 36*time.Hour {
-		t.Errorf("set: %d bytes for %s, want 4 MiB for 36h", set.MaxLogBytes(), set.RetainLogs())
+	if want := (execution.Retention{Logs: 36 * time.Hour, Executions: 72 * time.Hour}); set.MaxLogBytes() != 4<<20 ||
+		set.Retention() != want {
+		t.Errorf("set: %d bytes for %+v, want 4 MiB for %+v", set.MaxLogBytes(), set.Retention(), want)
+	}
+
+	logsOnly := load(t, `server { log_retention = "36h" }`).Server.Retention()
+	if logsOnly.Executions != execution.DefaultRetention.Executions {
+		t.Errorf("log_retention alone keeps records %s, want the default", logsOnly.Executions)
 	}
 }
 
@@ -414,6 +421,8 @@ func TestServerOutputRefusals(t *testing.T) {
 		{src: `server { max_log_mib = 0 }`, want: "Invalid max_log_mib"},
 		{src: `server { log_retention = "a week" }`, want: "Invalid log_retention"},
 		{src: `server { log_retention = "0s" }`, want: "Invalid log_retention"},
+		{src: `server { execution_retention = "a month" }`, want: "Invalid execution_retention"},
+		{src: `server { execution_retention = "0s" }`, want: "Invalid execution_retention"},
 	}
 
 	for _, tc := range tests {

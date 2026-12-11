@@ -266,3 +266,10 @@ func TestExecutions_ListContract(t *testing.T) {
 		statetest.ListContract(t, func(t *testing.T) statetest.Store { return pgtest.Open(t, e) })
 	})
 }
+
+// Both engines keep the collection rules every store keeps.
+func TestExecutions_CollectContract(t *testing.T) {
+	pgtest.Each(t, func(t *testing.T, e *pgtest.Engine, _ *postgres.Store) {
+		statetest.CollectContract(t, func(t *testing.T) statetest.Store { return pgtest.Open(t, e) })
+	})
+}

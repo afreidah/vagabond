@@ -376,28 +376,58 @@ func (s *Executions) ReadLog(_ context.Context, id execution.ID, fromSeq int64, 
 	return nil
 }
 
-// PruneLogs deletes the output of every execution that ended before before,
-// returning how many lost theirs.
-func (s *Executions) PruneLogs(_ context.Context, before time.Time) (int, error) {
+// -------------------------------------------------------------------------
+// COLLECTION
+// -------------------------------------------------------------------------
+
+// Collect deletes the output of executions that ended keep.Logs before now,
+// then every dispatch done keep.Executions before now, with its executions
+// and their output.
+func (s *Executions) Collect(_ context.Context, now time.Time, keep execution.Retention) (execution.Collected, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	pruned := 0
+	var c execution.Collected
 
-	for id := range s.logs {
-		if ended := s.records[id].EndedAt; !ended.IsZero() && ended.Before(before) {
+	c.Logs = deleteWhere(s.logs, func(id execution.ID, _ map[int64][]byte) bool {
+		return before(s.records[id].EndedAt, now.Add(-keep.Logs))
+	})
+
+	c.Dispatches = deleteWhere(s.dispatches, func(_ execution.ID, d execution.Dispatch) bool {
+		return before(d.Done, now.Add(-keep.Executions))
+	})
+
+	// Every record was created under its dispatch, so one whose dispatch is gone was just collected
+	c.Executions = deleteWhere(s.records, func(id execution.ID, r execution.Record) bool {
+		_, kept := s.dispatches[r.Dispatch]
+		if !kept {
 			delete(s.logs, id)
-
-			pruned++
 		}
-	}
 
-	return pruned, nil
+		return !kept
+	})
+
+	return c, nil
 }
 
 // -------------------------------------------------------------------------
 // HELPERS
 // -------------------------------------------------------------------------
+
+// deleteWhere deletes the entries of m that gone picks and returns how many
+// it deleted. Callers hold the mutex.
+func deleteWhere[V any](m map[execution.ID]V, gone func(execution.ID, V) bool) int {
+	n := len(m)
+	maps.DeleteFunc(m, gone)
+
+	return n - len(m)
+}
+
+// before reports whether t is set and earlier than cutoff; the zero time,
+// something not yet happened, never is.
+func before(t, cutoff time.Time) bool {
+	return !t.IsZero() && t.Before(cutoff)
+}
 
 // stale reports a write to id refused because its dispatch is no longer held
 // under the caller's lease.

@@ -42,7 +42,8 @@ type Store interface {
 
 	AppendLog(ctx context.Context, id execution.ID, seq int64, data []byte, keepFrom int64, lease execution.Lease) error
 	ReadLog(ctx context.Context, id execution.ID, fromSeq int64, each func(seq int64, data []byte) error) error
-	PruneLogs(ctx context.Context, before time.Time) (int, error)
+
+	Collect(ctx context.Context, now time.Time, keep execution.Retention) (execution.Collected, error)
 }
 
 // rule is one promise a store of type S makes, checked against a fresh store.

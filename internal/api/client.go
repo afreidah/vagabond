@@ -366,6 +366,16 @@ func (c *Client) EnableProvider(ctx context.Context, name string) (*ProviderList
 }
 
 // -------------------------------------------------------------------------
+// SYSTEM
+// -------------------------------------------------------------------------
+
+// CollectGarbage has the server delete output and done dispatches past its
+// retention at once, and answers with how many it deleted.
+func (c *Client) CollectGarbage(ctx context.Context) (*Collected, error) {
+	return call[Collected](ctx, c, http.MethodPost, "/v1/system/gc", nil, nil)
+}
+
+// -------------------------------------------------------------------------
 // HEALTH
 // -------------------------------------------------------------------------
 

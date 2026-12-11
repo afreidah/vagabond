@@ -234,7 +234,7 @@ window.vagabondDiagram = {
     DONE: {
       title: 'Dispatch Done',
       badge: 'storage', badgeText: 'done_at',
-      body: '<p>Once the ending is written, <code>Finish</code> waits for every execution runner of the dispatch to finish through release, then <code>CloseDispatch</code> sets <code>done_at</code> and lease renewal stops. An execution still <code>lost</code> holds this until it ends or fails 24 hours later.</p><p>Until then the dispatch keeps its lease, so a server that dies while an execution is settling or releasing leaves it to the next claim. The <code>dispatch finished</code> log line is written here.</p><p><a href="../background-services/">Background services diagram &rarr;</a></p>'
+      body: '<p>Once the ending is written, <code>Finish</code> waits for every execution runner of the dispatch to finish through release, then <code>CloseDispatch</code> sets <code>done_at</code> and lease renewal stops. An execution still <code>lost</code> holds this until it ends or fails 24 hours later. <code>execution_retention</code> (30 days) after <code>done_at</code>, garbage collection deletes the dispatch with its executions.</p><p>Until then the dispatch keeps its lease, so a server that dies while an execution is settling or releasing leaves it to the next claim. The <code>dispatch finished</code> log line is written here.</p><p><a href="../background-services/">Background services diagram &rarr;</a></p>'
     }
   }
 };

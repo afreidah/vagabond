@@ -473,7 +473,9 @@ waiting client the output is whole, and releasing may destroy it.
   not called for a cancelled run or one that failed without an answer. A
   failed submission has nothing to capture.
 - The server deletes stored output `log_retention` (7 days by default) after
-  the execution ends ([Background services](background-services.md#output-retention)).
+  the execution ends, and the dispatch with its executions
+  `execution_retention` (30 days by default) after the dispatch is done
+  ([Background services](background-services.md#garbage-collection)).
 - Read it from `GET /v1/execution/{id}/logs`, or follow it as it is stored
   with `?follow=true` ([API](api.md#read-execution-logs)), or with
   `vagabond execution logs` ([CLI](cli.md)). `vagabond job run` follows each

@@ -28,6 +28,7 @@ Available commands are:
     node             Interact with agent nodes
     provider         Interact with providers
     server           Run the Vagabond server
+    system           Interact with the server as a whole
 ```
 
 | Command | Synopsis | Talks to a server |
@@ -47,6 +48,7 @@ Available commands are:
 | [`provider status`](#provider-status) | List the providers and what each has left | yes |
 | [`provider disable`](#provider-disable-and-provider-enable) | Stop new work going to a provider | yes |
 | [`provider enable`](#provider-disable-and-provider-enable) | Let new work go to a disabled provider | yes |
+| [`system gc`](#system-gc) | Delete old executions now | yes |
 | [`server`](#server) | Run the Vagabond server | runs one |
 | [`agent`](#agent) | Run the agent that executes workloads on this node | dials one |
 
@@ -1049,6 +1051,39 @@ Provider "gcp-cloud-run" is now healthy.
 |---|---|
 | `0` | Changed, or already as asked |
 | `1` | Server error, a name no provider has, `enable` on a provider the configuration turns off, or not exactly one argument |
+
+## System commands
+
+### `system gc`
+
+```text
+vagabond system gc [options]
+```
+
+Has the server run its hourly garbage collection at once, in every
+namespace, under its configured retention. It deletes the output of
+executions that ended more than `log_retention` ago (7 days by default),
+then every dispatch done more than `execution_retention` ago (30 days by
+default), with its executions. A dispatch still running, or with an
+execution still releasing, is never deleted. Takes only the
+[client flags](#connecting-to-the-server); on a server that declares tokens
+it needs a management token. See
+[Background services](background-services.md#garbage-collection).
+
+It prints how many executions lost their output, and how many dispatches
+and executions were deleted.
+
+```shell
+$ vagabond system gc
+Output deleted     = 12
+Dispatches deleted = 3
+Executions deleted = 4
+```
+
+| Exit | Meaning |
+|---|---|
+| `0` | Collected, including when nothing was old enough |
+| `1` | Server error, a token that is not a management token, or any argument |
 
 ## `server`
 

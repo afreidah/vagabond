@@ -634,16 +634,18 @@ scheduling {
 
 ## `server` block
 
-Where `vagabond server` listens, how much execution output it keeps, and the
-Vault its tasks read secrets from. Omitting the block uses every default.
+Where `vagabond server` listens, how much execution output and history it
+keeps, and the Vault its tasks read secrets from. Omitting the block uses
+every default.
 
 ```hcl
 server {
   bind       = "0.0.0.0:4747"   # HTTP API
   agent_bind = "0.0.0.0:4748"   # agent connections
 
-  max_log_mib   = 16            # output kept per execution, the end of it
-  log_retention = "168h"        # how long after an execution ends
+  max_log_mib         = 16      # output kept per execution, the end of it
+  log_retention       = "168h"  # how long after an execution ends
+  execution_retention = "720h"  # how long after a dispatch is done
 
   tls {                         # the API
     cert = "/etc/vagabond/tls/server.crt"
@@ -668,14 +670,18 @@ server {
 | `bind` | string | no | `127.0.0.1:4747` | `host:port` for the HTTP API |
 | `agent_bind` | string | no | `127.0.0.1:4748` | `host:port` [agents](agent.md) dial |
 | `max_log_mib` | number | no | `16` | MiB of each execution's output kept, at least 1. Past it the oldest output is dropped, 256 KiB at a time, so the end is kept. An agent node keeps its own `-max-log-mib`, which should be at least this |
-| `log_retention` | duration | no | `"168h"` | How long output is kept after its execution ends, above zero. Records stay; only the output is deleted ([Output retention](background-services.md#output-retention)) |
+| `log_retention` | duration | no | `"168h"` | How long output is kept after its execution ends, above zero. Only the output is deleted; the records stay until `execution_retention` ([Garbage collection](background-services.md#garbage-collection)) |
+| `execution_retention` | duration | no | `"720h"` | How long a done dispatch, its executions and any output they still have are kept after the dispatch is done, above zero. A dispatch is done once every execution has ended and released its quota; one still running or releasing is never deleted ([Garbage collection](background-services.md#garbage-collection)) |
 | `tls` | block | no | plain HTTP | Certificate for the API, and the CA client certificates must chain to |
 | `agent_tls` | block | when `agent_bind` is not loopback | plain TCP | Mutual TLS for agents |
 | `vault` | block | no | none: no task reads Vault | [`vault` block](#vault-block) |
 
 The store's output grows to at most executions ended per day, times
 `max_log_mib`, times the days in `log_retention`; most tasks print far less
-than the ceiling.
+than the ceiling. Records are a few hundred bytes each, kept for the days in
+`execution_retention`: a periodic job due every minute keeps 1,440 dispatches
+a day. An `execution_retention` shorter than `log_retention` deletes output
+with its record, at the shorter of the two.
 
 `tls` and `agent_tls` take the same attributes. A `ca` is a PEM file of one or more CA
 certificates, or a directory of them. Both listeners require TLS 1.3. Use a

@@ -6,11 +6,12 @@
 // What the CLI does once per call, the server does on timers: refreshing
 // provider capabilities and quota usage, reading which providers are disabled,
 // reaping reservations nothing was recorded for, claiming dispatches whose
-// owner died, pruning stored output past its retention, reading and rotating
-// the identity signing keys, and launching periodic jobs; and, on SIGHUP,
-// reloading the TLS certificates. A task that fails is logged and runs again
-// at its next call, so one failing never stops another. Every run is counted,
-// with when each task last succeeded.
+// owner died, collecting output and done dispatches past their retention,
+// reading and rotating the identity signing keys, and launching periodic jobs;
+// on SIGHUP, reloading the TLS certificates; and, on POST /v1/system/gc,
+// collecting at once. A task that fails is logged and runs again at its next
+// call, so one failing never stops another. Every run is counted, with when
+// each task last succeeded.
 // -------------------------------------------------------------------------------
 
 package server
@@ -18,9 +19,12 @@ package server
 import (
 	"context"
 	"errors"
+	"net/http"
 	"sync"
 	"time"
 
+	"github.com/afreidah/vagabond/internal/api"
+	"github.com/afreidah/vagabond/internal/execution"
 	"github.com/afreidah/vagabond/internal/identity"
 	"github.com/afreidah/vagabond/internal/panics"
 	"github.com/afreidah/vagabond/internal/tlsconfig"
@@ -36,7 +40,7 @@ const (
 	disabledInterval     = 5 * time.Second
 	reapInterval         = 5 * time.Minute
 	claimInterval        = 30 * time.Second
-	pruneInterval        = time.Hour
+	collectInterval      = time.Hour
 )
 
 // -------------------------------------------------------------------------
@@ -57,7 +61,7 @@ var (
 	disabledTask     = upkeepTask{"disabled", "reading disabled providers"}
 	reapTask         = upkeepTask{"reap", "resolving abandoned quota reservations"}
 	claimTask        = upkeepTask{"claim", "claiming abandoned dispatches"}
-	pruneTask        = upkeepTask{"prune", "pruning stored output"}
+	collectTask      = upkeepTask{"gc", "collecting old executions"}
 	keysTask         = upkeepTask{"keys", "reading and rotating the signing keys"}
 	launchTask       = upkeepTask{"launch", "launching periodic jobs"}
 	certificatesTask = upkeepTask{"certificates", "reloading the TLS certificates"}
@@ -78,7 +82,13 @@ func (s *Server) startUpkeep(ctx context.Context) *sync.WaitGroup {
 	wg.Go(func() { s.every(ctx, disabledTask, disabledInterval, s.refreshDisabled) })
 	wg.Go(func() { s.every(ctx, reapTask, reapInterval, s.reap) })
 	wg.Go(func() { s.every(ctx, claimTask, s.claimEvery, s.claim) })
-	wg.Go(func() { s.every(ctx, pruneTask, pruneInterval, s.prune) })
+	wg.Go(func() {
+		s.every(ctx, collectTask, collectInterval, func(ctx context.Context) error {
+			_, err := s.collect(ctx)
+
+			return err
+		})
+	})
 
 	if s.keys != nil {
 		wg.Go(func() { s.every(ctx, keysTask, identity.RefreshEvery, s.keys.Refresh) })
@@ -154,15 +164,27 @@ func (s *Server) reap(ctx context.Context) error {
 	return err
 }
 
-// prune deletes the stored output of executions that ended longer ago than the
-// retention, logging how many it pruned.
-func (s *Server) prune(ctx context.Context) error {
-	pruned, err := s.executions.PruneLogs(ctx, s.now().Add(-s.retainLogs))
-	if pruned > 0 {
-		s.tel.InfoContext(ctx, "pruned stored output", "count", pruned)
+// collect deletes output and done dispatches past the retention, logging
+// what it deleted. The hourly task and POST /v1/system/gc both run it.
+func (s *Server) collect(ctx context.Context) (execution.Collected, error) {
+	c, err := s.executions.Collect(ctx, s.now(), s.retain)
+	if c != (execution.Collected{}) {
+		s.tel.InfoContext(ctx, "collected old executions",
+			"logs", c.Logs, "dispatches", c.Dispatches, "executions", c.Executions)
 	}
 
-	return err
+	return c, err
+}
+
+// collectGarbage runs a collection at once, under the configured retention,
+// and answers with what it deleted.
+func (s *Server) collectGarbage(r *http.Request) (any, error) {
+	c, err := s.collect(r.Context())
+	if err != nil {
+		return nil, err
+	}
+
+	return &api.Collected{Logs: c.Logs, Dispatches: c.Dispatches, Executions: c.Executions}, nil
 }
 
 // ReloadCertificates reads each pair's certificate and key again as an upkeep

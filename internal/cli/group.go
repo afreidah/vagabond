@@ -3,8 +3,8 @@
 //
 // Author: Alex Freidah
 //
-// The words that only group subcommands: job, node, provider, execution and
-// dispatch. Each is
+// The words that only group subcommands: job, node, provider, execution,
+// dispatch and system. Each is
 // registered as a command so it carries a synopsis in the top-level listing.
 // Without one the library synthesises a placeholder, and help shows a bare word
 // that tells a reader nothing.
@@ -93,6 +93,18 @@ Usage: vagabond dispatch <subcommand> [options] [args]
   Show a dispatch and its executions:
 
       $ vagabond dispatch status <id>
+
+  Please see the individual subcommand help for detailed usage information.
+`
+
+	systemHelp = `
+Usage: vagabond system <subcommand> [options] [args]
+
+  Act on the server as a whole, across every namespace.
+
+  Delete old executions now, rather than at the server's next hourly pass:
+
+      $ vagabond system gc
 
   Please see the individual subcommand help for detailed usage information.
 `

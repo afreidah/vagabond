@@ -253,7 +253,7 @@ One server process runs these concurrently:
 | Execution runner | One per execution not yet released | Submits, watches, collects, settles and releases one execution; the only writer of its record |
 | Output capture | One per running execution on a `LogCapturer` provider, with one storing what arrived every second | Copies the provider's output into the store from submission until the runner collects it |
 | Lease renewal | One per dispatch not yet done | Renews the dispatch lease every 20 seconds; the lease runs 60 seconds |
-| Upkeep | Seven loops until shutdown, eight with a `vault` block | Capability refresh (1 min), usage refresh (15 s), disabled provider read (5 s), reservation reaping (5 min), lapsed-lease claiming (30 s), output retention (1 h), periodic launches (at each launch, 1 min at most), and with a `vault` block signing key refresh (10 min) |
+| Upkeep | Seven loops until shutdown, eight with a `vault` block | Capability refresh (1 min), usage refresh (15 s), disabled provider read (5 s), reservation reaping (5 min), lapsed-lease claiming (30 s), garbage collection (1 h), periodic launches (at each launch, 1 min at most), and with a `vault` block signing key refresh (10 min) |
 
 **Startup order:** load configuration, build the registry and refresh every
 provider, read the token secrets and build the Vault client, open, migrate and
@@ -350,8 +350,8 @@ is sent to Vault once, in the login, and is neither stored nor logged.
 | State | Location | Survives a restart |
 |---|---|---|
 | Registered jobs and versions | Store (`jobs`, `job_versions`) | Yes, except under `-dev` |
-| Dispatches and their leases | Store (`dispatches`) | Yes, except under `-dev` |
-| Executions and results | Store (`executions`) | Yes, except under `-dev` |
+| Dispatches and their leases, until `execution_retention` after done | Store (`dispatches`) | Yes, except under `-dev` |
+| Executions and results, with their dispatch | Store (`executions`) | Yes, except under `-dev` |
 | Execution output, up to `max_log_mib` each, for `log_retention` | Store (`execution_logs`) | Yes, except under `-dev` |
 | Quota usage and open reservations | Store (`quota_usage`, `quota_reservations`) | Yes, except under `-dev` |
 | Providers disabled through the API | Store (`disabled_providers`), read into the registry every 5 seconds | Yes, except under `-dev` |

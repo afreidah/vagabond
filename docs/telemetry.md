@@ -120,10 +120,11 @@ pools.
 | `vagabond_upkeep_last_success_timestamp_seconds` | gauge | `task` | When each task last succeeded, as a Unix time. Absent until it first does |
 | `vagabond_upkeep_consecutive_failures` | gauge | `task` | Runs that failed since the task's last success |
 
-`task` is one of `capabilities`, `usage`, `disabled`, `reap`, `claim`,
-`prune`, `launch`, with a `vault` block `keys`, and, once a `SIGHUP` reloads
-the TLS certificates, `certificates`
-([Background services](background-services.md)).
+`task` is one of `capabilities`, `usage`, `disabled`, `reap`, `claim`, `gc`,
+`launch`, with a `vault` block `keys`, and, once a `SIGHUP` reloads the TLS
+certificates, `certificates`
+([Background services](background-services.md)). A collection run through
+`POST /v1/system/gc` is counted as a request, not under `gc`.
 
 ### Nodes
 
