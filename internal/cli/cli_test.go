@@ -160,6 +160,9 @@ func TestClientCommands_WrongArgumentsExplainThemselves(t *testing.T) {
 		{args: []string{"execution", "logs"}, want: "one argument: <id>"},
 		{args: []string{"dispatch", "status"}, want: "one argument: <id>"},
 		{args: []string{"node", "status", "extra"}, want: "no arguments."},
+		{args: []string{"node", "disable"}, want: "one argument: <name>"},
+		{args: []string{"node", "enable"}, want: "one argument: <name>"},
+		{args: []string{"node", "drain"}, want: "one argument: <name>"},
 		{args: []string{"provider", "status", "one", "two"}, want: "at most one argument: [name]"},
 	}
 

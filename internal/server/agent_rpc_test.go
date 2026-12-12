@@ -4,9 +4,9 @@
 // Author: Alex Freidah
 //
 // A real agent dialling a real server over TCP, with a fake executor behind
-// the agent: registration, the workloads a node is told to release, calling
-// executions back down the session, node listing, and a node leaving when its
-// agent stops.
+// the agent: registration, the workloads a node is told to release or cancel,
+// calling executions back down the session, node listing, turning a node off
+// and on, and a node leaving when its agent stops.
 // -------------------------------------------------------------------------------
 
 package server
@@ -17,8 +17,10 @@ import (
 	"errors"
 	"math"
 	"net"
+	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -35,6 +37,7 @@ import (
 	"github.com/afreidah/vagabond/internal/api"
 	"github.com/afreidah/vagabond/internal/execution"
 	"github.com/afreidah/vagabond/internal/nodes"
+	"github.com/afreidah/vagabond/internal/state"
 	"github.com/afreidah/vagabond/internal/state/memory"
 	"github.com/afreidah/vagabond/internal/testkit"
 )
@@ -100,7 +103,7 @@ func newAgentServer(t *testing.T) *Server {
 
 	reg, led := fixtures(t)
 
-	return New(reg, led, memory.NewExecutions(), memory.NewJobs(), memory.NewProviders(), nil)
+	return New(reg, led, memory.NewExecutions(), memory.NewJobs(), memory.NewDisabled(), nil)
 }
 
 // serveAgents serves srv's agent listener on a free loopback port, over TLS
@@ -178,9 +181,9 @@ func (h *agentHarness) node(t *testing.T, name string) *nodes.Conn {
 	return found
 }
 
-// recordExecution stores an execution under a running dispatch, released or
-// not, and returns its ID.
-func (h *agentHarness) recordExecution(t *testing.T, released bool) string {
+// recordExecution stores an execution in state st under a running dispatch,
+// released or not, and returns its ID.
+func (h *agentHarness) recordExecution(t *testing.T, st execution.State, released bool) string {
 	t.Helper()
 
 	ids := [2]execution.ID{}
@@ -200,7 +203,7 @@ func (h *agentHarness) recordExecution(t *testing.T, released bool) string {
 		t.Fatalf("CreateDispatch() = %v", err)
 	}
 
-	rec := &execution.Record{ID: ids[1], State: execution.StateRunning, Dispatch: d.ID}
+	rec := &execution.Record{ID: ids[1], State: st, Dispatch: d.ID}
 	if released {
 		rec.Released = time.Now()
 	}
@@ -303,8 +306,8 @@ func TestAgent_Registers(t *testing.T) {
 func TestAgent_ReleasesWhatNoExecutionNeeds(t *testing.T) {
 	h := newAgentHarness(t)
 
-	live := h.recordExecution(t, false)
-	released := h.recordExecution(t, true)
+	live := h.recordExecution(t, execution.StateRunning, false)
+	released := h.recordExecution(t, execution.StateRunning, true)
 
 	unrecorded, err := execution.NewID()
 	if err != nil {
@@ -327,6 +330,142 @@ func TestAgent_ReleasesWhatNoExecutionNeeds(t *testing.T) {
 	}
 }
 
+// Once a node's drain deadline has passed, the answer to its report cancels
+// each workload whose execution has not ended. A plain disable, or a deadline
+// still ahead, cancels nothing; what no execution needs is released either
+// way, never cancelled.
+func TestAnswer_CancelsWhatADrainOverran(t *testing.T) {
+	h := &agentHarness{srv: newAgentServer(t)}
+
+	live := h.recordExecution(t, execution.StateRunning, false)
+	ended := h.recordExecution(t, execution.StateSucceeded, false)
+	released := h.recordExecution(t, execution.StateRunning, true)
+
+	report := &agentrpc.NodeRegisterRequest{Name: "box1"}
+	for _, id := range []string{live, ended, released} {
+		report.Held = append(report.Held, &agentrpc.Held{ExecutionId: id, Running: true})
+	}
+
+	deadline := time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)
+	box1 := state.Ref{Kind: state.KindNode, Name: "box1"}
+
+	for _, tc := range []struct {
+		name     string
+		disabled state.Disabled
+		now      time.Time
+		cancel   []string
+	}{
+		{"disabled", state.Disabled{At: deadline}, deadline.Add(time.Hour), nil},
+		{"draining", state.Disabled{At: deadline, Deadline: deadline}, deadline.Add(-time.Second), nil},
+		{"overdue", state.Disabled{At: deadline, Deadline: deadline}, deadline, []string{live}},
+	} {
+		h.srv.registry.SetDisabled(map[state.Ref]state.Disabled{box1: tc.disabled})
+		h.srv.now = func() time.Time { return tc.now }
+
+		got := h.srv.answer(t.Context(), report)
+		if !slices.Equal(got.GetCancel(), tc.cancel) || !slices.Equal(got.GetRelease(), []string{released}) {
+			t.Errorf("%s: answer = %v, want cancel %v and release only %s", tc.name, got, tc.cancel, released)
+		}
+	}
+}
+
+// A workload whose execution the store cannot read is neither released nor
+// cancelled, even past a drain deadline, since the store may yet say it runs.
+func TestAnswer_LeavesWhatTheStoreCannotRead(t *testing.T) {
+	reg, led := fixtures(t)
+	srv := New(reg, led, downStore{memory.NewExecutions()}, memory.NewJobs(), memory.NewDisabled(), nil)
+
+	id, err := execution.NewID()
+	if err != nil {
+		t.Fatalf("NewID() = %v", err)
+	}
+
+	reg.SetDisabled(map[state.Ref]state.Disabled{{Kind: state.KindNode, Name: "box1"}: {Deadline: time.Unix(1, 0)}})
+
+	report := &agentrpc.NodeRegisterRequest{Name: "box1", Held: []*agentrpc.Held{{ExecutionId: id.String()}}}
+	if got := srv.answer(t.Context(), report); len(got.GetRelease())+len(got.GetCancel()) != 0 {
+		t.Errorf("answer = %v, want nothing released or cancelled", got)
+	}
+}
+
+// -------------------------------------------------------------------------
+// TURNING OFF AND ON
+// -------------------------------------------------------------------------
+
+// A connected node drained answers with a deadline that long after, which a
+// later disable keeps, lists as it stands, and answers with neither once it is
+// enabled again.
+func TestNodes_DrainDisableEnable(t *testing.T) {
+	h := newAgentHarness(t)
+	h.connect(t, "box1", finishing())
+	h.node(t, "box1")
+
+	client, err := api.NewClient(h.api, nil, "")
+	if err != nil {
+		t.Fatalf("NewClient() = %v", err)
+	}
+
+	ctx := t.Context()
+
+	drained, err := client.DrainNode(ctx, "box1", 30*time.Minute)
+	if err != nil || drained.Disabled == nil || drained.Disabled.Deadline == nil ||
+		drained.Disabled.Deadline.Sub(drained.Disabled.At) != 30*time.Minute {
+		t.Fatalf("DrainNode() = %+v, %v; want a deadline 30m after it was disabled", drained, err)
+	}
+
+	disabled, err := client.DisableNode(ctx, "box1")
+	if err != nil || disabled.Disabled == nil || disabled.Disabled.Deadline == nil ||
+		!disabled.Disabled.Deadline.Equal(*drained.Disabled.Deadline) {
+		t.Errorf("DisableNode() = %+v, %v; want the drain's deadline kept", disabled, err)
+	}
+
+	listed, err := client.Nodes(ctx)
+	if err != nil || len(listed) != 1 || listed[0].Disabled == nil {
+		t.Errorf("Nodes() = %+v, %v; want box1 listed disabled", listed, err)
+	}
+
+	enabled, err := client.EnableNode(ctx, "box1")
+	if err != nil || enabled.Disabled != nil {
+		t.Errorf("EnableNode() = %+v, %v; want box1 enabled", enabled, err)
+	}
+}
+
+// A node not connected to this server answers 404 on every route, naming it,
+// and a drain deadline that does not parse or is negative answers 400.
+func TestNodes_SwitchingRefusals(t *testing.T) {
+	h := newHarness(t)
+
+	for _, path := range []string{"/v1/node/nope/disable", "/v1/node/nope/enable", "/v1/node/nope/drain"} {
+		var body api.Error
+		if status := h.call(t, http.MethodPost, path, nil, &body); status != http.StatusNotFound ||
+			!strings.Contains(body.Error, `"nope"`) {
+			t.Errorf("POST %s = %d %q, want 404 naming nope", path, status, body.Error)
+		}
+	}
+
+	for _, deadline := range []string{"soon", "-1m"} {
+		var body api.Error
+		if status := h.call(t, http.MethodPost, "/v1/node/nope/drain?deadline="+deadline, nil, &body); status !=
+			http.StatusBadRequest || !strings.Contains(body.Error, "deadline") {
+			t.Errorf("drain -deadline %s = %d %q, want 400 naming the deadline", deadline, status, body.Error)
+		}
+	}
+}
+
+// With the store unreachable, turning a connected node off or on answers 503.
+func TestNodes_StoreUnreachable(t *testing.T) {
+	reg, led := fixtures(t)
+	h := serveAgents(t, New(reg, led, memory.NewExecutions(), memory.NewJobs(), downDisabled{}, nil), nil)
+	h.connect(t, "box1", finishing())
+	h.node(t, "box1")
+
+	for _, path := range []string{"/v1/node/box1/disable", "/v1/node/box1/enable", "/v1/node/box1/drain"} {
+		if status := (&harness{url: h.api}).call(t, http.MethodPost, path, nil, nil); status != http.StatusServiceUnavailable {
+			t.Errorf("POST %s = %d, want 503", path, status)
+		}
+	}
+}
+
 // -------------------------------------------------------------------------
 // EXECUTIONS
 // -------------------------------------------------------------------------
@@ -343,7 +482,7 @@ func TestAgent_ExecutionsAreCalledBack(t *testing.T) {
 	ctx := t.Context()
 
 	// Live in the store, so registering does not release it mid-test
-	run := h.recordExecution(t, false)
+	run := h.recordExecution(t, execution.StateRunning, false)
 
 	sub, err := calls.Submit(ctx, &agentrpc.SubmitRequest{
 		ExecutionId: run,

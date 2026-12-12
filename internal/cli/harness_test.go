@@ -6,8 +6,9 @@
 // Every command but job validate talks to a server, so these tests start one
 // in-process: the configured fake providers over memory stores, as server -dev
 // runs them, behind httptest or on a loopback TLS listener, requiring the API
-// tokens the configuration declares. No provider has credentials, and nothing
-// contacts anything outside the process.
+// tokens the configuration declares, with agents joined on a loopback port when
+// a test needs a node. No provider has credentials, and nothing contacts
+// anything outside the process.
 // -------------------------------------------------------------------------------
 
 package cli
@@ -18,8 +19,15 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
+	"time"
 
+	"github.com/afreidah/vagabond/internal/agent"
+	"github.com/afreidah/vagabond/internal/agent/agenttest"
+	"github.com/afreidah/vagabond/internal/agent/executor/executortest"
+	"github.com/afreidah/vagabond/internal/agent/fingerprint"
+	"github.com/afreidah/vagabond/internal/api"
 	"github.com/afreidah/vagabond/internal/config"
 	"github.com/afreidah/vagabond/internal/nodes"
 	"github.com/afreidah/vagabond/internal/registry"
@@ -34,6 +42,7 @@ import (
 type testServer struct {
 	address  string
 	registry *registry.Registry
+	srv      *server.Server
 }
 
 // serve starts a server over the providers cfg configures, with every store in
@@ -46,7 +55,43 @@ func serve(t *testing.T, cfg string) *testServer {
 	httpServer := httptest.NewServer(srv.Handler())
 	t.Cleanup(httpServer.Close)
 
-	return &testServer{address: httpServer.URL, registry: reg}
+	return &testServer{address: httpServer.URL, registry: reg, srv: srv}
+}
+
+// join connects an agent named name, running workloads on a fake executor, to
+// a server serve started, and returns once the server lists it. The agent and
+// the listener it dialled stop when the test ends.
+func (s *testServer) join(t *testing.T, name string) {
+	t.Helper()
+
+	listener := testkit.Loopback(t)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+
+	go func() {
+		defer close(done)
+		_ = s.srv.ServeAgents(ctx, listener)
+	}()
+
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+
+	agenttest.Run(t, &agent.Config{Server: listener.Addr().String(), Pool: "homelab", Name: name},
+		fingerprint.Node{Architecture: "amd64", CPU: 4000, Memory: 8192}, &executortest.Fake{})
+
+	client, err := api.NewClient(s.address, nil, "")
+	if err != nil {
+		t.Fatalf("NewClient() = %v", err)
+	}
+
+	testkit.Eventually(t, 5*time.Second, "node "+name, func() bool {
+		nodes, err := client.Nodes(t.Context())
+
+		return err == nil && slices.ContainsFunc(nodes, func(n api.NodeListStub) bool { return n.Name == name })
+	})
 }
 
 // serveTLS starts the same server over TLS with a certificate from ca,
@@ -74,7 +119,7 @@ func serveTLS(t *testing.T, cfg string, ca *tlstest.CA) *testServer {
 		<-done
 	})
 
-	return &testServer{address: "https://" + listener.Addr().String(), registry: reg}
+	return &testServer{address: "https://" + listener.Addr().String(), registry: reg, srv: srv}
 }
 
 // devFixture builds the providers cfg configures and a server over them with

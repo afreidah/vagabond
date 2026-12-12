@@ -145,12 +145,12 @@ these, which earlier versions wrote:
 | Level | `component=server` | `component=dispatch` | `component=nodes` |
 |---|---|---|---|
 | `debug` | `request` | | |
-| `info` | `serving`, `stopped`, `dispatch started`, `dispatch finished`, `dispatch resumed`, `resumed dispatch finished`, `periodic launch`, `periodic launch skipped`, `resolved abandoned quota reservations`, `collected old executions`, `reloaded the TLS certificates`, `provider disabled`, `provider enabled` | | `serving agents`, `node registered` |
+| `info` | `serving`, `stopped`, `dispatch started`, `dispatch finished`, `dispatch resumed`, `resumed dispatch finished`, `periodic launch`, `periodic launch skipped`, `resolved abandoned quota reservations`, `collected old executions`, `reloaded the TLS certificates`, `provider disabled`, `provider enabled`, `node disabled`, `node enabled`, `node drained` | | `serving agents`, `node registered` |
 | `warn` | `dispatch finished without an answer`, `resuming the dispatch failed`, `upkeep task failed`, `store unreachable`, `reading stored output ended early` | `store write failed, retrying`, `releasing provider leftovers failed, retrying`, `capturing output failed`, `reading stored output back failed, retrying`, `output left incomplete` | `node disconnected`, `agent connection failed`, `accepting agent connections failed, retrying` |
 | `error` | `request failed`: an API request that answered 500; `recovered a panic` | `abandoning dispatch`, `recovered a panic` | `recovered a panic` |
 
 `upkeep task failed` names its task in `task`: `refreshing provider
-capabilities`, `refreshing quota usage`, `reading disabled providers`,
+capabilities`, `refreshing quota usage`, `reading disabled providers and nodes`,
 `resolving abandoned quota reservations`, `claiming abandoned dispatches`,
 `collecting old executions`, `launching periodic jobs`, with a `vault` block
 `reading and rotating the signing keys`, or, on `SIGHUP`, `reloading the TLS
@@ -170,8 +170,8 @@ server and the agent alike, when `-telemetry-bind` is set
 
 | Level | `component=agent` | `component=executor` |
 |---|---|---|
-| `info` | `node read`, `connected`, `released a workload the server has no use for`, `reloaded the certificate` | `removed an unused image` |
-| `warn` | `lost the server`, `connecting to the server failed`, `reporting workloads failed`, `releasing a workload the server has no use for failed`, `reloading the certificate failed` | `trimming a workload's output failed`, `removing unused images failed` |
+| `info` | `node read`, `connected`, `released a workload the server has no use for`, `cancelled a workload past its node's drain deadline`, `reloaded the certificate` | `removed an unused image` |
+| `warn` | `lost the server`, `connecting to the server failed`, `reporting workloads failed`, `releasing a workload the server has no use for failed`, `cancelling a workload past its node's drain deadline failed`, `reloading the certificate failed` | `trimming a workload's output failed`, `removing unused images failed` |
 | `error` | `recovered a panic` | |
 
 ## Levels

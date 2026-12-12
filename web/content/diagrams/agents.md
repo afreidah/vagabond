@@ -52,7 +52,7 @@ window.vagabondDiagram = {
     '        LISTEN[Agent listener:<br>agent_bind]:::process --> NODEEP{"Node.Register:<br>name = cert CN?"}:::filter',
     '        NODEEP -->|no| PERMDENIED[PermissionDenied]:::reject',
     '        NODEEP -->|yes| CONNS[(nodes.Conns:<br>nodes and their room)]:::storage',
-    '        NODEEP -->|yes, answer| UNWANTED["release[]:<br>workloads nothing needs"]:::process',
+    '        NODEEP -->|yes, answer| ANSWER["release[]: workloads nothing needs<br>cancel[]: past a drain deadline"]:::process',
     '        CONNS --> NODESTATUS["node status<br>GET /v1/nodes"]:::process',
     '        CONNS --> POOLCAPS[containerd and firecracker<br>providers: a member per node]:::process',
     '        DISPATCH([Dispatch]):::entry --> ADMIT{Admission<br>per node}:::filter',
@@ -62,7 +62,9 @@ window.vagabondDiagram = {
     '        CONNS -->|Reserve| RESERVE',
     '        RESERVE -->|"ErrNoRoom:<br>next candidate"| PLACE',
     '        RESERVE -->|"held: recorded<br>with its node"| RECORD[("Execution record:<br>node")]:::storage',
-    '        UNWANTED -->|Get each| RECORD',
+    '        ANSWER -->|Get each| RECORD',
+    '        DISABLED[(Disabled nodes:<br>store, every 5s)]:::storage -->|node-disabled| ADMIT',
+    '        DISABLED -->|drain deadline| ANSWER',
     '        DISPATCH -->|"Status, Result,<br>Cancel, Release"| POOLEXEC[Node executions:<br>the node on the record]:::process',
     '        RECORD -->|node| POOLEXEC',
     '        POOLEXEC --> GRACE{Node<br>connected?}:::decision',
@@ -71,8 +73,8 @@ window.vagabondDiagram = {
     '',
     '    DIAL -->|one TCP connection| LISTEN',
     '    REPORT -->|Node.Register| NODEEP',
-    '    UNWANTED -->|"answer: release[]"| REPORT',
-    '    REPORT -->|release each| EXECEP',
+    '    ANSWER -->|"answer: release[], cancel[]"| REPORT',
+    '    REPORT -->|release or cancel each| EXECEP',
     '    RESERVE -->|AgentExecutions.Submit| EXECEP',
     '    REXH -->|"infrastructure:<br>reroute if allowed"| PLACE',
     '    GRACE -->|connected| EXECEP',
@@ -217,7 +219,7 @@ window.vagabondDiagram = {
     NODESTATUS: {
       title: 'node status / GET /v1/nodes',
       badge: 'process', badgeText: 'read',
-      body: '<p><code>vagabond node status</code> and <code>GET /v1/nodes</code> list the connected nodes by name: pool, address, labels, architecture, executors, capacity, used CPU and memory, version, running workloads, and when the session registered, in UTC.</p><p>Used figures are capacity less <code>nodes.Conns.Free</code>: what running workloads take as of the node&rsquo;s last report, plus this server&rsquo;s reservations on the node that it does not report running yet.</p><p><a href="../../docs/agent/#node-status">Node status &rarr;</a></p>'
+      body: '<p><code>vagabond node status</code> and <code>GET /v1/nodes</code> list the connected nodes by name: pool, whether an operator disabled or drained it, address, labels, architecture, executors, capacity, used CPU and memory, version, running workloads, and when the session registered, in UTC.</p><p>Used figures are capacity less <code>nodes.Conns.Free</code>: what running workloads take as of the node&rsquo;s last report, plus this server&rsquo;s reservations on the node that it does not report running yet.</p><p><a href="../../docs/agent/#node-status">Node status &rarr;</a></p>'
     },
     POOLCAPS: {
       title: 'Node Providers: Live Capabilities',
@@ -232,7 +234,7 @@ window.vagabondDiagram = {
     ADMIT: {
       title: 'Admission per Node',
       badge: 'filter', badgeText: 'admission',
-      body: '<p><code>scheduler.admitProvider</code> runs all 15 checks against each member as if it were the whole provider: its own snapshot and labels, with the provider&rsquo;s quota, <code>meta</code> tags, health and the job&rsquo;s allowlist.</p><p>Every node that passes is a candidate of its own (<code>scheduler.Candidate.Node</code>). None passes: the provider is rejected with the closest node&rsquo;s rejection, the one with the fewest failed checks, its detail prefixed <code>closest node &lt;name&gt;: </code>.</p><p>A node&rsquo;s maximums are its free room, so a busy or full node is rejected with <code>resources-exceeded</code>.</p><p><a href="../admission/">Admission diagram &rarr;</a></p>'
+      body: '<p><code>scheduler.admitProvider</code> runs all 16 checks against each member as if it were the whole provider: its own snapshot, labels and operator state, with the provider&rsquo;s quota, <code>meta</code> tags, health and the job&rsquo;s allowlist.</p><p>Every node that passes is a candidate of its own (<code>scheduler.Candidate.Node</code>). None passes: the provider is rejected with the closest node&rsquo;s rejection, the one with the fewest failed checks, its detail prefixed <code>closest node &lt;name&gt;: </code>.</p><p>A node&rsquo;s maximums are its free room, so a busy or full node is rejected with <code>resources-exceeded</code>.</p><p><a href="../admission/">Admission diagram &rarr;</a></p>'
     },
     PLACE: {
       title: 'Ranked Candidates',
@@ -249,10 +251,15 @@ window.vagabondDiagram = {
       badge: 'storage', badgeText: 'store',
       body: '<p><code>execution.Record.Node</code>, column <code>node</code> in <code>executions</code>: the node the execution was placed on, written with the <code>pending</code> record before <code>Submit</code>.</p><p>Every later call for the execution goes to that node through <code>plugin.Target(provider, node)</code>: from its runner, from a runner restored after a claim, and from a live output stream. A server restart changes nothing, since the node is on the record.</p><p>The answer to <code>Node.Register</code> reads each held workload&rsquo;s record to decide what to release.</p><p><a href="../database-schema/">Database schema diagram &rarr;</a></p>'
     },
-    UNWANTED: {
-      title: 'Answer: release[]',
+    ANSWER: {
+      title: 'Answer: release[] and cancel[]',
       badge: 'process', badgeText: 'cleanup',
-      body: '<p>Every <code>Node.Register</code> is answered with <code>NodeRegisterResponse.release</code>: the held workloads whose execution is released, was never recorded, or whose ID is not an execution ID. The server reads each held execution&rsquo;s record with the store&rsquo;s <code>Get</code>.</p><p>A record it cannot read is kept, so a server that cannot reach its store releases nothing.</p><p>The agent releases each through its own <code>Release</code>, on every executor: a container&rsquo;s task killed, and the container, snapshot and log file deleted; a microVM removed with all vagabond-firecracker kept for it. It logs <code>released a workload the server has no use for</code>. An agent that predates <code>release</code> ignores it and keeps what it holds.</p><p><a href="../../docs/agent/#releasing-what-nothing-needs">Releasing what nothing needs &rarr;</a></p>'
+      body: '<p>Every <code>Node.Register</code> is answered by <code>Server.answer</code> with a <code>NodeRegisterResponse</code>. The server reads each held execution&rsquo;s record once, with the store&rsquo;s <code>Get</code>.</p><p><code>release</code>: the held workloads whose execution is released, was never recorded, or whose ID is not an execution ID. <code>cancel</code>: once the node&rsquo;s drain deadline has passed, the rest whose execution has not ended. A record it cannot read is in neither, so a server that cannot reach its store changes nothing.</p><p>The agent releases each through its own <code>Release</code>, on every executor: a container&rsquo;s task killed, and the container, snapshot and log file deleted; a microVM removed with all vagabond-firecracker kept for it. It cancels each one its executor still reports running, so a workload that ended first keeps its outcome, and does not report again at once, so the exit shows on the next report. It logs <code>released a workload the server has no use for</code> and <code>cancelled a workload past its node&rsquo;s drain deadline</code>.</p><p><a href="../../docs/agent/#releasing-what-nothing-needs">Releasing what nothing needs &rarr;</a> &bull; <a href="../../docs/agent/#draining-a-node">Draining a node &rarr;</a></p>'
+    },
+    DISABLED: {
+      title: 'Disabled Nodes',
+      badge: 'storage', badgeText: 'store',
+      body: '<p>Rows of the <code>disabled</code> table with <code>kind = node</code>, written by <code>vagabond node disable</code> and <code>node drain</code> and deleted by <code>node enable</code>. Keyed by node name, so they outlive the agent&rsquo;s connection and the server&rsquo;s restart.</p><p>Every server reads the table at startup and every 5 seconds into the registry, which sets <code>Member.Disabled</code> on each matching node. Admission rejects that node as <code>node-disabled</code>, and the answer to its reports cancels what still runs once a drain&rsquo;s deadline has passed.</p><p><a href="../../docs/cli/#node-drain">node drain &rarr;</a></p>'
     },
     POOLEXEC: {
       title: 'Node Executions',

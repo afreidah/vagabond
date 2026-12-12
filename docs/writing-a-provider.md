@@ -406,7 +406,9 @@ Reason codes are listed in [Scheduling](scheduling.md#reason-codes).
   provider block, and `provider.meta.<key>` from its `meta` block; a plugin
   publishes none of them. Every name under `provider.` is reserved to Vagabond.
 - **Members:** each `plugin.Member` has a `Name`, its own `Capabilities` and
-  `Labels`, matched as `node.label.<key>`.
+  `Labels`, matched as `node.label.<key>`. A plugin never sets its `Disabled`:
+  the registry fills it in from the store for a node an operator disabled or
+  drained, and admission rejects that member as `node-disabled`.
 
 A field is added to `Capabilities` only when admission branches on it or a
 plan reports it, as it does `ObservedAt`. A platform limit no job field maps

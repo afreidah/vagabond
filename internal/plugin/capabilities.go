@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/afreidah/vagabond/internal/job"
+	"github.com/afreidah/vagabond/internal/state"
 )
 
 // -------------------------------------------------------------------------
@@ -120,11 +121,14 @@ type Capabilities struct {
 }
 
 // Member is one node of a provider made of nodes: its name, what it alone can
-// do, and the labels its agent was started with.
+// do, and the labels its agent was started with. Disabled is set when an
+// operator turned the node off through the API, by the registry, never by a
+// plugin.
 type Member struct {
 	Name         string
 	Capabilities Capabilities
 	Labels       map[string]string
+	Disabled     *state.Disabled
 }
 
 // Clone returns a copy that shares nothing with the original. Assignment shares
@@ -143,15 +147,19 @@ func (c *Capabilities) Clone() Capabilities {
 		out.MaxResources.Memory = new(*c.MaxResources.Memory)
 	}
 
-	// Members hold slices of their own, so each is cloned in turn.
+	// Members hold slices, a map and a pointer of their own, so each is cloned in turn.
 	if c.Members != nil {
 		out.Members = make([]Member, len(c.Members))
 		for i := range c.Members {
-			out.Members[i] = Member{
-				Name:         c.Members[i].Name,
-				Capabilities: c.Members[i].Capabilities.Clone(),
-				Labels:       maps.Clone(c.Members[i].Labels),
+			m := c.Members[i]
+			m.Capabilities = m.Capabilities.Clone()
+			m.Labels = maps.Clone(m.Labels)
+
+			if m.Disabled != nil {
+				m.Disabled = new(*m.Disabled)
 			}
+
+			out.Members[i] = m
 		}
 	}
 

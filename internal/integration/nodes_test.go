@@ -9,12 +9,14 @@
 // with fake executors joining it. An execution a dead server left on a node
 // is lost while the node is away, still charged and unreleased, and resolves
 // once it returns; a node returning with workloads nothing needs any more is
-// told to release them.
+// told to release them; a drained node's workload is stopped and its job
+// runs on another node.
 // -------------------------------------------------------------------------------
 
 package integration
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -45,6 +47,31 @@ provider "homelab" {
     meter  = "seconds"
     limit  = 100000
     period = "monthly"
+  }
+}
+`
+
+// drainJob runs one task on any homelab node, allowed a second attempt on
+// another a second after the first ends without an answer.
+const drainJob = `
+job "drained" {
+  type = "batch"
+
+  task "build" {
+    driver = "container"
+
+    config {
+      image = "alpine:3.20"
+    }
+
+    retry {
+      attempts = 2
+      reroute  = true
+
+      backoff {
+        initial = "1s"
+      }
+    }
   }
 }
 `
@@ -157,5 +184,51 @@ func TestNodes_ReturningNodeReleasesWhatNothingNeeds(t *testing.T) {
 
 	if exec.Workload(live.String()) == nil {
 		t.Errorf("the workload of %s, still live under dispatch %s, was released", live, d)
+	}
+}
+
+// A node drained with no time to finish has its running workload cancelled on
+// its next report, and the job's next attempt runs on another node in the
+// pool, where it finishes.
+func TestNodes_DrainMovesWorkElsewhere(t *testing.T) {
+	ctx := context.Background()
+	h, withNodes := newNodeHarness(t)
+	client := h.serve(withNodes)
+
+	// Tied on room, the nodes rank by name, so box1, whose workloads run until stopped, goes first
+	h.join("box1", &executortest.Fake{})
+	h.join("box2", &executortest.Fake{Finish: true})
+
+	testkit.Eventually(t, runTimeout, "both nodes to join", func() bool {
+		listed, err := client.Nodes(ctx)
+
+		return err == nil && len(listed) == 2
+	})
+
+	started, err := client.Run(ctx, "", drainJob, nil)
+	if err != nil {
+		t.Fatalf("Run() = %v", err)
+	}
+
+	testkit.Eventually(t, runTimeout, "the first attempt to run on box1", func() bool {
+		d := dispatchStatus(t, client, started.DispatchID)
+
+		return len(d.Executions) == 1 && d.Executions[0].Node == "box1" &&
+			d.Executions[0].State == string(execution.StateRunning)
+	})
+
+	if _, err := client.DrainNode(ctx, "box1", 0); err != nil {
+		t.Fatalf("DrainNode() = %v", err)
+	}
+
+	d := await(t, client, started.DispatchID)
+	if d.State != string(execution.DispatchSucceeded) || len(d.Executions) != 2 {
+		t.Fatalf("dispatch = %+v, want it succeeded on a second attempt", d)
+	}
+
+	first, second := d.Executions[0], d.Executions[1]
+	if first.Node != "box1" || first.State != string(execution.StateCancelled) ||
+		second.Node != "box2" || second.State != string(execution.StateSucceeded) {
+		t.Errorf("attempts = %+v then %+v, want box1 cancelled then box2 succeeded", first, second)
 	}
 }

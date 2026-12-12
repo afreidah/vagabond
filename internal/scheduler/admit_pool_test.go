@@ -17,6 +17,7 @@ import (
 
 	"github.com/afreidah/vagabond/internal/job"
 	"github.com/afreidah/vagabond/internal/plugin"
+	"github.com/afreidah/vagabond/internal/state"
 )
 
 // -------------------------------------------------------------------------
@@ -180,6 +181,41 @@ func TestAdmit_PoolFullNodesAreRejected(t *testing.T) {
 	rejection := result.Rejections[0]
 	if rejection.Reason != ReasonResourcesExceeded || !strings.Contains(rejection.Detail, "closest node") {
 		t.Errorf("rejection = %s %q, want resources-exceeded naming the closest node", rejection.Reason, rejection.Detail)
+	}
+}
+
+// A node an operator turned off is no candidate, though it fits, and the node
+// beside it still is.
+func TestAdmit_PoolSkipsADisabledNode(t *testing.T) {
+	t.Parallel()
+
+	off := member("off", job.ArchAMD64, 8192, nil)
+	off.Disabled = &state.Disabled{At: observed, By: "alice"}
+
+	result := admitOnly(t, baseRequest(), new(poolInput(off, member("on", job.ArchAMD64, 2048, nil))))
+
+	if got := nodesOf(result.Candidates); !slices.Equal(got, []string{"on"}) {
+		t.Errorf("nodes = %v, want only on", got)
+	}
+}
+
+// A pool whose every node is turned off is rejected as node-disabled, which a
+// caller may retry, saying on the closest node who turned it off and when.
+func TestAdmit_PoolAllNodesDisabled(t *testing.T) {
+	t.Parallel()
+
+	off := member("box1", job.ArchAMD64, 8192, nil)
+	off.Disabled = &state.Disabled{At: observed, By: "alice"}
+
+	result := admitOnly(t, baseRequest(), new(poolInput(off)))
+
+	want := "closest node box1: alice disabled this node at 2026-09-19T12:00:00Z."
+	if rejection := result.Rejections[0]; rejection.Reason != ReasonNodeDisabled || rejection.Detail != want {
+		t.Errorf("rejection = %s %q, want %s with %q", rejection.Reason, rejection.Detail, ReasonNodeDisabled, want)
+	}
+
+	if !result.Retryable() {
+		t.Error("a pool of disabled nodes is not retryable")
 	}
 }
 

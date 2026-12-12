@@ -126,7 +126,7 @@ func periodicServer(
 	reg, led := fixtures(t)
 	log := &logged{messages: make(map[string]int)}
 
-	s := New(reg, led, executions, store, memory.NewProviders(), telemetry.Of(slog.New(log), nil), WithOwner(owner))
+	s := New(reg, led, executions, store, memory.NewDisabled(), telemetry.Of(slog.New(log), nil), WithOwner(owner))
 	s.now = func() time.Time { return now }
 
 	return s, log

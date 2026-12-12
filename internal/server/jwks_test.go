@@ -97,7 +97,7 @@ func TestJWKS_NoKeys(t *testing.T) {
 // health is, and every other route still refuses.
 func TestRequireCertificate_LeavesTheKeysOpen(t *testing.T) {
 	reg, led := fixtures(t)
-	s := New(reg, led, memory.NewExecutions(), memory.NewJobs(), memory.NewProviders(), nil, WithKeyring(keyring(t, true)))
+	s := New(reg, led, memory.NewExecutions(), memory.NewJobs(), memory.NewDisabled(), nil, WithKeyring(keyring(t, true)))
 
 	srv := httptest.NewServer(requireCertificate(s.routes()))
 	t.Cleanup(srv.Close)
@@ -129,7 +129,7 @@ func TestServeListener_ReadsTheKeysFirst(t *testing.T) {
 	keys := keyring(t, false)
 
 	reg, led := fixtures(t)
-	srv := New(reg, led, memory.NewExecutions(), memory.NewJobs(), memory.NewProviders(), nil, WithKeyring(keys))
+	srv := New(reg, led, memory.NewExecutions(), memory.NewJobs(), memory.NewDisabled(), nil, WithKeyring(keys))
 
 	done := make(chan error, 1)
 

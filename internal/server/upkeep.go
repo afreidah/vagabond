@@ -58,7 +58,7 @@ type upkeepTask struct {
 var (
 	capabilitiesTask = upkeepTask{"capabilities", "refreshing provider capabilities"}
 	usageTask        = upkeepTask{"usage", "refreshing quota usage"}
-	disabledTask     = upkeepTask{"disabled", "reading disabled providers"}
+	disabledTask     = upkeepTask{"disabled", "reading disabled providers and nodes"}
 	reapTask         = upkeepTask{"reap", "resolving abandoned quota reservations"}
 	claimTask        = upkeepTask{"claim", "claiming abandoned dispatches"}
 	collectTask      = upkeepTask{"gc", "collecting old executions"}

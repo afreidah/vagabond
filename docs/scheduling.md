@@ -5,7 +5,7 @@ description: "How admission decides which providers can run a task, how ranking 
 weight: 310
 ---
 
-Scheduling places one task at a time in two steps. Admission runs 15 checks
+Scheduling places one task at a time in two steps. Admission runs 16 checks
 against every configured provider and splits them into candidates and
 rejections. Ranking scores the candidates, orders them by provider tier and
 score, and selects the first. `job plan`,
@@ -49,18 +49,19 @@ Every checker runs against every provider, in this order.
 | 1 | allowlist | policy | `not-allowlisted` | `routing.providers` is non-empty and does not name the provider |
 | 2 | cost | policy | `cost-policy` | The provider's estimated cost exceeds `max_cost_usd` (default 0) |
 | 3 | enabled | availability | `provider-disabled` | `enabled = false`, or an operator ran [`provider disable`](cli.md#provider-disable-and-provider-enable) |
-| 4 | healthy | availability | `provider-unhealthy` | The last capability refresh failed |
-| 5 | driver | mismatch | `driver-unsupported` | The provider does not offer the task's driver |
-| 6 | arch | mismatch | `arch-unsupported` | The task sets `architecture` and the provider does not offer it |
-| 7 | image | mismatch | `image-unsupported` | The task names an image and the provider cannot run arbitrary images |
-| 8 | network | mismatch | `network-unsupported` | `internet = true` without egress, or `private = true` without private networking |
-| 9 | vault | mismatch | `vault-unsupported` | The task has a `vault` block and the provider does not set `vault = true` |
-| 10 | files | mismatch | `files-unsupported` | A template sets `destination` and the provider places no files |
-| 11 | resources | mismatch | `resources-exceeded` | CPU or memory exceeds the provider's maximum |
-| 12 | duration | mismatch | `duration-exceeded` | `timeout` exceeds the provider's maximum duration |
-| 13 | attribute | mismatch | `attribute-unknown` | A constraint or affinity names an attribute Vagabond does not publish |
-| 14 | constraint | mismatch | `constraint-unmet` | A constraint evaluates false |
-| 15 | quota | capacity | `quota-exhausted` | The task does not fit a quota pool and the job will not pay |
+| 4 | node enabled | availability | `node-disabled` | The candidate is a pool node an operator ran [`node disable`](cli.md#node-disable-and-node-enable) or [`node drain`](cli.md#node-drain) on |
+| 5 | healthy | availability | `provider-unhealthy` | The last capability refresh failed |
+| 6 | driver | mismatch | `driver-unsupported` | The provider does not offer the task's driver |
+| 7 | arch | mismatch | `arch-unsupported` | The task sets `architecture` and the provider does not offer it |
+| 8 | image | mismatch | `image-unsupported` | The task names an image and the provider cannot run arbitrary images |
+| 9 | network | mismatch | `network-unsupported` | `internet = true` without egress, or `private = true` without private networking |
+| 10 | vault | mismatch | `vault-unsupported` | The task has a `vault` block and the provider does not set `vault = true` |
+| 11 | files | mismatch | `files-unsupported` | A template sets `destination` and the provider places no files |
+| 12 | resources | mismatch | `resources-exceeded` | CPU or memory exceeds the provider's maximum |
+| 13 | duration | mismatch | `duration-exceeded` | `timeout` exceeds the provider's maximum duration |
+| 14 | attribute | mismatch | `attribute-unknown` | A constraint or affinity names an attribute Vagabond does not publish |
+| 15 | constraint | mismatch | `constraint-unmet` | A constraint evaluates false |
+| 16 | quota | capacity | `quota-exhausted` | The task does not fit a quota pool and the job will not pay |
 
 The first failing check sets the rejection's reason and detail. Later failures
 are recorded as codes only (`Also` in the API) and printed by
@@ -72,6 +73,8 @@ Per-check behavior:
 - **cost**: compares the provider's `estimated_cost` against `max_cost_usd`.
   Every provider publishes an estimated cost of 0, so this check passes for
   every job.
+- **node enabled**: passes for every provider that is not made of nodes. A
+  node stays disabled across its agent's reconnects until `node enable`.
 - **healthy**: a provider starts healthy and becomes unhealthy when a refresh
   fails; it keeps its last snapshot. A disabled provider is never refreshed, so
   its snapshot is empty. A `containerd` or `firecracker` provider with no
@@ -113,6 +116,7 @@ placeholders filled from the task and the provider:
 | `not-allowlisted` | `The job routes only to <providers, comma-separated>.` |
 | `cost-policy` | `This provider charges <cost> per execution and the job allows <max_cost_usd>.` |
 | `provider-disabled` | `An operator disabled this provider in configuration.` for `enabled = false`; `<name> disabled this provider at <RFC 3339 time>.` for `provider disable`, with `An operator` in place of the name when the request presented neither a token nor a client certificate |
+| `node-disabled` | `<name> disabled this node at <RFC 3339 time>.`, with `An operator` in place of the name as for `provider-disabled`. The time is the first disable's; a drain does not change it |
 | `provider-unhealthy` | `This provider did not answer its last capability refresh.` |
 | `driver-unsupported` | `The task uses the <driver> driver and this provider offers <drivers or none>.` |
 | `arch-unsupported` | `The task requires <arch> and this provider offers <architectures or none>.` |
@@ -151,7 +155,7 @@ Vagabond does not publish is rejected as `attribute-unknown`, not
 
 ### Transient reasons
 
-`quota-exhausted`, `provider-disabled` and `provider-unhealthy` are transient:
+`quota-exhausted`, `provider-disabled`, `node-disabled` and `provider-unhealthy` are transient:
 the same job may be admitted later without changing. When no provider admits a
 task and at least one rejection is transient, the plan is marked retryable
 (`Retryable` in the API) and `job plan` prints
@@ -161,9 +165,10 @@ other reason requires a change to the job or the configuration.
 ### Pools
 
 A [`containerd` or `firecracker`](agent.md#pools) provider is judged node by node. Each
-connected node in its pool runs all 15 checks as if it were the whole
-provider, with its own capability snapshot and `node.label.*` attributes, and
-the provider's allowlist, `enabled`, health, tags and quota.
+connected node in its pool runs all 16 checks as if it were the whole
+provider, with its own capability snapshot, `node.label.*` attributes and
+operator state, and the provider's allowlist, `enabled`, health, tags and
+quota.
 
 - Every node that passes is a candidate of its own, ranked with its own
   labels, in the provider's `placement` order (`spread`: most free memory
@@ -472,6 +477,7 @@ despite its score of 15. Under `weighted` tiers `gcp-cloud-run` scores
 | `not-allowlisted` | policy | no | The job's `providers` list excludes this provider |
 | `cost-policy` | policy | no | The provider's estimated cost exceeds `max_cost_usd` |
 | `provider-disabled` | availability | yes | `enabled = false` in configuration, or disabled through the API |
+| `node-disabled` | availability | yes | A pool node disabled or drained through the API |
 | `provider-unhealthy` | availability | yes | The provider did not answer its last capability refresh |
 | `driver-unsupported` | mismatch | no | The provider does not offer the task's driver |
 | `arch-unsupported` | mismatch | no | The provider does not offer the required architecture |

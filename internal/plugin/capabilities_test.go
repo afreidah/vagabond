@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/afreidah/vagabond/internal/job"
+	"github.com/afreidah/vagabond/internal/state"
 )
 
 // -------------------------------------------------------------------------
@@ -83,6 +84,32 @@ func TestCapabilities_CloneCopiesScalars(t *testing.T) {
 
 	if !clone.ObservedAt.Equal(observed) || clone.Features != original.Features {
 		t.Error("clone lost an observation or a feature")
+	}
+}
+
+// A member's capabilities, labels and record of being disabled are its
+// clone's own, so changing one leaves the original as it was.
+func TestCapabilities_CloneDoesNotShareMembers(t *testing.T) {
+	original := Capabilities{Members: []Member{{
+		Name:         "box1",
+		Capabilities: Capabilities{Drivers: []job.DriverName{job.DriverContainer}},
+		Labels:       map[string]string{"rack": "a"},
+		Disabled:     &state.Disabled{By: "alice"},
+	}}}
+
+	clone := original.Clone()
+	m := &clone.Members[0]
+	m.Capabilities.Drivers[0] = job.DriverWorker
+	m.Labels["rack"] = "b"
+	m.Disabled.By = "bob"
+
+	if got := original.Members[0]; got.Capabilities.Drivers[0] != job.DriverContainer ||
+		got.Labels["rack"] != "a" || got.Disabled.By != "alice" {
+		t.Errorf("changing the clone's member changed the original's to %+v", got)
+	}
+
+	if m.Name != "box1" {
+		t.Errorf("clone's member is named %q, want box1", m.Name)
 	}
 }
 

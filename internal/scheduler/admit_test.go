@@ -249,6 +249,10 @@ var reasonCases = map[string]reasonCase{
 		input: func(in *Input) { in.Disabled = &state.Disabled{At: observed} },
 		want:  ReasonProviderDisabled,
 	},
+	"operator turned the node off through the API": {
+		input: func(in *Input) { in.NodeDisabled = &state.Disabled{At: observed} },
+		want:  ReasonNodeDisabled,
+	},
 	"provider is not answering": {
 		input: func(in *Input) { in.Healthy = false },
 		want:  ReasonUnhealthy,

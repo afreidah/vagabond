@@ -40,6 +40,7 @@ const (
 
 	ReasonQuotaExhausted   Reason = "quota-exhausted"
 	ReasonProviderDisabled Reason = "provider-disabled"
+	ReasonNodeDisabled     Reason = "node-disabled"
 	ReasonUnhealthy        Reason = "provider-unhealthy"
 )
 
@@ -48,6 +49,7 @@ const (
 var transientReasons = []Reason{
 	ReasonQuotaExhausted,
 	ReasonProviderDisabled,
+	ReasonNodeDisabled,
 	ReasonUnhealthy,
 }
 

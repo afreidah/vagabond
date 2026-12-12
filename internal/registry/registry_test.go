@@ -64,6 +64,35 @@ func build(t *testing.T, src string) *Registry {
 	return r
 }
 
+// joined builds a registry of providers over a homelab pool that a real agent
+// has joined under each of names, running the fake executor.
+func joined(t *testing.T, providers []config.Provider, names ...string) *Registry {
+	t.Helper()
+
+	listener := testkit.Loopback(t)
+	conns := nodes.New(nil)
+
+	go func() { _ = conns.Serve(t.Context(), listener, nil) }()
+
+	r, diags := New(t.Context(), &config.File{Providers: providers}, WithNodes(conns))
+	if diags.HasErrors() {
+		t.Fatalf("building registry failed: %s", diags.Error())
+	}
+
+	for _, name := range names {
+		agenttest.Run(t, &agent.Config{Server: listener.Addr().String(), Pool: "homelab", Name: name},
+			fingerprint.Node{Architecture: "amd64", CPU: 8000, Memory: 4096}, &executortest.Fake{})
+
+		testkit.Eventually(t, 5*time.Second, name+" to join", func() bool {
+			_, ok := conns.Get(name)
+
+			return ok
+		})
+	}
+
+	return r
+}
+
 // providerNames lists every configured provider in the order admission reads
 // them, enabled or not.
 func providerNames(r *Registry) []string {
@@ -435,7 +464,7 @@ provider "on"  { type = "fake-container" }
 `)
 
 	disabled := state.Disabled{At: time.Date(2026, 11, 21, 10, 0, 0, 0, time.UTC), By: "alice"}
-	r.SetDisabled(map[string]state.Disabled{"off": disabled})
+	r.SetDisabled(map[state.Ref]state.Disabled{{Kind: state.KindProvider, Name: "off"}: disabled})
 
 	boom := errors.New("connection refused")
 	r.entries[0].provider = &failingProvider{name: "off", err: boom}
@@ -509,29 +538,11 @@ func TestInputsAreIndependent(t *testing.T) {
 func TestInputsCarryTheVaultOptIn(t *testing.T) {
 	t.Parallel()
 
-	listener := testkit.Loopback(t)
-	conns := nodes.New(nil)
-
-	go func() { _ = conns.Serve(t.Context(), listener, nil) }()
-
-	r, diags := New(t.Context(), &config.File{Providers: []config.Provider{
+	r := joined(t, []config.Provider{
 		{Name: "cloud", Type: TypeFakeContainer, Vault: true},
 		{Name: "homelab", Type: pool.TypeContainerd, Vault: true},
 		{Name: "plain", Type: TypeFakeContainer},
-	}}, WithNodes(conns))
-	if diags.HasErrors() {
-		t.Fatalf("building registry failed: %s", diags.Error())
-	}
-
-	// A real agent joins the pool, so its node is a member of the live snapshot.
-	agenttest.Run(t, &agent.Config{Server: listener.Addr().String(), Pool: "homelab", Name: "box1"},
-		fingerprint.Node{Architecture: "amd64", CPU: 8000, Memory: 4096}, &executortest.Fake{})
-
-	testkit.Eventually(t, 5*time.Second, "box1 to join", func() bool {
-		_, ok := conns.Get("box1")
-
-		return ok
-	})
+	}, "box1")
 
 	if err := r.Refresh(t.Context()); err != nil {
 		t.Fatalf("refresh failed: %s", err)
@@ -552,6 +563,39 @@ func TestInputsCarryTheVaultOptIn(t *testing.T) {
 	if len(result.Rejections) != 1 || result.Rejections[0].Provider != "plain" ||
 		result.Rejections[0].Reason != scheduler.ReasonVaultUnsupported {
 		t.Errorf("rejections = %+v, want plain refused with %s", result.Rejections, scheduler.ReasonVaultUnsupported)
+	}
+}
+
+// A node disabled through the API is marked on its own member of the pool and
+// nowhere else, and a provider of the same name as a node is not taken for it.
+func TestSetDisabledMarksTheNode(t *testing.T) {
+	t.Parallel()
+
+	r := joined(t, []config.Provider{{Name: "homelab", Type: pool.TypeContainerd}}, "box1", "box2")
+
+	at := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
+	d := state.Disabled{At: at, By: "alice", Deadline: at.Add(time.Hour)}
+	r.SetDisabled(map[state.Ref]state.Disabled{
+		{Kind: state.KindNode, Name: "box1"}:     d,
+		{Kind: state.KindProvider, Name: "box2"}: d,
+	})
+
+	in := r.Inputs(job.DefaultNamespace, nil)[0]
+	if in.Disabled != nil {
+		t.Errorf("homelab = %+v, want the pool itself not disabled", in.Disabled)
+	}
+
+	members := make(map[string]*state.Disabled)
+	for _, m := range in.Capabilities.Members {
+		members[m.Name] = m.Disabled
+	}
+
+	if diff := cmp.Diff(map[string]*state.Disabled{"box1": &d, "box2": nil}, members); diff != "" {
+		t.Errorf("members' disabled mismatch (-want +got):\n%s", diff)
+	}
+
+	if got := r.NodeDisabled("box1"); got == nil || *got != d || r.NodeDisabled("box2") != nil {
+		t.Errorf("NodeDisabled(box1) = %+v, NodeDisabled(box2) = %+v; want box1 only", got, r.NodeDisabled("box2"))
 	}
 }
 

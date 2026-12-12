@@ -42,14 +42,14 @@ import (
 //
 // namespaces holds every declared namespace, each with its compiled shares by
 // provider; a namespace with none maps to an empty map. disabled holds the
-// providers operators turned off through the API, as the store last listed
-// them. mu guards both of those and what Refresh changes on the entries, since
-// a server refreshes while serving plans.
+// providers and nodes operators turned off through the API, as the store last
+// listed them. mu guards both of those and what Refresh changes on the
+// entries, since a server refreshes while serving plans.
 type Registry struct {
 	mu         sync.RWMutex
 	entries    []*entry
 	namespaces map[string]map[string]quota.Limits
-	disabled   map[string]state.Disabled
+	disabled   map[state.Ref]state.Disabled
 }
 
 // entry is one provider and everything last known about it.
@@ -296,23 +296,7 @@ func (r *Registry) Inputs(namespace string, standing func(namespace, provider st
 	defer r.mu.RUnlock()
 
 	for _, e := range r.entries {
-		caps, healthy := e.capabilities.Clone(), e.healthy
-
-		// Read a live provider now, so this plan sees a node that joined or filled.
-		if live, ok := e.provider.(plugin.Live); ok && e.enabled {
-			var err error
-
-			caps, err = live.LiveCapabilities()
-			healthy = err == nil
-		}
-
-		// Set on each node too, which admission judges alone; the snapshot is this call's own to change.
-		if e.vault {
-			caps.Features |= plugin.FeatureVault
-			for i := range caps.Members {
-				caps.Members[i].Capabilities.Features |= plugin.FeatureVault
-			}
-		}
+		caps, healthy := r.snapshot(e)
 
 		in := scheduler.Input{
 			Provider:     e.name,
@@ -323,7 +307,7 @@ func (r *Registry) Inputs(namespace string, standing func(namespace, provider st
 			Healthy:      healthy,
 		}
 
-		if d, ok := r.disabled[e.name]; ok {
+		if d, ok := r.disabled[state.Ref{Kind: state.KindProvider, Name: e.name}]; ok {
 			in.Disabled = &d
 		}
 
@@ -335,6 +319,41 @@ func (r *Registry) Inputs(namespace string, standing func(namespace, provider st
 	}
 
 	return inputs
+}
+
+// snapshot is what e can take and whether it is healthy, read now from a
+// provider made of nodes, with what the registry adds: the Vault feature, on
+// the provider and each node, and each node an operator turned off. Called
+// with r.mu held.
+func (r *Registry) snapshot(e *entry) (plugin.Capabilities, bool) {
+	caps, healthy := e.capabilities.Clone(), e.healthy
+
+	// Read a live provider now, so this plan sees a node that joined or filled.
+	if live, ok := e.provider.(plugin.Live); ok && e.enabled {
+		var err error
+
+		caps, err = live.LiveCapabilities()
+		healthy = err == nil
+	}
+
+	if e.vault {
+		caps.Features |= plugin.FeatureVault
+	}
+
+	// Set on each node, which admission judges alone; the snapshot is this call's own to change.
+	for i := range caps.Members {
+		m := &caps.Members[i]
+
+		if e.vault {
+			m.Capabilities.Features |= plugin.FeatureVault
+		}
+
+		if d, ok := r.disabled[state.Ref{Kind: state.KindNode, Name: m.Name}]; ok {
+			m.Disabled = &d
+		}
+	}
+
+	return caps, healthy
 }
 
 // HasNamespace reports whether a job may name namespace. The default always
@@ -359,14 +378,28 @@ func (r *Registry) Budgets() quota.Budgets {
 	return quota.Budgets{Totals: totals, Namespaces: r.namespaces}
 }
 
-// SetDisabled replaces the providers operators turned off through the API
-// with disabled, as the store lists them. Admission rejects those providers,
-// but Refresh keeps checking their health, so enabling one takes effect at once.
-func (r *Registry) SetDisabled(disabled map[string]state.Disabled) {
+// SetDisabled replaces the providers and nodes operators turned off through
+// the API with disabled, as the store lists them. Admission rejects those
+// providers and nodes, but Refresh keeps checking the providers' health, so
+// enabling one takes effect at once.
+func (r *Registry) SetDisabled(disabled map[state.Ref]state.Disabled) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	r.disabled = disabled
+}
+
+// NodeDisabled returns the record of the node named name being turned off
+// through the API, or nil when it is not.
+func (r *Registry) NodeDisabled(name string) *state.Disabled {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	if d, ok := r.disabled[state.Ref{Kind: state.KindNode, Name: name}]; ok {
+		return &d
+	}
+
+	return nil
 }
 
 // Provider returns the plugin registered under a name, for the dispatcher to

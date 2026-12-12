@@ -266,12 +266,3 @@ func recordOf(row *db.Execution) (*execution.Record, error) {
 func storable(s string) string {
 	return strings.ToValidUTF8(strings.ReplaceAll(s, "\x00", ""), string(utf8.RuneError))
 }
-
-// nullTime is nil for the zero time.
-func nullTime(t time.Time) *time.Time {
-	if t.IsZero() {
-		return nil
-	}
-
-	return &t
-}

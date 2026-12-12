@@ -89,8 +89,8 @@ Server Options:
     ./vagabond.hcl, the user configuration directory, /etc/vagabond.d.
 
   -dev
-    Keep jobs, executions, quota usage, disabled providers and signing keys in
-    memory, losing them on exit. A store block is ignored.
+    Keep jobs, executions, quota usage, disabled providers and nodes, and
+    signing keys in memory, losing them on exit. A store block is ignored.
 
   -log-level <level>
     debug, info, warn or error. Defaults to info. Requests are logged at
@@ -326,7 +326,7 @@ func devServer(
 
 	opts = append(opts, secretOptions(vaultClient, memory.NewSigningKeys(), tel)...)
 
-	return server.New(reg, led, memory.NewExecutions(), memory.NewJobs(), memory.NewProviders(), tel, opts...), nil
+	return server.New(reg, led, memory.NewExecutions(), memory.NewJobs(), memory.NewDisabled(), tel, opts...), nil
 }
 
 // storeServer connects to the store, migrates it, and builds a server over it

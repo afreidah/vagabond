@@ -4,8 +4,10 @@
 // Author: Alex Freidah
 //
 // The server's side of its agents: serving their connections, telling each
-// node which of its workloads no execution needs any more, and GET /v1/nodes,
-// which lists the nodes connected now.
+// node which of its workloads no execution needs any more and which ran past
+// its drain deadline, GET /v1/nodes, which lists the nodes connected now, and
+// POST /v1/node/{name}/disable, /enable and /drain, which turn one off and on
+// for every server sharing the store.
 // -------------------------------------------------------------------------------
 
 package server
@@ -13,53 +15,83 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 
 	"github.com/afreidah/vagabond/internal/agentrpc"
 	"github.com/afreidah/vagabond/internal/api"
 	"github.com/afreidah/vagabond/internal/execution"
+	"github.com/afreidah/vagabond/internal/nodes"
+	"github.com/afreidah/vagabond/internal/state"
 )
+
+// -------------------------------------------------------------------------
+// AGENTS
+// -------------------------------------------------------------------------
 
 // ServeAgents accepts agent connections on listener until ctx is done, then
 // closes every session.
 func (s *Server) ServeAgents(ctx context.Context, listener net.Listener) error {
-	return s.nodeConns.Serve(ctx, listener, s.unwanted)
+	return s.nodeConns.Serve(ctx, listener, s.answer)
 }
 
-// unwanted names the workloads a node holds that nothing will ask for again.
-func (s *Server) unwanted(ctx context.Context, held []*agentrpc.Held) []string {
-	var release []string
+// answer tells a node which of the workloads it reports nothing will ask for
+// again, to release, and, once its drain deadline has passed, which have not
+// ended, to cancel.
+func (s *Server) answer(ctx context.Context, report *agentrpc.NodeRegisterRequest) *agentrpc.NodeRegisterResponse {
+	out := &agentrpc.NodeRegisterResponse{}
+	overdue := s.overdue(report.GetName())
 
-	for _, h := range held {
-		if s.releasable(ctx, h.GetExecutionId()) {
-			release = append(release, h.GetExecutionId())
+	for _, h := range report.GetHeld() {
+		id := h.GetExecutionId()
+
+		switch release, cancel := s.fate(ctx, id, overdue); {
+		case release:
+			out.Release = append(out.Release, id)
+		case cancel:
+			out.Cancel = append(out.Cancel, id)
 		}
 	}
 
-	return release
+	return out
 }
 
-// releasable reports whether the workload id is no execution's, or its
-// execution was released or never recorded. One the store cannot answer for
-// is kept.
-func (s *Server) releasable(ctx context.Context, id string) bool {
+// overdue reports whether the node named name is drained and its deadline has
+// passed.
+func (s *Server) overdue(name string) bool {
+	d := s.registry.NodeDisabled(name)
+
+	return d != nil && !d.Deadline.IsZero() && !s.now().Before(d.Deadline)
+}
+
+// fate says what becomes of the workload id on a node: released when it is no
+// execution's, or its execution was released or never recorded; cancelled
+// when the node is overdue and its execution has not ended. One the store
+// cannot answer for is left alone.
+func (s *Server) fate(ctx context.Context, id string, overdue bool) (release, cancel bool) {
 	parsed, err := execution.ParseID(id)
 	if err != nil {
-		return true
+		return true, false
 	}
 
 	rec, err := s.executions.Get(ctx, parsed)
 
 	switch {
 	case errors.Is(err, execution.ErrNotFound):
-		return true
+		return true, false
 	case err != nil:
-		return false
-	default:
-		return !rec.Released.IsZero()
+		return false, false
+	case !rec.Released.IsZero():
+		return true, false
 	}
+
+	return false, overdue && !rec.State.Terminal()
 }
+
+// -------------------------------------------------------------------------
+// LISTING
+// -------------------------------------------------------------------------
 
 // listNodes answers with every connected node, by name.
 func (s *Server) listNodes(*http.Request) (any, error) {
@@ -67,39 +99,125 @@ func (s *Server) listNodes(*http.Request) (any, error) {
 	out := make([]api.NodeListStub, 0, len(conns))
 
 	for _, conn := range conns {
-		node := conn.Node
-		freeCPU, freeMemory := s.nodeConns.Free(node.GetName())
-
-		// Workloads still running, not finished ones held until released.
-		running := 0
-		for _, h := range node.GetHeld() {
-			if h.GetRunning() {
-				running++
-			}
-		}
-
-		// What the node runs workloads with, by name.
-		executors := make([]string, 0, len(node.GetExecutors()))
-		for _, e := range node.GetExecutors() {
-			executors = append(executors, e.GetName())
-		}
-
-		out = append(out, api.NodeListStub{
-			Name:         node.GetName(),
-			Pool:         node.GetPool(),
-			Address:      conn.Address,
-			Labels:       node.GetLabels(),
-			Architecture: node.GetArchitecture(),
-			CPU:          node.GetCapacity().GetCpu(),
-			Memory:       node.GetCapacity().GetMemory(),
-			UsedCPU:      node.GetCapacity().GetCpu() - freeCPU,
-			UsedMemory:   node.GetCapacity().GetMemory() - freeMemory,
-			Executors:    executors,
-			Version:      node.GetVersion(),
-			Executions:   running,
-			Connected:    conn.Established.UTC(),
-		})
+		out = append(out, s.nodeStub(conn))
 	}
 
 	return out, nil
+}
+
+// nodeStub describes a connected node for the wire, as its agent last
+// reported it, with the record of an operator turning it off.
+func (s *Server) nodeStub(conn *nodes.Conn) api.NodeListStub {
+	node := conn.Node
+	freeCPU, freeMemory := s.nodeConns.Free(node.GetName())
+
+	// Workloads still running, not finished ones held until released.
+	running := 0
+	for _, h := range node.GetHeld() {
+		if h.GetRunning() {
+			running++
+		}
+	}
+
+	// What the node runs workloads with, by name.
+	executors := make([]string, 0, len(node.GetExecutors()))
+	for _, e := range node.GetExecutors() {
+		executors = append(executors, e.GetName())
+	}
+
+	return api.NodeListStub{
+		Name:         node.GetName(),
+		Pool:         node.GetPool(),
+		Address:      conn.Address,
+		Labels:       node.GetLabels(),
+		Architecture: node.GetArchitecture(),
+		CPU:          node.GetCapacity().GetCpu(),
+		Memory:       node.GetCapacity().GetMemory(),
+		UsedCPU:      node.GetCapacity().GetCpu() - freeCPU,
+		UsedMemory:   node.GetCapacity().GetMemory() - freeMemory,
+		Executors:    executors,
+		Version:      node.GetVersion(),
+		Executions:   running,
+		Connected:    conn.Established.UTC(),
+		Disabled:     disabledStub(s.registry.NodeDisabled(node.GetName())),
+	}
+}
+
+// -------------------------------------------------------------------------
+// TURNING OFF AND ON
+// -------------------------------------------------------------------------
+
+// disableNode stops new work going to a node and answers with it as it now
+// stands. Workloads already running on it are left to finish. A node already
+// disabled keeps the time and name of its first disable, and any drain.
+func (s *Server) disableNode(r *http.Request) (any, error) {
+	return s.switchNode(r, func(ctx context.Context, ref state.Ref) error {
+		d := s.disabling(r)
+		if err := s.disabled.Disable(ctx, ref, d); err != nil {
+			return err
+		}
+
+		s.tel.InfoContext(ctx, "node disabled", "node", ref.Name, "by", d.By)
+
+		return nil
+	})
+}
+
+// enableNode lets new work go to a node an operator disabled, ending any
+// drain, and answers with it as it now stands.
+func (s *Server) enableNode(r *http.Request) (any, error) {
+	return s.switchNode(r, func(ctx context.Context, ref state.Ref) error {
+		if err := s.disabled.Enable(ctx, ref); err != nil {
+			return err
+		}
+
+		s.tel.InfoContext(ctx, "node enabled", "node", ref.Name, "by", caller(r))
+
+		return nil
+	})
+}
+
+// drainNode disables a node, and has the workloads still running on it after
+// ?deadline=, an hour by default, cancelled so their jobs can run elsewhere. It
+// answers with the node as it now stands. A later drain replaces the deadline.
+func (s *Server) drainNode(r *http.Request) (any, error) {
+	deadline, err := duration(r, "deadline", api.DefaultDrainDeadline)
+	if err != nil {
+		return nil, err
+	}
+
+	return s.switchNode(r, func(ctx context.Context, ref state.Ref) error {
+		d := s.disabling(r)
+		d.Deadline = d.At.Add(deadline)
+
+		if err := s.disabled.Disable(ctx, ref, d); err != nil {
+			return err
+		}
+
+		s.tel.InfoContext(ctx, "node drained", "node", ref.Name, "by", d.By, "deadline", d.Deadline)
+
+		return nil
+	})
+}
+
+// switchNode makes change to the node r names, applies it on this server, and
+// answers with the node as it now stands. A node not connected to this server
+// is a 404, though what an operator turned off stays off when it leaves.
+func (s *Server) switchNode(r *http.Request, change func(context.Context, state.Ref) error) (any, error) {
+	name := r.PathValue("name")
+
+	conn, ok := s.nodeConns.Get(name)
+	if !ok {
+		return nil, refuse(http.StatusNotFound, fmt.Errorf("no node named %q is connected to this server", name))
+	}
+
+	if err := change(r.Context(), state.Ref{Kind: state.KindNode, Name: name}); err != nil {
+		return nil, err
+	}
+
+	if err := s.refreshDisabled(r.Context()); err != nil {
+		return nil, err
+	}
+
+	return s.nodeStub(conn), nil
 }

@@ -53,7 +53,7 @@ Interactive version, with notes on each stage:
 | Parse and validate | `jobspec` | Decode HCL, substitute `${meta.*}`, check rules, report diagnostics against source lines |
 | Load | `jobs` | Load a job for `run`, `register` or `dispatch`; check dispatch metadata against `parameterized`; store and version registered jobs |
 | Begin | `dispatch` | Record the dispatch as `running`, leased to this server |
-| Admission | `scheduler` | Run 15 checks in 4 tiers against every provider; each rejection carries a reason code |
+| Admission | `scheduler` | Run 16 checks in 4 tiers against every provider; each rejection carries a reason code |
 | Ranking | `scheduler` | Score each candidate with `headroom`, any affinities and, under `weighted` tiers, `tier`; the score is their mean. Under `strict` tiers candidates order by tier, then score |
 | Reserve | `dispatch`, `ledger` | Charge the task's declared worst case against every pool it meters, provider total and namespace share; a refusal moves to the next candidate without spending a retry |
 | Submit | `dispatch`, `render`, `providers/*` | Start an [execution runner](dispatch.md#execution-runners), which renders the task's templates, logging in to Vault for a task with a `vault` block, then hands the task to the plugin under a fresh execution ID |
@@ -179,7 +179,9 @@ result.
 - A provider with `enabled = false` is never refreshed. Its snapshot stays
   empty, and it is rejected with `provider-disabled`. One disabled through the
   API is rejected the same way but still refreshed, so it is current when
-  enabled again. Every server reads those from the store every 5 seconds.
+  enabled again. An agent node disabled or drained through the API is rejected
+  with `node-disabled` while the rest of its pool still admits. Every server
+  reads both from the store every 5 seconds.
 - A failed usage read keeps the last snapshot. Admission can therefore see stale
   usage, but reserving is decided by the store in one statement, so a quota
   pool is never over-committed by two dispatches that both saw room.
@@ -354,7 +356,7 @@ is sent to Vault once, in the login, and is neither stored nor logged.
 | Executions and results, with their dispatch | Store (`executions`) | Yes, except under `-dev` |
 | Execution output, up to `max_log_mib` each, for `log_retention` | Store (`execution_logs`) | Yes, except under `-dev` |
 | Quota usage and open reservations | Store (`quota_usage`, `quota_reservations`) | Yes, except under `-dev` |
-| Providers disabled through the API | Store (`disabled_providers`), read into the registry every 5 seconds | Yes, except under `-dev` |
+| Providers and nodes disabled or drained through the API | Store (`disabled`), read into the registry every 5 seconds | Yes, except under `-dev` |
 | Identity signing keys | Store (`signing_keys`), read into the keyring at startup and every 10 minutes | Yes, except under `-dev`, where a restart makes a new key |
 | Rendered template values, a task's Vault token | Server memory, for one submission | No; never stored |
 | Rendered files | Sent to the agent with the workload; on containerd under the agent's data directory at `files/<execution>/`, in a microVM in its root snapshot | On the node until the execution is released |

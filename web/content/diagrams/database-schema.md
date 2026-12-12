@@ -34,7 +34,7 @@ window.vagabondDiagram = {
     '        quota_usage[quota_usage]:::ledger',
     '    end',
     '    subgraph OPERATORS [Operator switches]',
-    '        disabled_providers[disabled_providers]:::operators',
+    '        disabled[disabled]:::operators',
     '    end',
     '    subgraph IDENTITY [Workload identity]',
     '        signing_keys[signing_keys]:::identity',
@@ -208,17 +208,19 @@ window.vagabondDiagram = {
         '<p>Used by: SettleQuota (<code>INSERT ... ON CONFLICT DO UPDATE</code> adding the amount; zero amounts write nothing) &bull; ReserveQuota (settled usage in the headroom test) &bull; ReadQuotaUsage, which sums this table and <code>quota_reservations</code> per pool in one statement, so a settle moving an amount between them is seen whole. That read fills the usage snapshot at startup, every 15s and before each task, and <a href="../admission/">admission</a> and ranking read the snapshot. See <a href="../quotas/">quotas</a> and <a href="../../docs/quotas/#ledger">Ledger</a>.</p>' +
         '<p class="dg-metric">Key queries: SettleQuota, ReserveQuota, ReadQuotaUsage</p>'
     },
-    disabled_providers: {
-      title: 'disabled_providers',
+    disabled: {
+      title: 'disabled',
       badge: 'operators', badgeText: 'operator switches',
-      body: '<p>One row per provider an operator turned off with <code>vagabond provider disable</code>. Enabling it deletes the row. A provider turned off with <code>enabled = false</code> in the configuration has none.</p>' +
+      body: '<p>One row per provider an operator turned off with <code>vagabond provider disable</code>, and per agent node turned off with <code>vagabond node disable</code> or <code>node drain</code>. Enabling it deletes the row. A provider turned off with <code>enabled = false</code> in the configuration has none.</p>' +
         '<table class="dg-cols"><tr><th>Column</th><th>Type</th><th>Notes</th></tr>' +
-        '<tr><td class="pk">name</td><td>TEXT</td><td>PRIMARY KEY; provider label from the configuration</td></tr>' +
-        '<tr><td>disabled_at</td><td>TIMESTAMPTZ</td><td>When the server took the disable request</td></tr>' +
-        '<tr><td>disabled_by</td><td>TEXT</td><td>Name of the token the request carried or, on a server without tokens, the common name on its client certificate; <code>\'\'</code> when it presented neither</td></tr></table>' +
-        '<div class="dg-idx"><b>Indexes:</b> PK on name, which serves the enable delete and the conflict check on disable</div>' +
-        '<p>Used by: DisableProvider (<code>INSERT ... ON CONFLICT DO NOTHING</code>, so a second disable keeps the first time and name) &bull; EnableProvider (delete by name) &bull; ListDisabledProviders, which every server runs at startup, every 5s and after each change it takes, and hands to <a href="../admission/">admission</a>. See <a href="../../docs/database/#disabled_providers">Database</a>.</p>' +
-        '<p class="dg-metric">Key queries: DisableProvider, EnableProvider, ListDisabledProviders</p>'
+        '<tr><td class="pk">kind</td><td>TEXT</td><td>PRIMARY KEY with name; <code>provider</code> or <code>node</code></td></tr>' +
+        '<tr><td class="pk">name</td><td>TEXT</td><td>PRIMARY KEY with kind; provider label from the configuration, or the node name its agent registered with</td></tr>' +
+        '<tr><td>disabled_at</td><td>TIMESTAMPTZ</td><td>When the server took the first disable or drain request</td></tr>' +
+        '<tr><td>disabled_by</td><td>TEXT</td><td>Name of the token the request carried or, on a server without tokens, the common name on its client certificate; <code>\'\'</code> when it presented neither</td></tr>' +
+        '<tr><td>drain_deadline</td><td>TIMESTAMPTZ</td><td>When a drained node&rsquo;s running workloads are cancelled; NULL otherwise</td></tr></table>' +
+        '<div class="dg-idx"><b>Indexes:</b> PK (kind, name), which serves the enable delete and the conflict check on disable</div>' +
+        '<p>Used by: Disable (<code>INSERT ... ON CONFLICT DO UPDATE</code> of the deadline alone, so a second disable keeps the first time and name, a drain replaces the deadline and a plain disable keeps it) &bull; Enable (delete by kind and name) &bull; ListDisabled, which every server runs at startup, every 5s and after each change it takes, and hands to <a href="../admission/">admission</a> and the answers to agent reports. See <a href="../../docs/database/#disabled">Database</a>.</p>' +
+        '<p class="dg-metric">Key queries: Disable, Enable, ListDisabled</p>'
     },
     signing_keys: {
       title: 'signing_keys',
@@ -273,7 +275,7 @@ An arrow joins two tables on the columns in its label, from the table that holds
 | **execution_logs** | Each execution's output in 256 KiB chunks, up to `max_log_mib`, for `log_retention` | `(execution_id, seq)` |
 | **quota_reservations** | Declared charges held by executions not yet settled | `(execution_id, namespace, pool)` |
 | **quota_usage** | Settled usage per pool per period | `(namespace, provider, pool, period)` |
-| **disabled_providers** | Providers an operator turned off with `provider disable`, with when and by whom | `name` |
+| **disabled** | Providers and agent nodes an operator turned off with `provider disable`, `node disable` or `node drain`, with when, by whom, and a drain's deadline | `(kind, name)` |
 | **signing_keys** | The private keys every server signs task identity tokens with | `id` |
 | **goose_db_version** | Applied migrations, written by goose | `id` |
 
@@ -297,3 +299,4 @@ An arrow joins two tables on the columns in its label, from the table that holds
 | `00014_signing_keys` | `signing_keys`, empty. Outside a transaction |
 | `00015_dispatch_meta` | `dispatches.meta` (`'{}'` for existing rows); index `dispatches_job`. Outside a transaction |
 | `00016_dispatch_and_reaper_indexes` | Indexes `executions_dispatch` and `quota_reservations_created`. Outside a transaction |
+| `00017_disabled` | `disabled_providers` renamed `disabled`, with `kind` (`'provider'` for existing rows) and `drain_deadline`; primary key `(kind, name)`. Outside a transaction |

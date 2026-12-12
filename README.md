@@ -40,7 +40,7 @@ does not use or require Nomad.
 ## Features
 
 - Nomad-style HCL job files, validated with line-and-column diagnostics.
-- Admission: 15 checks across policy, availability, capability and quota.
+- Admission: 16 checks across policy, availability, capability and quota.
   `max_cost_usd` defaults to 0; a job must raise it to run on a backend that
   bills.
 - Ranking: admitted providers are scored and one is selected. Tiers are
@@ -157,6 +157,8 @@ See [quickstart.md](docs/quickstart.md). `make install` puts the binary on your
 | `job status [name]` | Registered jobs, or one job's versions and recent executions |
 | `job stop <name>` | Stop a registered job from being dispatched |
 | `node status` | Connected agent nodes |
+| `node disable <name>`, `node enable <name>` | Stop new work going to an agent node, and let it go there again |
+| `node drain [-deadline 1h] <name>` | Take a node out of service: no new work, and workloads still running at the deadline are stopped so their jobs run elsewhere |
 | `provider status [name]` | Configured providers and their quota left; one provider's pools in full |
 | `provider disable <name>`, `provider enable <name>` | Stop new work going to a provider, on every server sharing the store, and let it go there again |
 | `agent` | Run the agent on a node that executes workloads ([agent.md](docs/agent.md)) |
@@ -285,7 +287,7 @@ Not implemented yet. Tracked in [issues](https://github.com/afreidah/vagabond/is
   source, submission hooks, provider pools a job selects by name, variables,
   and an identity a task can present to a cloud.
 - CI: commit statuses and push webhooks.
-- Own nodes: Firecracker on arm64, draining a node, removing unused images.
+- Own nodes: Firecracker on arm64.
 - Server: degraded mode that keeps dispatching through a store outage, an
   audit log, an image policy, and redacting secrets from task output.
 - Operations: an event stream, blocking queries, backpressure limits, and

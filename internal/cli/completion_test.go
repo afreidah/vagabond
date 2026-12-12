@@ -143,12 +143,14 @@ func TestCompletion_LocalArguments(t *testing.T) {
 // SERVER LOOKUPS
 // -------------------------------------------------------------------------
 
-// Job and provider names and recent execution and dispatch IDs complete from
-// the server -address names.
+// Job, provider and node names and recent execution and dispatch IDs complete
+// from the server -address names.
 func TestCompletion_FromServer(t *testing.T) {
 	clearClientEnv(t)
 
 	s := serve(t, functionConfig)
+	s.join(t, "box1")
+
 	for _, words := range [][]string{{"job", "register", testkit.JobFile(t, functionJob)}, {"job", "dispatch", "hello"}} {
 		if code, _, stderr := s.at(words[:2], words[2:]...); code != ExitSuccess {
 			t.Fatalf("%v: exit %d\n%s", words, code, stderr)
@@ -182,6 +184,9 @@ func TestCompletion_FromServer(t *testing.T) {
 		{"provider status", completer(t, "provider status").AutocompleteArgs(), []string{"fn"}},
 		{"provider disable", completer(t, "provider disable").AutocompleteArgs(), []string{"fn"}},
 		{"provider enable", completer(t, "provider enable").AutocompleteArgs(), []string{"fn"}},
+		{"node disable", completer(t, "node disable").AutocompleteArgs(), []string{"box1"}},
+		{"node enable", completer(t, "node enable").AutocompleteArgs(), []string{"box1"}},
+		{"node drain", completer(t, "node drain").AutocompleteArgs(), []string{"box1"}},
 		{"execution status", completer(t, "execution status").AutocompleteArgs(), []string{executions[0].ID}},
 		{"execution logs", completer(t, "execution logs").AutocompleteArgs(), []string{executions[0].ID}},
 		{"dispatch status", completer(t, "dispatch status").AutocompleteArgs(), []string{dispatches[0].DispatchID}},

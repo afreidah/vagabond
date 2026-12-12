@@ -3,8 +3,9 @@
 //
 // Author: Alex Freidah
 //
-// The agent nodes connected to a server now: their pool, what they may use,
-// and how much of it their running workloads have taken.
+// The agent nodes connected to a server now: their pool, whether they take new
+// work, what they may use, and how much of it their running workloads have
+// taken.
 // -------------------------------------------------------------------------------
 
 package cli
@@ -17,6 +18,8 @@ import (
 	"strings"
 
 	"github.com/posener/complete"
+
+	"github.com/afreidah/vagabond/internal/api"
 )
 
 // NodeStatusCommand implements `vagabond node status`.
@@ -37,6 +40,10 @@ Usage: vagabond node status [options]
   Lists the agent nodes connected to the server now, by name, with what each
   may use and how much its running workloads have taken. A node that loses its
   connection leaves the list until it reconnects.
+
+  STATUS is enabled for a node that takes new work, disabled for one an
+  operator turned off with vagabond node disable or node drain, and draining
+  while workloads that a drain will stop still run on it.
 `
 
 	return clientHelp(text)
@@ -60,19 +67,37 @@ func (c *NodeStatusCommand) Run(args []string) int {
 		return ExitSuccess
 	}
 
-	c.Ui.Output(columns(func(w io.Writer) {
-		_, _ = fmt.Fprintln(w, "NAME\tPOOL\tADDRESS\tARCH\tEXECUTORS\tCPU USED\tMEMORY USED\tWORKLOADS\tCONNECTED")
-
-		// One row per node, its executors joined into one column.
-		for i := range nodes {
-			n := &nodes[i]
-			_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%d/%dm\t%d/%dMiB\t%d\t%s\n",
-				n.Name, n.Pool, n.Address, n.Architecture, strings.Join(n.Executors, ","),
-				n.UsedCPU, n.CPU, n.UsedMemory, n.Memory, n.Executions, stamp(n.Connected))
-		}
-	}))
+	c.Ui.Output(nodeTable(nodes))
 
 	return ExitSuccess
+}
+
+// nodeTable renders one row per node, in the order the server lists them, its
+// executors joined into one column.
+func nodeTable(nodes []api.NodeListStub) string {
+	return columns(func(w io.Writer) {
+		_, _ = fmt.Fprintln(w, "NAME\tPOOL\tSTATUS\tADDRESS\tARCH\tEXECUTORS\tCPU USED\tMEMORY USED\tWORKLOADS\tCONNECTED")
+
+		for i := range nodes {
+			n := &nodes[i]
+			_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%d/%dm\t%d/%dMiB\t%d\t%s\n",
+				n.Name, n.Pool, nodeState(n), n.Address, n.Architecture, strings.Join(n.Executors, ","),
+				n.UsedCPU, n.CPU, n.UsedMemory, n.Memory, n.Executions, stamp(n.Connected))
+		}
+	})
+}
+
+// nodeState is whether a node takes new work: enabled, disabled by an
+// operator, or draining while workloads a drain will stop still run on it.
+func nodeState(n *api.NodeListStub) string {
+	switch {
+	case n.Disabled == nil:
+		return "enabled"
+	case n.Disabled.Deadline != nil && n.Executions > 0:
+		return "draining"
+	default:
+		return "disabled"
+	}
 }
 
 // flags registers what Run parses: the client options.

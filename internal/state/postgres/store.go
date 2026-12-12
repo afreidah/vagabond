@@ -46,7 +46,7 @@ var migrationFS embed.FS
 
 // SchemaVersion is the migration version this binary expects. Raised with every
 // migration added.
-const SchemaVersion = 16
+const SchemaVersion = 17
 
 // connectTimeout bounds opening a connection when the DSN sets none, so an
 // unreachable database fails a request quickly rather than holding it.
@@ -269,6 +269,16 @@ func mapRows[R, T any](rows []R, to func(*R) (T, error)) ([]T, error) {
 	}
 
 	return out, nil
+}
+
+// nullTime is t as a nullable column takes it: nil for the zero time, which
+// ptr.Deref turns back into the zero time on the way out.
+func nullTime(t time.Time) *time.Time {
+	if t.IsZero() {
+		return nil
+	}
+
+	return &t
 }
 
 // -------------------------------------------------------------------------

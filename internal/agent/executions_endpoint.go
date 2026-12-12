@@ -22,6 +22,7 @@ import (
 
 	"github.com/afreidah/vagabond/internal/agent/executor"
 	"github.com/afreidah/vagabond/internal/agentrpc"
+	"github.com/afreidah/vagabond/internal/execution"
 )
 
 // executions serves the node's executors to the server. capacity is what the
@@ -234,6 +235,27 @@ func (e *executions) Cancel(ctx context.Context, req *agentrpc.ExecutionRequest)
 	err := e.exec.holding(func(exec Executor) error { return exec.Cancel(ctx, req.GetExecutionId()) })
 
 	return &agentrpc.Empty{}, failure(err)
+}
+
+// stop cancels workload id unless it has ended, reporting whether it did, so
+// one that finished before its node's drain deadline keeps its outcome. The
+// agent does not report at once: the workload's exit shows on the next report,
+// and until then the server would only answer to cancel it again.
+func (e *executions) stop(ctx context.Context, id string) (bool, error) {
+	stopped := false
+
+	err := e.exec.holding(func(exec Executor) error {
+		st, err := exec.Status(ctx, id)
+		if err != nil || execution.State(st.GetState()).Terminal() {
+			return err
+		}
+
+		stopped = true
+
+		return exec.Cancel(ctx, id)
+	})
+
+	return stopped && err == nil, err
 }
 
 // Release deletes a finished workload, and has the agent report that it no

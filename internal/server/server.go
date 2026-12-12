@@ -46,12 +46,14 @@ const (
 
 // serverRegistry is the part of the provider registry the server reads:
 // admission inputs, plugins by name, which namespaces exist, refreshing what
-// providers can do, and which providers operators disabled through the API.
+// providers can do, and which providers and nodes operators disabled through
+// the API.
 type serverRegistry interface {
 	dispatch.Registry
 	HasNamespace(namespace string) bool
 	Refresh(ctx context.Context) error
-	SetDisabled(disabled map[string]state.Disabled)
+	SetDisabled(disabled map[state.Ref]state.Disabled)
+	NodeDisabled(name string) *state.Disabled
 }
 
 // serverLedger is the account dispatch charges, and when its usage snapshot
@@ -96,12 +98,13 @@ type serverJobs interface {
 	ClaimLaunch(ctx context.Context, j *jobs.Job, now time.Time) (bool, error)
 }
 
-// serverProviders is where providers turned off through the API are kept, so
-// every server sharing the store refuses them and a restart keeps them off.
-type serverProviders interface {
-	DisableProvider(ctx context.Context, name string, d state.Disabled) error
-	EnableProvider(ctx context.Context, name string) error
-	DisabledProviders(ctx context.Context) (map[string]state.Disabled, error)
+// serverDisabled is where providers and nodes turned off through the API are
+// kept, so every server sharing the store refuses them and a restart keeps
+// them off.
+type serverDisabled interface {
+	Disable(ctx context.Context, ref state.Ref, d state.Disabled) error
+	Enable(ctx context.Context, ref state.Ref) error
+	Disabled(ctx context.Context) (map[state.Ref]state.Disabled, error)
 }
 
 // -------------------------------------------------------------------------
@@ -116,7 +119,7 @@ type Server struct {
 	ledger     serverLedger
 	executions serverExecutions
 	jobs       serverJobs
-	providers  serverProviders
+	disabled   serverDisabled
 	dispatcher *dispatch.Dispatcher
 	owner      string        // who this server's dispatches are leased to
 	leaseTTL   time.Duration // how long a claimed lease runs unrenewed
@@ -222,14 +225,14 @@ func WithRenderer(r dispatch.Renderer) Option {
 // read into tel's gauges whenever they are scraped.
 func New(
 	reg serverRegistry, ledger serverLedger, executions serverExecutions, jobStore serverJobs,
-	providers serverProviders, tel *telemetry.Telemetry, opts ...Option,
+	disabled serverDisabled, tel *telemetry.Telemetry, opts ...Option,
 ) *Server {
 	s := &Server{
 		registry:    reg,
 		ledger:      ledger,
 		executions:  executions,
 		jobs:        jobStore,
-		providers:   providers,
+		disabled:    disabled,
 		owner:       dispatch.ProcessOwner("server"),
 		leaseTTL:    dispatch.LeaseTTL,
 		leaseRenew:  dispatch.LeaseRenew,
@@ -292,6 +295,9 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("GET /v1/providers", s.route(Authenticated, s.listProviders))
 	mux.HandleFunc("POST /v1/provider/{name}/disable", s.route(Management, s.disableProvider))
 	mux.HandleFunc("POST /v1/provider/{name}/enable", s.route(Management, s.enableProvider))
+	mux.HandleFunc("POST /v1/node/{name}/disable", s.route(Management, s.disableNode))
+	mux.HandleFunc("POST /v1/node/{name}/enable", s.route(Management, s.enableNode))
+	mux.HandleFunc("POST /v1/node/{name}/drain", s.route(Management, s.drainNode))
 	mux.HandleFunc("POST /v1/system/gc", s.route(Management, s.collectGarbage))
 
 	return mux
@@ -315,12 +321,13 @@ func (s *Server) Serve(ctx context.Context, addr string, tlsConfig *tls.Config) 
 }
 
 // ServeListener serves on an existing listener until ctx is done. Before
-// serving it reads which providers are disabled and the signing keys, claims
-// dispatches a dead owner left, and reaps stale reservations, then upkeep runs
-// on its timers until the server stops. A tlsConfig with client CAs requires a
-// verified client certificate on every route but health and the signing keys.
+// serving it reads which providers and nodes are disabled and the signing
+// keys, claims dispatches a dead owner left, and reaps stale reservations,
+// then upkeep runs on its timers until the server stops. A tlsConfig with
+// client CAs requires a verified client certificate on every route but health
+// and the signing keys.
 func (s *Server) ServeListener(ctx context.Context, listener net.Listener, tlsConfig *tls.Config) error {
-	// Disabled providers and keys first, so the dispatches claimed next already avoid and sign with them.
+	// Disabled providers, nodes and keys first, so the dispatches claimed next already avoid and sign with them.
 	s.tick(ctx, disabledTask, s.refreshDisabled)
 
 	if s.keys != nil {

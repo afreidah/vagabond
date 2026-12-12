@@ -226,12 +226,12 @@ func TestDisabledHow(t *testing.T) {
 	at := time.Date(2026, 11, 21, 10, 0, 0, 0, time.UTC)
 
 	for _, tc := range []struct {
-		disabled *api.ProviderDisabled
+		disabled *api.Disabled
 		want     string
 	}{
 		{nil, "in configuration"},
-		{&api.ProviderDisabled{At: at}, "at 2026-11-21 10:00:00Z"},
-		{&api.ProviderDisabled{At: at, By: "alice"}, "at 2026-11-21 10:00:00Z by alice"},
+		{&api.Disabled{At: at}, "at 2026-11-21 10:00:00Z"},
+		{&api.Disabled{At: at, By: "alice"}, "at 2026-11-21 10:00:00Z by alice"},
 	} {
 		if got := disabledHow(tc.disabled); got != tc.want {
 			t.Errorf("disabledHow(%+v) = %q, want %q", tc.disabled, got, tc.want)
