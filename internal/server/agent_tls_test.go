@@ -48,7 +48,7 @@ func newTLSHarness(t *testing.T) *tlsHarness {
 	}
 
 	reg, led := fixtures(t)
-	srv := New(reg, led, memory.NewExecutions(), memory.NewJobs(), memory.NewProviders(), nil)
+	srv := New(reg, led, memory.NewExecutions(), memory.NewJobs(), memory.NewDisabled(), nil)
 
 	return &tlsHarness{agentHarness: serveAgents(t, srv, serverTLS), ca: ca}
 }

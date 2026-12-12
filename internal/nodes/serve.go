@@ -44,16 +44,17 @@ const (
 // SERVING
 // -------------------------------------------------------------------------
 
-// Unwanted names which of a node's held workloads it should release, and
-// names none when it cannot tell.
-type Unwanted func(ctx context.Context, held []*agentrpc.Held) []string
+// Answer decides what a node is told on each report: which of its held
+// workloads to release, and which to cancel. It names none of a workload when
+// it cannot tell.
+type Answer func(ctx context.Context, report *agentrpc.NodeRegisterRequest) *agentrpc.NodeRegisterResponse
 
 // Serve accepts agent connections on listener until ctx is done, then closes
-// every session. Each registration is answered with what unwanted says the
-// node should release; nil releases nothing. A failed accept, such as one out
-// of file descriptors, is retried; the listener closing while ctx is live is
-// the only error, since no agent could connect again.
-func (c *Conns) Serve(ctx context.Context, listener net.Listener, unwanted Unwanted) error {
+// every session. Each registration is answered with what answer says; nil
+// tells a node nothing. A failed accept, such as one out of file descriptors,
+// is retried; the listener closing while ctx is live is the only error, since
+// no agent could connect again.
+func (c *Conns) Serve(ctx context.Context, listener net.Listener, answer Answer) error {
 	go func() {
 		<-ctx.Done()
 		_ = listener.Close()
@@ -71,7 +72,7 @@ func (c *Conns) Serve(ctx context.Context, listener net.Listener, unwanted Unwan
 		case err == nil:
 			failures = 0
 
-			go c.handle(ctx, conn, &endpoint{conns: c, unwanted: unwanted})
+			go c.handle(ctx, conn, &endpoint{conns: c, answer: answer})
 
 			continue
 		case ctx.Err() != nil:
@@ -128,15 +129,15 @@ func (c *Conns) handle(ctx context.Context, conn net.Conn, e *endpoint) {
 type endpoint struct {
 	agentrpc.UnimplementedNodeServer
 
-	conns    *Conns
-	session  *agentrpc.Session
-	unwanted Unwanted
+	conns   *Conns
+	session *agentrpc.Session
+	answer  Answer
 }
 
 // Register records the node on this session, replacing what it registered
-// before, and answers with the workloads it should release. Over TLS the name
-// must be the certificate's, so an agent cannot register as, and so replace, a
-// node it holds no certificate for.
+// before, and answers with the workloads it should release or cancel. Over
+// TLS the name must be the certificate's, so an agent cannot register as, and
+// so replace, a node it holds no certificate for.
 func (e *endpoint) Register(
 	ctx context.Context, req *agentrpc.NodeRegisterRequest,
 ) (*agentrpc.NodeRegisterResponse, error) {
@@ -156,9 +157,9 @@ func (e *endpoint) Register(
 			"held", len(req.GetHeld()))
 	}
 
-	if e.unwanted == nil {
+	if e.answer == nil {
 		return &agentrpc.NodeRegisterResponse{}, nil
 	}
 
-	return &agentrpc.NodeRegisterResponse{Release: e.unwanted(ctx, req.GetHeld())}, nil
+	return e.answer(ctx, req), nil
 }

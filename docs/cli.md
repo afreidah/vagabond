@@ -45,6 +45,9 @@ Available commands are:
 | [`execution logs`](#execution-logs) | Print an execution's output | yes |
 | [`dispatch status`](#dispatch-status) | Show one dispatch and its executions | yes |
 | [`node status`](#node-status) | List the connected agent nodes | yes |
+| [`node disable`](#node-disable-and-node-enable) | Stop new work going to a node | yes |
+| [`node enable`](#node-disable-and-node-enable) | Let new work go to a disabled node | yes |
+| [`node drain`](#node-drain) | Take a node out of service, stopping its workloads after a deadline | yes |
 | [`provider status`](#provider-status) | List the providers and what each has left | yes |
 | [`provider disable`](#provider-disable-and-provider-enable) | Stop new work going to a provider | yes |
 | [`provider enable`](#provider-disable-and-provider-enable) | Let new work go to a disabled provider | yes |
@@ -99,6 +102,7 @@ these values:
 | `job plan` argument | `*.hcl` files and registered job names |
 | `job dispatch`, `job status`, `job stop` argument | Registered job names |
 | `provider status`, `provider disable`, `provider enable` argument | Provider names |
+| `node disable`, `node enable`, `node drain` argument | Connected node names |
 | `execution status`, `execution logs` argument | The namespace's 20 most recent execution IDs |
 | `dispatch status` argument | The namespace's 20 most recent dispatch IDs |
 | `execution list -job`, `-provider` | Registered job names, provider names |
@@ -374,7 +378,7 @@ No provider can run this task.
 ```
 
 If any rejection's first reason is transient (`quota-exhausted`,
-`provider-disabled` or `provider-unhealthy`), the plan adds
+`provider-disabled`, `node-disabled` or `provider-unhealthy`), the plan adds
 `At least one rejection is transient, so this may be admitted later.`
 
 A job file with a [`periodic`](job-specification.md#periodic-block) block
@@ -903,6 +907,7 @@ and only the [client flags](#connecting-to-the-server).
 |---|---|
 | `NAME` | Node name (`-name` on the agent) |
 | `POOL` | Pool the node joined (`-pool`) |
+| `STATUS` | `enabled`; `disabled` when an operator turned it off with [`node disable`](#node-disable-and-node-enable) or [`node drain`](#node-drain); `draining` while a drained node still runs workloads |
 | `ADDRESS` | Address the agent connected from |
 | `ARCH` | Node architecture |
 | `EXECUTORS` | What the node runs workloads with: `containerd`, and `firecracker` with `-firecracker` |
@@ -913,9 +918,9 @@ and only the [client flags](#connecting-to-the-server).
 
 ```shell
 $ vagabond node status
-NAME    POOL     ADDRESS          ARCH   EXECUTORS               CPU USED    MEMORY USED    WORKLOADS  CONNECTED
-nuc-01  homelab  10.0.4.21:51432  amd64  containerd,firecracker  1000/4000m  1024/15872MiB  1          2026-09-28 09:14:03Z
-pi-02   homelab  10.0.4.35:40118  arm64  containerd              0/4000m     0/7680MiB      0          2026-09-28 09:14:07Z
+NAME    POOL     STATUS    ADDRESS          ARCH   EXECUTORS               CPU USED    MEMORY USED    WORKLOADS  CONNECTED
+nuc-01  homelab  draining  10.0.4.21:51432  amd64  containerd,firecracker  1000/4000m  1024/15872MiB  1          2026-09-28 09:14:03Z
+pi-02   homelab  enabled   10.0.4.35:40118  arm64  containerd              0/4000m     0/7680MiB      0          2026-09-28 09:14:07Z
 
 $ vagabond node status
 No agent nodes are connected.
@@ -925,6 +930,77 @@ No agent nodes are connected.
 |---|---|
 | `0` | Printed, including no connected nodes |
 | `1` | Server error, or arguments given |
+
+### `node disable` and `node enable`
+
+```text
+vagabond node disable [options] <name>
+vagabond node enable [options] <name>
+```
+
+`disable` stops new work going to an agent node. Plans and dispatches reject
+the node as `node-disabled`, saying when and by whom; the rest of its pool
+still takes work. Workloads already running on it are left to finish. `enable`
+lets new work go there again, and ends a [drain](#node-drain). Both take only
+the [client flags](#connecting-to-the-server).
+
+The node must be connected to the server the command talks to; a name it does
+not know fails with `no node named "<name>" is connected to this server`. The
+change is kept in the store under the node's name, so it survives the agent
+reconnecting and the server restarting, and applies to every server sharing
+the store: the one asked at once, the others within 5 seconds. "By whom", the
+token needed and a repeated disable keeping the first time and name are as for
+[`provider disable`](#provider-disable-and-provider-enable). A repeated disable
+also keeps a drain's deadline.
+
+```shell
+$ vagabond node disable nuc-01
+Node "nuc-01" is now disabled.
+
+$ vagabond node enable nuc-01
+Node "nuc-01" is now enabled.
+```
+
+| Exit | Meaning |
+|---|---|
+| `0` | Changed, or already as asked |
+| `1` | Server error, a node not connected to the server, or not exactly one argument |
+
+### `node drain`
+
+```text
+vagabond node drain [options] <name>
+```
+
+Takes an agent node out of service, for maintenance or to remove it. The node
+is disabled as `node disable` does it, and the workloads still running on it
+once the deadline passes are cancelled. A cancelled workload's job takes its
+next attempt on another node or provider when its
+[`retry`](job-specification.md#retry-block) block sets `reroute = true` and
+attempts remain; otherwise its dispatch ends `unanswered`. A workload that
+ends before the deadline keeps its outcome.
+
+The server tells the node what to cancel in the answer to the node's next
+report, so cancelling starts up to 10 seconds after the deadline. The node
+stays disabled once its workloads are gone, until `node enable`. Draining it
+again replaces the deadline.
+
+| Flag | Default | Description |
+|---|---|---|
+| `-deadline <duration>` | `1h` | How long the node's workloads have to finish, such as `30m`. `0` cancels them at the next report |
+
+Flags go before the name. The node must be connected to the server asked, and
+the token needed is as for `node disable`.
+
+```shell
+$ vagabond node drain -deadline 30m nuc-01
+Node "nuc-01" is draining: workloads still running at 2026-09-28 10:00:00Z (in 30m0s) will be stopped.
+```
+
+| Exit | Meaning |
+|---|---|
+| `0` | Drained |
+| `1` | Server error, a node not connected to the server, a negative `-deadline`, or not exactly one argument |
 
 ## Provider commands
 

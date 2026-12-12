@@ -48,14 +48,14 @@ type harness struct {
 }
 
 // newHarness serves agents into a node set, answering each registration with
-// what unwanted says to release.
-func newHarness(t *testing.T, unwanted nodes.Unwanted) *harness {
+// what answer says to release and cancel.
+func newHarness(t *testing.T, answer nodes.Answer) *harness {
 	t.Helper()
 
 	listener := testkit.Loopback(t)
 	conns := nodes.New(nil)
 
-	go func() { _ = conns.Serve(t.Context(), listener, unwanted) }()
+	go func() { _ = conns.Serve(t.Context(), listener, answer) }()
 
 	return &harness{conns: conns, pool: provider(t, TypeContainerd, "", conns), address: listener.Addr().String()}
 }
@@ -453,33 +453,43 @@ func TestPool_NodeLeavingMidRun(t *testing.T) {
 }
 
 // A node registering with workloads the server has no use for is told to
-// release them, and does; the rest it keeps.
-func TestPool_UnwantedWorkloadsAreReleased(t *testing.T) {
-	unwanted := func(_ context.Context, held []*agentrpc.Held) []string {
-		var out []string
+// release them, and with ones past a drain deadline to cancel them, and does;
+// the rest it keeps running. One it cannot cancel, named first, does not stop
+// the others.
+func TestPool_AnswersAreApplied(t *testing.T) {
+	answer := func(_ context.Context, report *agentrpc.NodeRegisterRequest) *agentrpc.NodeRegisterResponse {
+		out := &agentrpc.NodeRegisterResponse{Cancel: []string{"gone"}}
 
-		for _, h := range held {
-			if strings.HasPrefix(h.GetExecutionId(), "old-") {
-				out = append(out, h.GetExecutionId())
+		for _, h := range report.GetHeld() {
+			switch id := h.GetExecutionId(); {
+			case strings.HasPrefix(id, "old-"):
+				out.Release = append(out.Release, id)
+			case strings.HasPrefix(id, "late-"):
+				out.Cancel = append(out.Cancel, id)
 			}
 		}
 
 		return out
 	}
 
-	h := newHarness(t, unwanted)
+	h := newHarness(t, answer)
 	exec := &executortest.Fake{}
 
-	for _, id := range []string{"old-1", "kept"} {
+	for _, id := range []string{"old-1", "late-1", "kept"} {
 		_ = exec.Submit(t.Context(), id, &agentrpc.Workload{})
 	}
 
 	h.join(t, "box1", 4096, exec)
 
 	testkit.Eventually(t, 5*time.Second, "old-1 to be released", func() bool { return exec.Workload("old-1") == nil })
+	testkit.Eventually(t, 5*time.Second, "late-1 to be cancelled", func() bool {
+		st, err := exec.Status(t.Context(), "late-1")
 
-	if exec.Workload("kept") == nil {
-		t.Error("a wanted workload was released")
+		return err == nil && st.GetState() == string(execution.StateCancelled)
+	})
+
+	if st, err := exec.Status(t.Context(), "kept"); err != nil || st.GetState() != string(execution.StateRunning) {
+		t.Errorf("kept = %v, %v; want it still running", st, err)
 	}
 }
 

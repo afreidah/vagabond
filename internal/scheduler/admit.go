@@ -36,6 +36,7 @@ var checks = []struct {
 	{ReasonCostPolicy, checkCost},
 
 	{ReasonProviderDisabled, checkEnabled},
+	{ReasonNodeDisabled, checkNodeEnabled},
 	{ReasonUnhealthy, checkHealthy},
 
 	{ReasonDriverUnsupported, checkDriver},
@@ -98,10 +99,11 @@ func admitProvider(req *Request, in *Input) ([]Candidate, *Rejection) {
 	for i := range in.Capabilities.Members {
 		member := &in.Capabilities.Members[i]
 
-		// The node's snapshot and labels, with the provider's quota, tags and health
+		// The node's snapshot, labels and operator state, with the provider's quota, tags and health
 		as := *in
 		as.Capabilities = member.Capabilities
 		as.Labels = member.Labels
+		as.NodeDisabled = member.Disabled
 
 		rejection := admitOne(req, &as)
 		if rejection == nil {

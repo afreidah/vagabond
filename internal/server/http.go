@@ -308,6 +308,22 @@ func count(r *http.Request, name string, def int64) (int64, error) {
 	return n, nil
 }
 
+// duration parses ?name= as a duration of at least zero, such as 90m, answering
+// 400 for anything else, and def when it is absent.
+func duration(r *http.Request, name string, def time.Duration) (time.Duration, error) {
+	raw := r.URL.Query().Get(name)
+	if raw == "" {
+		return def, nil
+	}
+
+	d, err := job.Duration(raw).Std()
+	if err != nil {
+		return 0, badRequest(fmt.Errorf("%s: %w", name, err))
+	}
+
+	return d, nil
+}
+
 // executionID parses the {id} path value, answering 400 for one that is not an
 // execution ID.
 func executionID(r *http.Request) (execution.ID, error) {

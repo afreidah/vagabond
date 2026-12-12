@@ -249,6 +249,7 @@ type Billed struct {
 // millicores and Memory MiB, what the agent may use; UsedCPU and UsedMemory
 // are what its running workloads take, and Executions how many there are, as
 // the agent last reported. Executors names what it runs workloads with.
+// Disabled is set when an operator turned it off through the API.
 type NodeListStub struct {
 	Name         string
 	Pool         string
@@ -263,7 +264,12 @@ type NodeListStub struct {
 	Version      string
 	Executions   int
 	Connected    time.Time
+	Disabled     *Disabled `json:",omitempty"`
 }
+
+// DefaultDrainDeadline is how long a drain leaves a node's workloads to
+// finish when it names no deadline.
+const DefaultDrainDeadline = time.Hour
 
 // -------------------------------------------------------------------------
 // PROVIDERS
@@ -285,17 +291,20 @@ type ProviderListStub struct {
 	Name     string
 	Tier     int
 	Enabled  bool
-	Disabled *ProviderDisabled `json:",omitempty"`
+	Disabled *Disabled `json:",omitempty"`
 	Healthy  bool
 	Pools    []ProviderPool
 }
 
-// ProviderDisabled is when an operator turned a provider off through the API,
-// and who: the name of their token or, on a server without tokens, the common
-// name on their client certificate, empty when they presented neither.
-type ProviderDisabled struct {
-	At time.Time
-	By string
+// Disabled is when an operator turned a provider or a node off through the
+// API, and who: the name of their token or, on a server without tokens, the
+// common name on their client certificate, empty when they presented neither.
+// Deadline is set on a drained node: workloads still running on it then are
+// stopped.
+type Disabled struct {
+	At       time.Time
+	By       string
+	Deadline *time.Time `json:",omitempty"`
 }
 
 // ProviderPool is one budget, with Used and Limit in Unit, the unit its meter

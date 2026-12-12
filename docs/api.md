@@ -16,8 +16,10 @@ through the routes below.
 [configuration](configuration.md#server-block).
 
 **Field names:** the Go field names of the types in `internal/api`, untagged,
-so keys are `PascalCase` (`DispatchID`, `JobVersion`). Only `Health.StoreError`,
-`Error.Diagnostics` and `Diagnostic.Range` are omitted when empty; every other
+so keys are `PascalCase` (`DispatchID`, `JobVersion`). Only these are omitted
+when empty: `NextLaunch` on a register response, a job and a plan;
+`Job.Periodic`; `Disabled` on a provider and a node, and its `Deadline`;
+`Health.StoreError`; `Error.Diagnostics`; and `Diagnostic.Range`. Every other
 field is always present: unset strings as `""`, numbers as `0`, and unset
 times, lists and maps as `null`.
 
@@ -57,9 +59,9 @@ logs carries `token`, the token's name.
 ## Namespaces
 
 Routes that read or write jobs take `?namespace=<name>`. Routes addressed by a
-dispatch or execution ID, `/v1/nodes`, the provider routes, `/v1/health` and
+dispatch or execution ID, the node and provider routes, `/v1/health` and
 `/.well-known/jwks.json` ignore it: IDs are unique across namespaces, and
-providers and signing keys belong to none.
+nodes, providers and signing keys belong to none.
 
 | Route | Namespace used |
 |---|---|
@@ -138,6 +140,7 @@ unreachable. Routes that do not touch it keep working:
 | `POST /v1/jobs/run`, `POST /v1/job/{name}/dispatch` | 503, the dispatch record cannot be written |
 | All other job, dispatch and execution routes | 503 |
 | `GET /v1/nodes` | 200, held in server memory |
+| `POST /v1/node/{name}/disable`, `/enable`, `/drain` | 503, the change cannot be written |
 | `GET /v1/providers` | 200, usage from the last snapshot |
 | `POST /v1/provider/{name}/disable`, `/enable` | 503, the change cannot be written |
 | `GET /v1/health` | 503 with `Store: "unreachable"` |
@@ -165,6 +168,9 @@ What happens to dispatches already running: [dispatch](dispatch.md).
 | `GET` | `/v1/execution/{id}/logs` | read | [Read execution logs](#read-execution-logs) |
 | `DELETE` | `/v1/execution/{id}` | write | [Cancel an execution](#cancel-an-execution) |
 | `GET` | `/v1/nodes` | any token | [List nodes](#list-nodes) |
+| `POST` | `/v1/node/{name}/disable` | management | [Disable a node](#disable-and-enable-a-node) |
+| `POST` | `/v1/node/{name}/enable` | management | [Enable a node](#disable-and-enable-a-node) |
+| `POST` | `/v1/node/{name}/drain` | management | [Drain a node](#drain-a-node) |
 | `GET` | `/v1/providers` | any token | [List providers](#list-providers) |
 | `POST` | `/v1/provider/{name}/disable` | management | [Disable a provider](#disable-and-enable-a-provider) |
 | `POST` | `/v1/provider/{name}/enable` | management | [Enable a provider](#disable-and-enable-a-provider) |
@@ -942,7 +948,12 @@ Response, `[]NodeListStub`:
     "Executors": [ "containerd", "firecracker" ],
     "Version": "0.4.0",
     "Executions": 2,
-    "Connected": "2026-09-28T09:00:12Z"
+    "Connected": "2026-09-28T09:00:12Z",
+    "Disabled": {
+      "At": "2026-09-28T09:30:00Z",
+      "By": "alice",
+      "Deadline": "2026-09-28T10:30:00Z"
+    }
   }
 ]
 ```
@@ -961,11 +972,85 @@ Response, `[]NodeListStub`:
 | `Version` | Agent version |
 | `Executions` | Workloads running on the node, as last reported |
 | `Connected` | When the current connection was established |
+| `Disabled` | Set only when an operator [disabled](#disable-and-enable-a-node) or [drained](#drain-a-node) the node: `At` and `By` as on a [provider](#list-providers), and `Deadline`, set by a drain, when workloads still running are cancelled |
 
 Errors: none specific; the route does not touch the store.
 
 ```bash
 curl -s http://127.0.0.1:4747/v1/nodes
+```
+
+### Disable and enable a node
+
+`POST /v1/node/{name}/disable`, `POST /v1/node/{name}/enable`
+
+Disabling stops new work going to an agent node. Admission rejects the node as
+`node-disabled`, in plans and in dispatches, including the retries of
+dispatches already running; the rest of its pool still takes work. Workloads
+already running on it are left to finish. Enabling it lets new work go there
+again and ends a [drain](#drain-a-node).
+
+The node must be connected to this server. The change is written to the store
+under the node's name, so it survives the agent reconnecting and the server
+restarting, and applies to every server sharing the store: this one before
+answering, the others within 5 seconds.
+
+| Parameter | In | Description |
+|---|---|---|
+| `name` | path | Node name |
+
+No body. `At` and `By` are as for a [provider](#disable-and-enable-a-provider).
+Disabling a node that is already disabled keeps its first `At` and `By`, and
+any drain's `Deadline`.
+
+Response: the node's [`NodeListStub`](#list-nodes) after the change.
+
+| Status | When |
+|---|---|
+| 403 | On a server with tokens, the token is not a management token |
+| 404 | No node named `name` is connected to this server |
+| 503 | The store is unreachable; nothing changed |
+
+Each change is logged at `info` as `node disabled` or `node enabled`, with the
+node and `by`.
+
+```bash
+curl -s -X POST http://127.0.0.1:4747/v1/node/rack-01/disable
+curl -s -X POST http://127.0.0.1:4747/v1/node/rack-01/enable
+```
+
+### Drain a node
+
+`POST /v1/node/{name}/drain`
+
+Disables the node as [disable](#disable-and-enable-a-node) does and sets
+`Deadline` to `deadline` after the request. From then on, the answer to each of
+the node's reports, every 10 seconds, names the workloads to cancel: those
+whose executions have not ended and were not released. A cancelled workload
+ends `cancelled`, which the server takes as the provider giving no answer, so
+its job takes its next attempt elsewhere when its
+[`retry`](job-specification.md#retry-block) block sets `reroute = true`.
+
+| Parameter | In | Description |
+|---|---|---|
+| `name` | path | Node name |
+| `deadline` | query | How long the node's workloads have to finish, a Go duration such as `30m`. Default `1h`; `0` cancels them at the next report |
+
+Draining a node again replaces `Deadline` and keeps the first `At` and `By`.
+
+Response: the node's [`NodeListStub`](#list-nodes) after the change.
+
+| Status | When |
+|---|---|
+| 400 | `deadline` does not parse or is negative |
+| 403 | On a server with tokens, the token is not a management token |
+| 404 | No node named `name` is connected to this server |
+| 503 | The store is unreachable; nothing changed |
+
+Logged at `info` as `node drained`, with the node, `by` and `deadline`.
+
+```bash
+curl -s -X POST 'http://127.0.0.1:4747/v1/node/rack-01/drain?deadline=30m'
 ```
 
 ## Providers
@@ -1407,6 +1492,9 @@ client retries: a connection failure, or one of those four statuses.
 | `FollowLogs(ctx, id, offset, w)` | `GET /v1/execution/{id}/logs?follow=true&offset=`, copied to `w` as `Logs` does until the server ends the response. An error means it broke |
 | `Cancel(ctx, id)` | `DELETE /v1/execution/{id}` |
 | `Nodes(ctx)` | `GET /v1/nodes` |
+| `DisableNode(ctx, name)` | `POST /v1/node/{name}/disable` |
+| `EnableNode(ctx, name)` | `POST /v1/node/{name}/enable` |
+| `DrainNode(ctx, name, deadline)` | `POST /v1/node/{name}/drain?deadline=` |
 | `Providers(ctx)` | `GET /v1/providers` |
 | `DisableProvider(ctx, name)` | `POST /v1/provider/{name}/disable` |
 | `EnableProvider(ctx, name)` | `POST /v1/provider/{name}/enable` |

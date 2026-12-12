@@ -563,7 +563,7 @@ token "ci" {
 |---|---|---|---|---|
 | label | string | yes | | Token name; unique. Logs and a disabled provider's `By` show it, never the secret |
 | `credentials` | block | yes | | Where the secret comes from: [`credentials` block](#credentials-block) |
-| `management` | bool | no | `false` | Every access in every namespace, and the provider routes that change state |
+| `management` | bool | no | `false` | Every access in every namespace, and the routes that turn providers and nodes off and on, drain a node, and collect garbage |
 | `namespace` | block, repeatable | unless `management` | | A namespace the token acts in |
 
 ### `namespace` block in a token

@@ -152,6 +152,9 @@ func TestAuth_EveryRouteChecksItsNamespace(t *testing.T) {
 		{http.MethodDelete, "/v1/execution/" + exec, nil},
 		{http.MethodPost, "/v1/provider/fn/disable", nil},
 		{http.MethodPost, "/v1/provider/fn/enable", nil},
+		{http.MethodPost, "/v1/node/box1/disable", nil},
+		{http.MethodPost, "/v1/node/box1/enable", nil},
+		{http.MethodPost, "/v1/node/box1/drain", nil},
 		{http.MethodPost, "/v1/system/gc", nil},
 	}
 

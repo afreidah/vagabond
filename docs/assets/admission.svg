@@ -39,7 +39,7 @@
       <text x="310" y="104" class="micro">1 · POLICY</text>
       <g class="small"><text x="310" y="148">allowlist</text><text x="310" y="172">cost</text></g>
       <text x="500" y="104" class="micro">2 · AVAILABILITY</text>
-      <g class="small"><text x="500" y="148">enabled</text><text x="500" y="172">healthy</text></g>
+      <g class="small"><text x="500" y="148">enabled</text><text x="500" y="172">node enabled</text><text x="500" y="196">healthy</text></g>
       <text x="690" y="104" class="micro">3 · MISMATCH</text>
       <g class="small"><text x="690" y="128">driver</text><text x="690" y="146">arch</text><text x="690" y="164">image</text><text x="690" y="182">network</text><text x="690" y="200">vault</text><text x="690" y="218">files</text><text x="690" y="236">resources</text><text x="690" y="254">duration</text><text x="690" y="272">attribute</text><text x="690" y="290">constraint</text></g>
       <text x="880" y="104" class="micro">4 · CAPACITY</text>

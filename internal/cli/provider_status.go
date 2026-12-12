@@ -235,7 +235,7 @@ func providerDetail(p *api.ProviderListStub) string {
 // disabledHow says what turned a provider off: its configuration when d is
 // nil, otherwise an operator through the API, at a time and, when their
 // certificate gave one, under a name.
-func disabledHow(d *api.ProviderDisabled) string {
+func disabledHow(d *api.Disabled) string {
 	switch {
 	case d == nil:
 		return "in configuration"

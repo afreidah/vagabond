@@ -8,10 +8,12 @@ import (
 	"time"
 )
 
-type DisabledProvider struct {
-	Name       string
-	DisabledAt time.Time
-	DisabledBy string
+type Disabled struct {
+	Name          string
+	DisabledAt    time.Time
+	DisabledBy    string
+	Kind          string
+	DrainDeadline *time.Time
 }
 
 type Dispatch struct {

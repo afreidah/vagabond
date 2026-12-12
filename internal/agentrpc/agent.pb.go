@@ -313,9 +313,12 @@ func (x *Resources) GetMemory() int64 {
 // NodeRegisterResponse's release lists the held workloads the server has no
 // unreleased execution for, which the agent deletes. Empty when the server
 // cannot tell, so a server that cannot read its records never empties a node.
+// cancel lists the workloads whose executions had not ended when the node's
+// drain deadline passed, which the agent stops unless they have ended since.
 type NodeRegisterResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Release       []string               `protobuf:"bytes,1,rep,name=release,proto3" json:"release,omitempty"`
+	Cancel        []string               `protobuf:"bytes,2,rep,name=cancel,proto3" json:"cancel,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -353,6 +356,13 @@ func (*NodeRegisterResponse) Descriptor() ([]byte, []int) {
 func (x *NodeRegisterResponse) GetRelease() []string {
 	if x != nil {
 		return x.Release
+	}
+	return nil
+}
+
+func (x *NodeRegisterResponse) GetCancel() []string {
+	if x != nil {
+		return x.Cancel
 	}
 	return nil
 }
@@ -984,9 +994,10 @@ const file_internal_agentrpc_agent_proto_rawDesc = "" +
 	"\arunning\x18\x03 \x01(\bR\arunning\"5\n" +
 	"\tResources\x12\x10\n" +
 	"\x03cpu\x18\x01 \x01(\x03R\x03cpu\x12\x16\n" +
-	"\x06memory\x18\x02 \x01(\x03R\x06memory\"0\n" +
+	"\x06memory\x18\x02 \x01(\x03R\x06memory\"H\n" +
 	"\x14NodeRegisterResponse\x12\x18\n" +
-	"\arelease\x18\x01 \x03(\tR\arelease\"\xd3\x03\n" +
+	"\arelease\x18\x01 \x03(\tR\arelease\x12\x16\n" +
+	"\x06cancel\x18\x02 \x03(\tR\x06cancel\"\xd3\x03\n" +
 	"\bWorkload\x12\x14\n" +
 	"\x05image\x18\x01 \x01(\tR\x05image\x12\x18\n" +
 	"\acommand\x18\x02 \x03(\tR\acommand\x12\x12\n" +

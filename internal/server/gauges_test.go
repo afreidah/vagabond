@@ -57,7 +57,7 @@ func TestGauges_Nodes(t *testing.T) {
 	tel := telemetry.Of(slog.New(slog.DiscardHandler), nil)
 
 	reg, led := configured(t, `provider "homelab" { type = "containerd" }`, registry.WithNodes(conns))
-	srv := New(reg, led, memory.NewExecutions(), memory.NewJobs(), memory.NewProviders(), tel, WithNodes(conns))
+	srv := New(reg, led, memory.NewExecutions(), memory.NewJobs(), memory.NewDisabled(), tel, WithNodes(conns))
 
 	agents := serveOn(t, srv, testkit.Loopback(t))
 	agents.connect(t, "box1", finishing())

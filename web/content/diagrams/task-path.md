@@ -22,7 +22,7 @@ window.vagabondDiagram = {
     '    BEGIN -->|dispatch ID returned| TASK{Next task}:::decision',
     '',
     '    TASK -->|lease taken| LEASELOST[ErrLeaseLost<br>no ending written]:::reject',
-    '    TASK -->|in declaration order| ADMIT[Admission<br>15 checks]:::filter',
+    '    TASK -->|in declaration order| ADMIT[Admission<br>16 checks]:::filter',
     '    ADMIT -->|no candidates| NOCAND[ErrNoCandidates]:::reject',
     '    ADMIT -->|candidates| RANK[Ranking<br>tier and score]:::process',
     '    RANK --> CAND{Next ranked<br>candidate?}:::decision',
@@ -109,7 +109,7 @@ window.vagabondDiagram = {
     ADMIT: {
       title: 'Admission',
       badge: 'filter', badgeText: 'scheduler',
-      body: '<p><code>RunTask</code> builds the request, evaluating the driver config&rsquo;s image against the metadata, re-reads quota usage from the store, then calls <code>scheduler.Admit</code>: 15 checks in 4 tiers (policy, availability, mismatch, capacity) against every configured provider. A failed usage read keeps the last snapshot; the reservation is what enforces the limit.</p><p>It is the same <code>Admit</code> and <code>Rank</code> that <code>job plan</code> calls, so a plan and a run cannot drift apart. Each task is admitted when it runs, against what earlier tasks charged.</p><p><a href="../admission/">Admission and ranking diagram &rarr;</a></p>'
+      body: '<p><code>RunTask</code> builds the request, evaluating the driver config&rsquo;s image against the metadata, re-reads quota usage from the store, then calls <code>scheduler.Admit</code>: 16 checks in 4 tiers (policy, availability, mismatch, capacity) against every configured provider. A failed usage read keeps the last snapshot; the reservation is what enforces the limit.</p><p>It is the same <code>Admit</code> and <code>Rank</code> that <code>job plan</code> calls, so a plan and a run cannot drift apart. Each task is admitted when it runs, against what earlier tasks charged.</p><p><a href="../admission/">Admission and ranking diagram &rarr;</a></p>'
     },
     NOCAND: {
       title: 'ErrNoCandidates',
@@ -164,7 +164,7 @@ window.vagabondDiagram = {
     WATCH: {
       title: 'Watch',
       badge: 'process', badgeText: 'status poll',
-      body: '<p><code>watch</code> sleeps, then calls <code>Status</code>: 2s doubling to a 15s ceiling, so polls land 2s, 6s, 14s and 29s after submission, then every 15s. A state is written only when it changes, and the terminal one by collect, with the output. Each call has a 30s timeout; one that runs out is an <code>infrastructure</code> failure. Dispatch sets no deadline on the run itself; the provider enforces the task&rsquo;s timeout and reports <code>failed</code>.</p><p>A failed <code>Status</code> call records the execution <code>lost</code> with its failure class and answers the attempt at once, so the task can reroute. The work may still be running, so it is not cancelled: the runner keeps polling until a terminal state, which is collected with its result. One the provider no longer knows, an unknown not classified <code>infrastructure</code>, is <code>failed</code> at once and charged for the time it was seen running. One whose <code>Status</code> still fails after 24 hours lost (<code>LostGracePeriod</code>) is <code>failed</code> and charged as reserved. A <code>Status</code> that itself reports <code>lost</code>, as a pool does for a node gone less than 5 minutes, is recorded without answering; the first <code>Status</code> failure after it answers.</p><p>Dispatch never streams output; a client follows it from the provider through the server.</p><p><a href="../execution-states/">Execution states diagram &rarr;</a><br><a href="../live-output/">Live output diagram &rarr;</a></p>'
+      body: '<p><code>watch</code> sleeps, then calls <code>Status</code>: 2s doubling to a 15s ceiling, so polls land 2s, 6s, 14s and 29s after submission, then every 15s. A state is written only when it changes, and the terminal one by collect, with the output. Each call has a 30s timeout; one that runs out is an <code>infrastructure</code> failure. Dispatch sets no deadline on the run itself; the provider enforces the task&rsquo;s timeout and reports <code>failed</code>.</p><p>A failed <code>Status</code> call records the execution <code>lost</code> with its failure class and answers the attempt at once, so the task can reroute. The work may still be running, so it is not cancelled: the runner keeps polling until a terminal state, which is collected with its result. One the provider no longer knows, an unknown not classified <code>infrastructure</code>, is <code>failed</code> at once and charged for the time it was seen running. One whose <code>Status</code> still fails after 24 hours lost (<code>LostGracePeriod</code>) is <code>failed</code> and charged as reserved. A <code>Status</code> that itself reports <code>lost</code> is recorded without answering; the first <code>Status</code> failure after it answers.</p><p>Dispatch never streams output; a client follows it from the provider through the server.</p><p><a href="../execution-states/">Execution states diagram &rarr;</a><br><a href="../live-output/">Live output diagram &rarr;</a></p>'
     },
     CANCEL: {
       title: 'Cancel',

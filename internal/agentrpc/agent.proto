@@ -73,8 +73,11 @@ message Resources {
 // NodeRegisterResponse's release lists the held workloads the server has no
 // unreleased execution for, which the agent deletes. Empty when the server
 // cannot tell, so a server that cannot read its records never empties a node.
+// cancel lists the workloads whose executions had not ended when the node's
+// drain deadline passed, which the agent stops unless they have ended since.
 message NodeRegisterResponse {
   repeated string release = 1;
+  repeated string cancel = 2;
 }
 
 // -----------------------------------------------------------------------------

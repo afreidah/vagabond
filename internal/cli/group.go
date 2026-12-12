@@ -40,11 +40,20 @@ Usage: vagabond job <subcommand> [options] [args]
 Usage: vagabond node <subcommand> [options] [args]
 
   Read the nodes connected to a server: the machines running vagabond agent,
-  which the server sends workloads to.
+  which the server sends workloads to. Take one out of service and put it back.
 
   List the connected nodes:
 
       $ vagabond node status
+
+  Stop new work going to a node, and let it go there again:
+
+      $ vagabond node disable box1
+      $ vagabond node enable box1
+
+  Stop new work going to a node, and its workloads after half an hour:
+
+      $ vagabond node drain -deadline 30m box1
 
   Please see the individual subcommand help for detailed usage information.
 `

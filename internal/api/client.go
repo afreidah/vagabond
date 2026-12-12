@@ -344,6 +344,26 @@ func (c *Client) Nodes(ctx context.Context) ([]NodeListStub, error) {
 	return *nodes, nil
 }
 
+// DisableNode stops new work going to a node connected to this server, on
+// every server sharing the store, and answers with the node as it now stands.
+func (c *Client) DisableNode(ctx context.Context, name string) (*NodeListStub, error) {
+	return call[NodeListStub](ctx, c, http.MethodPost, nodePath(name)+"/disable", nil, nil)
+}
+
+// EnableNode lets new work go to a node an operator disabled, ending any
+// drain, and answers with the node as it now stands.
+func (c *Client) EnableNode(ctx context.Context, name string) (*NodeListStub, error) {
+	return call[NodeListStub](ctx, c, http.MethodPost, nodePath(name)+"/enable", nil, nil)
+}
+
+// DrainNode disables a node and has the workloads still running on it after
+// deadline cancelled, and answers with the node as it now stands.
+func (c *Client) DrainNode(ctx context.Context, name string, deadline time.Duration) (*NodeListStub, error) {
+	query := url.Values{"deadline": {deadline.String()}}
+
+	return call[NodeListStub](ctx, c, http.MethodPost, nodePath(name)+"/drain", query, nil)
+}
+
 // -------------------------------------------------------------------------
 // PROVIDERS
 // -------------------------------------------------------------------------
@@ -539,4 +559,9 @@ func executionPath(id string) string {
 // providerPath is the route of one configured provider.
 func providerPath(name string) string {
 	return "/v1/provider/" + url.PathEscape(name)
+}
+
+// nodePath is the route of one connected node.
+func nodePath(name string) string {
+	return "/v1/node/" + url.PathEscape(name)
 }

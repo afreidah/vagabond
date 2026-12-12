@@ -29,7 +29,7 @@ Interactive version, with notes on each loop:
 |---|---|---|---|---|
 | [Capability refresh](#capability-refresh) | 1m | Yes, before serving | Every provider's `Capabilities` but a `containerd` or `firecracker` one's, read live | Provider marked unhealthy, warn |
 | [Usage snapshot refresh](#usage-snapshot-refresh) | 15s | Yes, required | Store: quota usage and reservations | Last snapshot kept, warn |
-| [Disabled provider read](#disabled-provider-read) | 5s | Yes, before serving | Store: `disabled_providers` | Last set kept, warn |
+| [Disabled provider and node read](#disabled-provider-and-node-read) | 5s | Yes, before serving | Store: `disabled` | Last set kept, warn |
 | [Reservation reaper](#reservation-reaper) | 5m | Yes, before serving | Store: reservations over 1h old and their execution records | Reservation kept, warn |
 | [Dispatch claim](#dispatch-claim) | 30s | Yes, before serving | Store: dispatches not done with a lapsed lease | Warn, retried next tick |
 | [Garbage collection](#garbage-collection) | 1h, and on `POST /v1/system/gc` | No | Store: output of executions that ended over `log_retention` ago; dispatches done over `execution_retention` ago, with their executions | Warn, retried next tick |
@@ -124,26 +124,31 @@ current period, so plans see what every server has charged.
 
 **Logs:** warn `upkeep task failed` with `task=refreshing quota usage`.
 
-### Disabled provider read
+### Disabled provider and node read
 
-Re-reads which providers operators turned off with
-[`provider disable`](cli.md#provider-disable-and-provider-enable), so this
-server rejects a provider that another server sharing the store disabled.
+Re-reads which providers and agent nodes operators turned off with
+[`provider disable`](cli.md#provider-disable-and-provider-enable),
+[`node disable`](cli.md#node-disable-and-node-enable) or
+[`node drain`](cli.md#node-drain), so this server rejects a provider or node
+that another server sharing the store disabled, and cancels what a drain
+another server took overran.
 
 | | |
 |---|---|
 | Interval | 5s |
 | At startup | Once, before serving and before the dispatch claim |
-| Also | After every `disable` or `enable` this server takes, before it answers |
-| Touches | Store: `disabled_providers` ([Database](database.md#disabled_providers)) |
+| Also | After every `disable`, `enable` or `drain` this server takes, before it answers |
+| Touches | Store: `disabled` ([Database](database.md#disabled)) |
 
-- The whole table is read and replaces the set admission reads.
-- A failed read keeps the last set, so a provider stays as it was until the
-  store answers. A server that could not read it at startup starts with none
-  disabled and catches up at the next tick.
+- The whole table is read and replaces the set admission and the answers to
+  agent reports read.
+- A failed read keeps the last set, so a provider or node stays as it was
+  until the store answers. A server that could not read it at startup starts
+  with none disabled and catches up at the next tick.
 - Under `-dev` the set is in memory and only this server sees it.
 
-**Logs:** warn `upkeep task failed` with `task=reading disabled providers`.
+**Logs:** warn `upkeep task failed` with
+`task=reading disabled providers and nodes`.
 
 ### Signing key refresh
 

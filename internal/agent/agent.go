@@ -166,9 +166,9 @@ func (a *Agent) connect(ctx context.Context) error {
 }
 
 // register reports the node and every workload it holds to the server, then
-// releases the workloads the server answers it has no use for. Sent once on
-// connecting and again on every change, so the server's view of what is
-// placed where, and how much room is left, follows the node's.
+// does what the server answers. Sent once on connecting and again on every
+// change, so the server's view of what is placed where, and how much room is
+// left, follows the node's.
 func (a *Agent) register(ctx context.Context, session *agentrpc.Session, local *executions) error {
 	held, err := a.exec.Held(ctx)
 	if err != nil {
@@ -189,6 +189,15 @@ func (a *Agent) register(ctx context.Context, session *agentrpc.Session, local *
 		return fmt.Errorf("registering: %w", err)
 	}
 
+	a.apply(ctx, local, answer)
+
+	return nil
+}
+
+// apply releases the workloads the server has no use for and stops those
+// still running past the node's drain deadline. One that fails is logged; the
+// server names it again on the next report.
+func (a *Agent) apply(ctx context.Context, local *executions, answer *agentrpc.NodeRegisterResponse) {
 	// Released as the server would, so the next report shows the room free.
 	for _, id := range answer.GetRelease() {
 		if _, err := local.Release(ctx, &agentrpc.ExecutionRequest{ExecutionId: id}); err != nil {
@@ -200,5 +209,15 @@ func (a *Agent) register(ctx context.Context, session *agentrpc.Session, local *
 		a.tel.InfoContext(ctx, "released a workload the server has no use for", "execution_id", id)
 	}
 
-	return nil
+	// Stopped so their jobs can run elsewhere; one that ended first keeps its outcome.
+	for _, id := range answer.GetCancel() {
+		stopped, err := local.stop(ctx, id)
+
+		switch {
+		case err != nil:
+			a.tel.WarnContext(ctx, "cancelling a workload past its node's drain deadline failed", "execution_id", id, "error", err)
+		case stopped:
+			a.tel.InfoContext(ctx, "cancelled a workload past its node's drain deadline", "execution_id", id)
+		}
+	}
 }

@@ -130,7 +130,6 @@ type harness struct {
 	url        string
 	jobs       *memory.Jobs
 	executions *memory.Executions
-	providers  *memory.Providers
 	box        *plugin.FakeContainerProvider
 	token      string
 }
@@ -215,9 +214,8 @@ func loggedHarness(t *testing.T, tel *telemetry.Telemetry, opts ...Option) *harn
 	reg, led := fixtures(t)
 	jobStore := memory.NewJobs()
 	executions := memory.NewExecutions()
-	providers := memory.NewProviders()
 
-	s := New(reg, led, executions, jobStore, providers, tel, opts...)
+	s := New(reg, led, executions, jobStore, memory.NewDisabled(), tel, opts...)
 	s.followPoll = 10 * time.Millisecond
 
 	srv := httptest.NewServer(s.Handler())
@@ -226,7 +224,7 @@ func loggedHarness(t *testing.T, tel *telemetry.Telemetry, opts ...Option) *harn
 	box, _ := reg.Provider("box")
 
 	return &harness{
-		url: srv.URL, jobs: jobStore, executions: executions, providers: providers,
+		url: srv.URL, jobs: jobStore, executions: executions,
 		box: box.(*plugin.FakeContainerProvider),
 	}
 }
@@ -554,7 +552,7 @@ func TestCancel_UnrecordableRequestFails(t *testing.T) {
 		t.Fatalf("Create() = %v", err)
 	}
 
-	srv := httptest.NewServer(New(reg, led, executions, memory.NewJobs(), memory.NewProviders(), nil).Handler())
+	srv := httptest.NewServer(New(reg, led, executions, memory.NewJobs(), memory.NewDisabled(), nil).Handler())
 	t.Cleanup(srv.Close)
 
 	h := &harness{url: srv.URL}
@@ -601,7 +599,7 @@ func TestCancelDispatch_AsksItsHolder(t *testing.T) {
 		t.Fatalf("CreateDispatch() = %v", err)
 	}
 
-	srv := httptest.NewServer(New(reg, led, executions, memory.NewJobs(), memory.NewProviders(), nil).Handler())
+	srv := httptest.NewServer(New(reg, led, executions, memory.NewJobs(), memory.NewDisabled(), nil).Handler())
 	t.Cleanup(srv.Close)
 
 	h := &harness{url: srv.URL}
@@ -898,10 +896,15 @@ func TestNamespace_Undeclared(t *testing.T) {
 // -------------------------------------------------------------------------
 
 // downStore is a memory store that cannot be reached: every dispatch it is
-// asked to record, every collection, and every ping, fails as the Postgres
-// store does.
+// asked to record, every execution read, every collection, and every ping,
+// fails as the Postgres store does.
 type downStore struct {
 	*memory.Executions
+}
+
+// Get fails, as a read from an unreachable store does.
+func (downStore) Get(context.Context, execution.ID) (*execution.Record, error) {
+	return nil, fmt.Errorf("get: %w", state.ErrUnavailable)
 }
 
 // CreateDispatch fails, as a write to an unreachable store does.
@@ -924,7 +927,7 @@ func (downStore) Ping(context.Context) error {
 func TestStoreOutage_RefusesNewWork(t *testing.T) {
 	reg, led := fixtures(t)
 	srv := httptest.NewServer(New(reg, led, downStore{memory.NewExecutions()}, memory.NewJobs(),
-		memory.NewProviders(), nil).Handler())
+		memory.NewDisabled(), nil).Handler())
 	t.Cleanup(srv.Close)
 
 	h := &harness{url: srv.URL}
@@ -997,7 +1000,7 @@ func TestServeListener_ResumesAnAbandonedDispatch(t *testing.T) {
 	}
 
 	listener := testkit.Loopback(t)
-	srv := New(reg, led, executions, memory.NewJobs(), memory.NewProviders(), nil)
+	srv := New(reg, led, executions, memory.NewJobs(), memory.NewDisabled(), nil)
 
 	serveCtx, stop := context.WithCancel(ctx)
 	defer stop()
@@ -1025,14 +1028,15 @@ func TestServeListener_StopsOnCancel(t *testing.T) {
 	listener := testkit.Loopback(t)
 
 	reg, led := fixtures(t)
-	providers := memory.NewProviders()
+	disabled := memory.NewDisabled()
 
 	// Disabled in the store before the server starts, so only that first read tells the registry
-	if err := providers.DisableProvider(t.Context(), "box", state.Disabled{At: time.Now()}); err != nil {
-		t.Fatalf("DisableProvider() = %v", err)
+	box := state.Ref{Kind: state.KindProvider, Name: "box"}
+	if err := disabled.Disable(t.Context(), box, state.Disabled{At: time.Now()}); err != nil {
+		t.Fatalf("Disable() = %v", err)
 	}
 
-	srv := New(reg, led, memory.NewExecutions(), memory.NewJobs(), providers, nil)
+	srv := New(reg, led, memory.NewExecutions(), memory.NewJobs(), disabled, nil)
 
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)

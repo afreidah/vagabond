@@ -29,7 +29,7 @@ func TestChecks_OrderVocabularyAndTransience(t *testing.T) {
 		transient bool
 	}{
 		{"not-allowlisted", false}, {"cost-policy", false},
-		{"provider-disabled", true}, {"provider-unhealthy", true},
+		{"provider-disabled", true}, {"node-disabled", true}, {"provider-unhealthy", true},
 		{"driver-unsupported", false}, {"arch-unsupported", false}, {"image-unsupported", false},
 		{"network-unsupported", false}, {"vault-unsupported", false}, {"files-unsupported", false},
 		{"resources-exceeded", false}, {"duration-exceeded", false},

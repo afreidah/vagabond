@@ -51,21 +51,22 @@ func meteredInput(t *testing.T, usage quota.PoolUsage) *scheduler.Input {
 	}
 }
 
-// downProviders is a disabled provider store that cannot be reached.
-type downProviders struct{}
+// downDisabled is a store of disabled providers and nodes that cannot be
+// reached.
+type downDisabled struct{}
 
-// DisableProvider fails, as a write to an unreachable store does.
-func (downProviders) DisableProvider(context.Context, string, state.Disabled) error {
+// Disable fails, as a write to an unreachable store does.
+func (downDisabled) Disable(context.Context, state.Ref, state.Disabled) error {
 	return state.ErrUnavailable
 }
 
-// EnableProvider fails, as a write to an unreachable store does.
-func (downProviders) EnableProvider(context.Context, string) error {
+// Enable fails, as a write to an unreachable store does.
+func (downDisabled) Enable(context.Context, state.Ref) error {
 	return state.ErrUnavailable
 }
 
-// DisabledProviders fails, as a read from an unreachable store does.
-func (downProviders) DisabledProviders(context.Context) (map[string]state.Disabled, error) {
+// Disabled fails, as a read from an unreachable store does.
+func (downDisabled) Disabled(context.Context) (map[state.Ref]state.Disabled, error) {
 	return nil, state.ErrUnavailable
 }
 
@@ -215,14 +216,15 @@ provider "off" {
   enabled = false
 }
 `)
-	providers := memory.NewProviders()
+	disabled := memory.NewDisabled()
 
 	// Also disabled through the API, so an enable that went through would delete this
-	if err := providers.DisableProvider(t.Context(), "off", state.Disabled{At: time.Now()}); err != nil {
-		t.Fatalf("DisableProvider() = %v", err)
+	off := state.Ref{Kind: state.KindProvider, Name: "off"}
+	if err := disabled.Disable(t.Context(), off, state.Disabled{At: time.Now()}); err != nil {
+		t.Fatalf("Disable() = %v", err)
 	}
 
-	srv := httptest.NewServer(New(reg, led, memory.NewExecutions(), memory.NewJobs(), providers, nil).Handler())
+	srv := httptest.NewServer(New(reg, led, memory.NewExecutions(), memory.NewJobs(), disabled, nil).Handler())
 	t.Cleanup(srv.Close)
 
 	var body api.Error
@@ -231,8 +233,8 @@ provider "off" {
 		t.Errorf("enable = %d %q, want 409 pointing at the configuration file", status, body.Error)
 	}
 
-	if disabled, err := providers.DisabledProviders(t.Context()); err != nil || len(disabled) != 1 {
-		t.Errorf("DisabledProviders() = %v, %v; want off still disabled", disabled, err)
+	if got, err := disabled.Disabled(t.Context()); err != nil || len(got) != 1 {
+		t.Errorf("Disabled() = %v, %v; want off still disabled", got, err)
 	}
 }
 
@@ -240,7 +242,7 @@ provider "off" {
 // read keeps the disabled set the registry last had.
 func TestProviders_StoreUnreachable(t *testing.T) {
 	reg, led := fixtures(t)
-	s := New(reg, led, memory.NewExecutions(), memory.NewJobs(), downProviders{}, nil)
+	s := New(reg, led, memory.NewExecutions(), memory.NewJobs(), downDisabled{}, nil)
 
 	srv := httptest.NewServer(s.Handler())
 	t.Cleanup(srv.Close)
@@ -251,7 +253,7 @@ func TestProviders_StoreUnreachable(t *testing.T) {
 		}
 	}
 
-	reg.SetDisabled(map[string]state.Disabled{"box": {At: time.Now()}})
+	reg.SetDisabled(map[state.Ref]state.Disabled{{Kind: state.KindProvider, Name: "box"}: {At: time.Now()}})
 
 	if err := s.refreshDisabled(t.Context()); !errors.Is(err, state.ErrUnavailable) {
 		t.Fatalf("refreshDisabled() = %v, want the store unreachable", err)

@@ -7,6 +7,7 @@
 // cached workloads start while an image pull is in flight, concurrent racers
 // cannot overcommit node capacity, duplicate submissions wait on the in-flight
 // reservation, and workloads present in both Held and reserved are counted once.
+// Also a drain's stop, which cancels only what still runs.
 // -------------------------------------------------------------------------------
 
 package agent
@@ -24,8 +25,10 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/afreidah/vagabond/internal/agent/executor"
 	"github.com/afreidah/vagabond/internal/agent/executor/executortest"
 	"github.com/afreidah/vagabond/internal/agentrpc"
+	"github.com/afreidah/vagabond/internal/execution"
 )
 
 // -------------------------------------------------------------------------
@@ -346,5 +349,39 @@ func TestSubmit_FailedPullReleasesReservedCapacity(t *testing.T) {
 
 	if _, err := ep.Submit(t.Context(), submitRequest("healthy", "good:latest", 1000, 1024)); err != nil {
 		t.Fatalf("healthy Submit() after failed pull = %v, want nil", err)
+	}
+}
+
+// A drain's stop cancels a workload still running, on whichever executor holds
+// it; one that ended first keeps its outcome, and one the node does not hold
+// is unknown.
+func TestStop_CancelsOnlyWhatStillRuns(t *testing.T) {
+	t.Parallel()
+
+	running := &executortest.Fake{}
+	ended := &executortest.Fake{Finish: true, Name: agentrpc.ExecutorFirecracker}
+	ep := newTestEndpoint(t, 4000, 4096, running, ended)
+
+	_ = running.Submit(t.Context(), "late", &agentrpc.Workload{})
+	_ = ended.Submit(t.Context(), "done", &agentrpc.Workload{})
+
+	if stopped, err := ep.stop(t.Context(), "late"); !stopped || err != nil {
+		t.Errorf("stop(late) = %v, %v; want it stopped", stopped, err)
+	}
+
+	if st, _ := running.Status(t.Context(), "late"); st.GetState() != string(execution.StateCancelled) {
+		t.Errorf("late = %v, want cancelled", st)
+	}
+
+	if stopped, err := ep.stop(t.Context(), "done"); stopped || err != nil {
+		t.Errorf("stop(done) = %v, %v; want it left alone", stopped, err)
+	}
+
+	if st, _ := ended.Status(t.Context(), "done"); st.GetState() != string(execution.StateSucceeded) {
+		t.Errorf("done = %v, want its outcome kept", st)
+	}
+
+	if stopped, err := ep.stop(t.Context(), "gone"); stopped || !errors.Is(err, executor.ErrUnknown) {
+		t.Errorf("stop(gone) = %v, %v; want unknown", stopped, err)
 	}
 }

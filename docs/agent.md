@@ -1,7 +1,7 @@
 ---
 title: "Agent"
 seoTitle: "Agent: Running Workloads on Your Own Nodes"
-description: "The vagabond agent: flags, capacity, cgroup delegation, deployment, pools and placement, the executor contract, node status, the agent protocol and troubleshooting."
+description: "The vagabond agent: flags, capacity, cgroup delegation, deployment, pools and placement, draining a node, the executor contract, node status, the agent protocol and troubleshooting."
 weight: 510
 ---
 
@@ -413,8 +413,10 @@ node with `Node.Register`, and re-sends the same full report:
 Signals are coalesced: several changes while a report is pending send one
 report. A failed periodic report is logged as `reporting workloads failed` and not
 retried; the next carries everything. The server answers every report with
-the held workloads it has no use for, which the agent releases; see
-[Releasing what nothing needs](#releasing-what-nothing-needs).
+the held workloads it has no use for, which the agent releases, and, once a
+drain's deadline has passed, those to cancel; see
+[Releasing what nothing needs](#releasing-what-nothing-needs) and
+[Draining a node](#draining-a-node).
 
 The connection closing is the only liveness signal; there is no heartbeat of
 Vagabond's own. yamux runs with its defaults on both sides: each pings the
@@ -551,8 +553,9 @@ See [Attributes](job-specification.md#attributes).
 ### Admission
 
 Each node is judged on its own, as if it were the whole provider, with its
-own snapshot and labels plus the provider's quota, `meta`, health and the
-job's allowlist. Every node that passes every check is a candidate of its
+own snapshot, labels and operator state (`node-disabled` once
+[disabled or drained](#draining-a-node)) plus the provider's quota, `meta`,
+health and the job's allowlist. Every node that passes every check is a candidate of its
 own. A task needing `arm64` and 8 GiB is not admitted because one node is
 `arm64` and another has 8 GiB free.
 
@@ -680,6 +683,35 @@ cannot reach its store releases nothing. The agent logs
 warns `releasing a workload the server has no use for` and is answered again on
 the next report.
 
+### Draining a node
+
+To take a node out for maintenance without its workloads going `lost`, drain
+it before stopping its agent:
+
+```shell
+$ vagabond node drain -deadline 30m box1
+Node "box1" is draining: workloads still running at 2026-09-28 14:32:11Z (in 30m0s) will be stopped.
+```
+
+From then on admission rejects the node as `node-disabled`, and the rest of
+the pool takes new work. Its workloads keep running until the deadline. After
+it, the answer to each report names the workloads whose executions have not
+ended, and the agent cancels each one that is still running. It checks the
+workload's status first, so one that ended in the meantime keeps its outcome.
+A cancelled workload ends `cancelled`, which its runner takes as no answer
+from the provider, so the job takes its next attempt elsewhere when its
+`retry` block sets `reroute = true`.
+
+`node status` shows the node `draining` while it still runs workloads and
+`disabled` once they are gone; stop the agent then. The node stays disabled
+across the agent's restarts until `vagabond node enable box1`. To stop new
+work without cancelling anything, use `vagabond node disable box1` instead.
+See [`node drain`](cli.md#node-drain).
+
+The agent logs `cancelled a workload past its node's drain deadline
+execution=<id>`; a failed cancel warns `cancelling a workload past its node's
+drain deadline failed` and is answered again on the next report.
+
 ## Workloads
 
 Each workload runs on the executor its provider's type names:
@@ -714,13 +746,14 @@ name.
 
 ```shell
 $ vagabond node status
-NAME  POOL     ADDRESS          ARCH   EXECUTORS               CPU USED    MEMORY USED    WORKLOADS  CONNECTED
-box1  homelab  10.0.0.21:51234  amd64  containerd,firecracker  1500/4000m  2048/12288MiB  2          2026-09-28 14:02:11Z
-box3  homelab  10.0.0.23:40112  arm64  containerd              0/8000m     0/15872MiB     0          2026-09-28 14:05:47Z
+NAME  POOL     STATUS   ADDRESS          ARCH   EXECUTORS               CPU USED    MEMORY USED    WORKLOADS  CONNECTED
+box1  homelab  enabled  10.0.0.21:51234  amd64  containerd,firecracker  1500/4000m  2048/12288MiB  2          2026-09-28 14:02:11Z
+box3  homelab  enabled  10.0.0.23:40112  arm64  containerd              0/8000m     0/15872MiB     0          2026-09-28 14:05:47Z
 ```
 
 | Column | Meaning |
 |---|---|
+| `STATUS` | `enabled`, `disabled`, or `draining`; see [Draining a node](#draining-a-node) |
 | `ADDRESS` | Where the agent connected from |
 | `EXECUTORS` | What the node runs workloads with |
 | `CPU USED`, `MEMORY USED` | What running workloads take and the server's reservations / capacity |
@@ -757,7 +790,7 @@ regenerate with `make generate`.
 
 | RPC | Request | Response |
 |---|---|---|
-| `Node.Register` | `name`, `pool`, `labels`, `architecture`, `capacity` (cpu, memory), `version`, `held[]` (execution ID, what it takes, running), `executors[]` (`name`, `overhead`). Field 6, `runtimes`, is reserved | `release[]`: held execution IDs to release, empty when the server cannot tell |
+| `Node.Register` | `name`, `pool`, `labels`, `architecture`, `capacity` (cpu, memory), `version`, `held[]` (execution ID, what it takes, running), `executors[]` (`name`, `overhead`). Field 6, `runtimes`, is reserved | `release[]`: held execution IDs to release, empty when the server cannot tell; `cancel[]`: held execution IDs a drain's deadline overran, to cancel unless they have ended |
 | `AgentExecutions.Submit` | `execution_id`, `workload`: `image`, `command`, `args`, `env`, `working_dir`, `resources`, `timeout`, `executor`. Field 8, `runtime`, is reserved | `state`, `provider_id` |
 | `AgentExecutions.Status` | `execution_id` | `state`, `provider_id`, `started_at`, `ended_at` |
 | `AgentExecutions.Result` | `execution_id` | `exit_code` (unset if never exited), `duration`. Fields 3 and 4, which carried a tail of the output, are reserved |

@@ -42,6 +42,7 @@ type Input struct {
 	Tier         int               // the operator's preference, lower first
 	Enabled      bool
 	Disabled     *state.Disabled
+	NodeDisabled *state.Disabled // a node turned off through the API, set while that node is judged
 	Healthy      bool
 }
 

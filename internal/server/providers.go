@@ -8,8 +8,7 @@
 // provider is contacted and usage is as old as the ledger's last snapshot.
 //
 // POST /v1/provider/{name}/disable and /enable turn a provider off and on for
-// every server sharing the store. The server that took the request applies the
-// change before answering, and the others read it within disabledInterval.
+// every server sharing the store.
 // -------------------------------------------------------------------------------
 
 package server
@@ -52,15 +51,12 @@ func providerStub(in *scheduler.Input) api.ProviderListStub {
 	pools := in.Quota.Total.Limits.Pools()
 
 	out := api.ProviderListStub{
-		Name:    in.Provider,
-		Tier:    in.Tier,
-		Enabled: in.Enabled && in.Disabled == nil,
-		Healthy: in.Healthy,
-		Pools:   make([]api.ProviderPool, 0, len(pools)),
-	}
-
-	if in.Disabled != nil {
-		out.Disabled = &api.ProviderDisabled{At: in.Disabled.At.UTC(), By: in.Disabled.By}
+		Name:     in.Provider,
+		Tier:     in.Tier,
+		Enabled:  in.Enabled && in.Disabled == nil,
+		Disabled: disabledStub(in.Disabled),
+		Healthy:  in.Healthy,
+		Pools:    make([]api.ProviderPool, 0, len(pools)),
 	}
 
 	for i := range pools {
@@ -95,8 +91,8 @@ func (s *Server) disableProvider(r *http.Request) (any, error) {
 		return nil, err
 	}
 
-	d := state.Disabled{At: s.now().UTC(), By: caller(r)}
-	if err := s.providers.DisableProvider(r.Context(), name, d); err != nil {
+	d := s.disabling(r)
+	if err := s.disabled.Disable(r.Context(), state.Ref{Kind: state.KindProvider, Name: name}, d); err != nil {
 		return nil, err
 	}
 
@@ -121,7 +117,7 @@ func (s *Server) enableProvider(r *http.Request) (any, error) {
 			"provider %q is turned off in the configuration file; set enabled = true there instead", name))
 	}
 
-	if err := s.providers.EnableProvider(r.Context(), name); err != nil {
+	if err := s.disabled.Enable(r.Context(), state.Ref{Kind: state.KindProvider, Name: name}); err != nil {
 		return nil, err
 	}
 
@@ -130,9 +126,8 @@ func (s *Server) enableProvider(r *http.Request) (any, error) {
 	return s.switched(r.Context(), name)
 }
 
-// switched reads the disabled providers again, so this server applies a
-// change before answering, and answers with the named provider as it now
-// stands.
+// switched reads what is disabled again, so this server applies a change
+// before answering, and answers with the named provider as it now stands.
 func (s *Server) switched(ctx context.Context, name string) (any, error) {
 	if err := s.refreshDisabled(ctx); err != nil {
 		return nil, err
@@ -158,17 +153,4 @@ func (s *Server) provider(name string) (*scheduler.Input, error) {
 	}
 
 	return nil, refuse(http.StatusNotFound, fmt.Errorf("no provider is named %q", name))
-}
-
-// refreshDisabled reads which providers operators turned off through the API
-// and hands them to the registry. A failed read keeps the last set.
-func (s *Server) refreshDisabled(ctx context.Context) error {
-	disabled, err := s.providers.DisabledProviders(ctx)
-	if err != nil {
-		return fmt.Errorf("reading disabled providers: %w", err)
-	}
-
-	s.registry.SetDisabled(disabled)
-
-	return nil
 }

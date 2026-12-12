@@ -3,11 +3,12 @@
 //
 // Author: Alex Freidah
 //
-// The rejections that may not hold tomorrow: a provider filtered here could run
-// this job once it is turned back on, in its configuration or through the API,
-// answers a refresh, or has its quota reset, which Reason.Transient reports.
-// Enabled and healthy run before every capability comparison, since an
-// unrefreshed provider has an empty snapshot; quota runs last.
+// The rejections that may not hold tomorrow: a provider or node filtered here
+// could run this job once it is turned back on, in its configuration or
+// through the API, answers a refresh, or has its quota reset, which
+// Reason.Transient reports. Enabled and healthy run before every capability
+// comparison, since an unrefreshed provider has an empty snapshot; quota runs
+// last.
 // -------------------------------------------------------------------------------
 
 package scheduler
@@ -16,6 +17,8 @@ import (
 	"cmp"
 	"fmt"
 	"time"
+
+	"github.com/afreidah/vagabond/internal/state"
 )
 
 // -------------------------------------------------------------------------
@@ -25,15 +28,27 @@ import (
 // checkEnabled rejects a provider turned off in the configuration file, or by
 // an operator through the API, saying which.
 func checkEnabled(_ *Request, in *Input) string {
-	switch {
-	case !in.Enabled:
+	if !in.Enabled {
 		return "An operator disabled this provider in configuration."
-	case in.Disabled == nil:
+	}
+
+	return disabledBy(in.Disabled, "provider")
+}
+
+// checkNodeEnabled rejects a node of a pool an operator turned off through
+// the API, saying who and when.
+func checkNodeEnabled(_ *Request, in *Input) string {
+	return disabledBy(in.NodeDisabled, "node")
+}
+
+// disabledBy says who turned the provider or node off through the API, and
+// when; nothing when d is nil.
+func disabledBy(d *state.Disabled, what string) string {
+	if d == nil {
 		return ""
 	}
 
-	return fmt.Sprintf("%s disabled this provider at %s.",
-		cmp.Or(in.Disabled.By, "An operator"), in.Disabled.At.UTC().Format(time.RFC3339))
+	return fmt.Sprintf("%s disabled this %s at %s.", cmp.Or(d.By, "An operator"), what, d.At.UTC().Format(time.RFC3339))
 }
 
 // checkHealthy rejects a provider that failed its last refresh. Separate from

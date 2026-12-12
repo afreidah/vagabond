@@ -16,7 +16,7 @@ window.vagabondDiagram = {
     '    SRV([vagabond<br>server]):::entry',
     '    CAPS[Capability<br>refresh 1m]:::background',
     '    USAGE[Usage<br>refresh 15s]:::background',
-    '    DISABLED[Disabled provider<br>read 5s]:::background',
+    '    DISABLED[Disabled provider<br>and node read 5s]:::background',
     '    REAP[Reservation<br>reaper 5m]:::background',
     '    CLAIM[Dispatch<br>claim 30s]:::background',
     '    GC[Garbage<br>collection 1h]:::background',
@@ -124,9 +124,9 @@ window.vagabondDiagram = {
       body: '<p><code>ledger.Refresh</code> re-reads settled usage plus outstanding reservations for every quota pool&rsquo;s current period, from <code>quota_usage</code> and <code>quota_reservations</code>, so plans see what every server has charged.</p><p><b>At startup:</b> required. <code>ledger.New</code> loads the first snapshot, and a server that cannot read usage does not start (<code>could not read quota usage</code>).<br><b>Also:</b> before every task a dispatch runs.</p><p>A failed read keeps the last snapshot. Plans keep answering from it, and the reservation at dispatch is what enforces the limit. <code>UsageRefreshed</code> in <code>GET /v1/health</code> is when it was last read, and ages while reads fail.</p><p class="dg-metric">Logs: warn <code>refreshing quota usage</code></p><p><a href="../../docs/background-services/#usage-snapshot-refresh">Reference &rarr;</a></p>'
     },
     DISABLED: {
-      title: 'Disabled provider read',
+      title: 'Disabled provider and node read',
       badge: 'background', badgeText: 'every 5 s',
-      body: '<p><code>Server.refreshDisabled</code> reads the whole <code>disabled_providers</code> table and hands it to the registry, so this server rejects a provider that any server sharing the store disabled with <code>vagabond provider disable</code>.</p><p><b>At startup:</b> once, before serving and before the dispatch claim, so resumed dispatches already avoid those providers.<br><b>Also:</b> after every disable or enable this server takes, before it answers.</p><p>A failed read keeps the last set. Under <code>-dev</code> the set is in memory and only this server sees it.</p><p class="dg-metric">Logs: warn <code>reading disabled providers</code></p><p><a href="../../docs/background-services/#disabled-provider-read">Reference &rarr;</a></p>'
+      body: '<p><code>Server.refreshDisabled</code> reads the whole <code>disabled</code> table and hands it to the registry, so this server rejects a provider or agent node that any server sharing the store disabled with <code>vagabond provider disable</code>, <code>node disable</code> or <code>node drain</code>, and cancels what a drain overran on its own nodes.</p><p><b>At startup:</b> once, before serving and before the dispatch claim, so resumed dispatches already avoid those providers and nodes.<br><b>Also:</b> after every disable, enable or drain this server takes, before it answers.</p><p>A failed read keeps the last set. Under <code>-dev</code> the set is in memory and only this server sees it.</p><p class="dg-metric">Logs: warn <code>reading disabled providers and nodes</code></p><p><a href="../../docs/background-services/#disabled-provider-and-node-read">Reference &rarr;</a></p>'
     },
     REAP: {
       title: 'Reservation reaper',

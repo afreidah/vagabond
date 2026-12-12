@@ -85,7 +85,7 @@ server under a supervisor that restarts it.
 | Source | `internal/state/postgres/migrations/*.sql`, embedded in the binary |
 | Applied | At every `vagabond server` start, pending ones only |
 | Version table | `goose_db_version`, created by goose |
-| Expected version | `16` in this release (`SchemaVersion`) |
+| Expected version | `17` in this release (`SchemaVersion`) |
 | Connection | A separate `database/sql` connection opened from the DSN as written and closed after; the 5s `connect_timeout` default does not apply to it |
 
 After migrating, the server reads `MAX(version_id)` from `goose_db_version`
@@ -95,8 +95,8 @@ for:
 | Database version | Result |
 |---|---|
 | Equal | Starts |
-| Lower | Refuses: `older than the 16 this binary expects; a migration may have failed partway` |
-| Higher | Refuses: `newer than the 16 this binary expects; upgrade vagabond` |
+| Lower | Refuses: `older than the 17 this binary expects; a migration may have failed partway` |
+| Higher | Refuses: `newer than the 17 this binary expects; upgrade vagabond` |
 
 - There is no command to migrate down. The files carry `Down` sections, but
   the binary never runs them. Rolling back a release means restoring a backup
@@ -124,6 +124,7 @@ for:
 | 14 | `00014_signing_keys.sql` | `signing_keys`, empty |
 | 15 | `00015_dispatch_meta.sql` | `dispatches.meta` (`'{}'` for existing rows); index `dispatches_job` |
 | 16 | `00016_dispatch_and_reaper_indexes.sql` | Indexes `executions_dispatch` and `quota_reservations_created` |
+| 17 | `00017_disabled.sql` | `disabled_providers` renamed `disabled`, with `kind` (`'provider'` for existing rows) and `drain_deadline`; primary key `(kind, name)` |
 
 ## Schema
 
@@ -142,7 +143,7 @@ Interactive version, with columns and indexes on each table:
 | `executions` | `id` | One row per attempt of one task on one provider, with its result and stored output |
 | `quota_usage` | `(namespace, provider, pool, period)` | Settled usage per pool per period |
 | `quota_reservations` | `(execution_id, namespace, pool)` | Usage held by executions not yet settled |
-| `disabled_providers` | `name` | Providers an operator turned off with `provider disable`, with when and by whom |
+| `disabled` | `(kind, name)` | Providers and agent nodes an operator turned off with `provider disable`, `node disable` or `node drain`, with when, by whom, and a drain's deadline |
 | `signing_keys` | `id` | The private keys the servers sign workload identity tokens with |
 | `goose_db_version` | goose's | Applied migrations |
 
@@ -277,21 +278,25 @@ one `INSERT ... SELECT` that writes rows only when every pool has room;
 settling deletes the reservation and upserts `quota_usage` in one statement.
 Semantics: [Quotas](quotas.md).
 
-### `disabled_providers`
+### `disabled`
 
 | Column | Meaning |
 |---|---|
-| `name` | Provider label from the configuration |
-| `disabled_at` | When the server took the `disable` request |
+| `kind` | `provider` or `node` |
+| `name` | Provider label from the configuration, or the node name its agent registered with |
+| `disabled_at` | When the server took the first `disable` or `drain` request |
 | `disabled_by` | Name of the token the request carried or, on a server without tokens, the common name on its client certificate; `''` when it presented neither |
+| `drain_deadline` | When a drained node's running workloads are cancelled; `NULL` for a provider and for a node only disabled |
 
-A row means the provider is disabled, and
-[`provider enable`](cli.md#provider-disable-and-provider-enable) deletes it.
-Disabling a provider that already has a row keeps the row
-(`ON CONFLICT DO NOTHING`), so it shows the first disable. Every server reads
-the whole table at startup and every 5 seconds. A row for a provider no longer
-in the configuration is ignored; delete it by hand, or keep it in case the
-provider comes back.
+A row means the provider or node is disabled, and
+[`provider enable`](cli.md#provider-disable-and-provider-enable) or
+[`node enable`](cli.md#node-disable-and-node-enable) deletes it. A disable or
+drain of one that already has a row keeps `disabled_at` and `disabled_by`, so
+the row shows the first; a drain replaces `drain_deadline`, and a plain disable
+keeps it (`ON CONFLICT ... COALESCE`). Every server reads the whole table at
+startup and every 5 seconds. A row for a provider no longer in the
+configuration, or a node that never reconnects, is ignored; delete it by hand,
+or keep it in case the provider or node comes back.
 
 ### `signing_keys`
 
@@ -457,10 +462,10 @@ Restoring an older backup:
 
 Supported with the same code and migrations. Differences the code accounts for:
 
-- Migrations 2, 4 and 6 to 14 run outside a transaction (`-- +goose NO
+- Migrations 2, 4 and 6 to 17 run outside a transaction (`-- +goose NO
   TRANSACTION`). CockroachDB refuses a primary key change in the same
-  transaction as the column it adds (2); the others follow suit so each schema
-  change applies on its own.
+  transaction as the column it adds (2 and 17); the others follow suit so each
+  schema change applies on its own.
 - The schema uses no sequences, triggers or foreign keys.
 - CockroachDB raises `40001` for any contended transaction, not only under
   serializable conflicts on Postgres; the same retry covers both.

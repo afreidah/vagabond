@@ -126,6 +126,13 @@ func (m *Meta) providerList(ctx context.Context, client *api.Client) ([]string, 
 	return providerNames(list.Providers), nil
 }
 
+// nodeNames lists the agent nodes connected to the server by name.
+func (m *Meta) nodeNames(ctx context.Context, client *api.Client) ([]string, error) {
+	nodes, err := client.Nodes(ctx)
+
+	return words(nodes, err, func(n *api.NodeListStub) string { return n.Name })
+}
+
 // executionIDs lists the namespace's most recent executions, as many as the
 // server lists by default.
 func (m *Meta) executionIDs(ctx context.Context, client *api.Client) ([]string, error) {
