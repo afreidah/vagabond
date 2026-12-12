@@ -153,7 +153,7 @@ func TestRankAffinityRaisesAMatch(t *testing.T) {
 	}}}
 
 	matching := candidate("matching", 50)
-	matching.Tags = map[string]string{"tier": "paid"}
+	matching.Meta = map[string]string{"tier": "paid"}
 
 	plain := candidate("plain", 50)
 
@@ -195,13 +195,13 @@ func TestRankAffinityWeightsAreRelative(t *testing.T) {
 	}}
 
 	heavy := candidate("heavy", 0)
-	heavy.Tags = map[string]string{"tier": "paid"}
+	heavy.Meta = map[string]string{"tier": "paid"}
 
 	light := candidate("light", 0)
-	light.Tags = map[string]string{"region": "us-south"}
+	light.Meta = map[string]string{"region": "us-south"}
 
 	both := candidate("both", 0)
-	both.Tags = map[string]string{"tier": "paid", "region": "us-south"}
+	both.Meta = map[string]string{"tier": "paid", "region": "us-south"}
 
 	ranking := Rank(req, []Candidate{heavy, light, both})
 
@@ -324,7 +324,7 @@ func TestRankAffinityCanOverturnHeadroom(t *testing.T) {
 	fuller := candidate("fuller", 90)
 
 	preferred := candidate("preferred", 60)
-	preferred.Tags = map[string]string{"region": "us-south"}
+	preferred.Meta = map[string]string{"region": "us-south"}
 
 	ranking := Rank(req, []Candidate{fuller, preferred})
 

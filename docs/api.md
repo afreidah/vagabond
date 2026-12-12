@@ -19,6 +19,7 @@ through the routes below.
 so keys are `PascalCase` (`DispatchID`, `JobVersion`). Only these are omitted
 when empty: `NextLaunch` on a register response, a job and a plan;
 `Job.Periodic`; `Disabled` on a provider and a node, and its `Deadline`;
+`Meta` on a provider;
 `Health.StoreError`; `Error.Diagnostics`; and `Diagnostic.Range`. Every other
 field is always present: unset strings as `""`, numbers as `0`, and unset
 times, lists and maps as `null`.
@@ -1079,6 +1080,10 @@ Response, `ProviderList`:
       "Tier": 0,
       "Enabled": true,
       "Healthy": true,
+      "Meta": {
+        "groups": "free,us",
+        "region": "us-central1"
+      },
       "Pools": [
         {
           "Name": "cpu",
@@ -1109,7 +1114,8 @@ Response, `ProviderList`:
 | `Providers[].Tier` | Operator's preference, lower first |
 | `Providers[].Enabled` | Whether it can take work: `false` when its configuration has `enabled = false` or an operator [disabled](#disable-and-enable-a-provider) it |
 | `Providers[].Disabled` | Set only when an operator disabled it through the API: `At`, when, and `By`, the name of their token or, on a server without tokens, the common name on their client certificate (`""` when they presented neither) |
-| `Providers[].Healthy` | Whether it answered its last capability refresh; for a `pool`, whether any node is connected now |
+| `Providers[].Healthy` | Whether it answered its last capability refresh; for a `containerd` or `firecracker` provider, whether any node is connected now |
+| `Providers[].Meta` | Its [`meta` block](configuration.md#meta-block), which constraints match as `provider.meta.<key>`; omitted when it has none |
 | `Providers[].Pools` | Its quota pools; `[]` when it declares none |
 | `Pools[].Name` | Pool name |
 | `Pools[].Meter` | What the pool counts: `executions`, `gb_seconds`, `cpu_seconds` or `seconds` |

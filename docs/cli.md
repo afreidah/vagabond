@@ -377,9 +377,10 @@ lambda         rejected  driver-unsupported  The task uses the container driver 
 No provider can run this task.
 ```
 
-If any rejection's first reason is transient (`quota-exhausted`,
-`provider-disabled`, `node-disabled` or `provider-unhealthy`), the plan adds
-`At least one rejection is transient, so this may be admitted later.`
+If some provider was rejected only for transient reasons (`quota-exhausted`,
+`provider-disabled`, `node-disabled` or `provider-unhealthy`), its first reason
+and every one behind it, the plan adds
+`At least one provider was rejected only for reasons that may clear, so this may be admitted later.`
 
 A job file with a [`periodic`](job-specification.md#periodic-block) block
 ends with when it would first launch if it were registered now:
@@ -1043,7 +1044,8 @@ homelab          1     healthy  no quota
 Usage as of 2026-11-10 09:43:17Z (4s ago).
 ```
 
-**One provider.** Its fields, then one row per pool.
+**One provider.** Its fields, then its [`meta`](configuration.md#meta-block)
+sorted by key when it has any, then one row per pool.
 
 | Column | Description |
 |---|---|
@@ -1059,6 +1061,10 @@ $ vagabond provider status gcp-cloud-run
 Name   = gcp-cloud-run
 Tier   = 0
 Status = healthy
+
+Meta
+groups = free,us
+region = us-central1
 
 POOL    USED    LIMIT    UNIT          LEFT  PERIOD
 cpu     9,431   192,000  vCPU-seconds  95%   monthly

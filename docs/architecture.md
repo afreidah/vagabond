@@ -163,7 +163,7 @@ result.
 | Node capabilities | `plugin.Live.LiveCapabilities`, the connected agent nodes | On every plan and every dispatch |
 | Enabled | `enabled` in the `provider` block | Fixed at startup |
 | Healthy | Whether the provider answered its last refresh; for a `containerd` or `firecracker` provider, whether any node in its pool running its executor is connected, read on every plan | With capabilities |
-| Tags | `meta` in the `provider` block, as `provider.meta.*` | Fixed at startup |
+| Meta | `meta` in the `provider` block, as `provider.meta.*` | Fixed at startup |
 | Tier | `tier` in the `provider` block | Fixed at startup |
 | Vault | `vault` in the `provider` block, added to its capabilities and each node's as `provider.vault` | Fixed at startup |
 | Quota limits, provider total and namespace share | `pool` blocks in the `provider` block, `quota` blocks in the `namespace` block | Fixed at startup |

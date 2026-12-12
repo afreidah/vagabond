@@ -65,7 +65,7 @@ type Registry struct {
 type entry struct {
 	name     string
 	provider plugin.Provider
-	tags     map[string]string
+	meta     map[string]string
 	limits   quota.Limits
 	tier     int
 	enabled  bool
@@ -168,7 +168,7 @@ func compileNamespaces(namespaces []config.Namespace) (map[string]map[string]quo
 
 // newEntry constructs one provider from its configuration.
 func newEntry(ctx context.Context, cfg *config.Provider, conns *nodes.Conns) (*entry, hcl.Diagnostics) {
-	tags, diags := cfg.Meta.Attributes(nil)
+	meta, diags := cfg.Meta.Attributes(nil)
 	if diags.HasErrors() {
 		return nil, diags
 	}
@@ -201,7 +201,7 @@ func newEntry(ctx context.Context, cfg *config.Provider, conns *nodes.Conns) (*e
 	return &entry{
 		name:        cfg.Name,
 		provider:    provider,
-		tags:        tags,
+		meta:        meta,
 		limits:      limits,
 		tier:        cfg.TierOf(),
 		enabled:     cfg.IsEnabled(),
@@ -301,7 +301,7 @@ func (r *Registry) Inputs(namespace string, standing func(namespace, provider st
 		in := scheduler.Input{
 			Provider:     e.name,
 			Capabilities: caps,
-			Tags:         e.tags,
+			Meta:         e.meta,
 			Tier:         e.tier,
 			Enabled:      e.enabled,
 			Healthy:      healthy,

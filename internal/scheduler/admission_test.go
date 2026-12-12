@@ -57,13 +57,13 @@ func TestInput_AttributesMergeQuota(t *testing.T) {
 	}
 }
 
-// An operator's tags reach a job under the meta prefix, so a tag cannot shadow
-// a capability.
-func TestInput_AttributesMergeTags(t *testing.T) {
+// A provider's meta reaches a job under the meta prefix, so a key cannot
+// shadow a capability.
+func TestInput_AttributesMergeMeta(t *testing.T) {
 	in := &Input{
 		Provider:     "ibm-code-engine",
 		Capabilities: plugin.FixtureContainer(time.Now()),
-		Tags:         map[string]string{"region": "us-south"},
+		Meta:         map[string]string{"region": "us-south"},
 	}
 	setFreePercent(in, 72)
 
@@ -74,11 +74,11 @@ func TestInput_AttributesMergeTags(t *testing.T) {
 	}
 
 	if _, ok := attrs["region"]; ok {
-		t.Error("a tag landed outside the meta prefix")
+		t.Error("a meta key landed outside the meta prefix")
 	}
 
 	if got := attrs[plugin.AttrFreeQuotaPercent]; got != "72" {
-		t.Errorf("tags displaced the quota attribute: %q", got)
+		t.Errorf("meta displaced the quota attribute: %q", got)
 	}
 }
 
@@ -128,7 +128,8 @@ func TestResult_Admitted(t *testing.T) {
 	}
 }
 
-// Only a transient rejection, with nothing admitted, makes a result retryable.
+// Only a provider rejected for nothing but transient reasons, with nothing
+// admitted, makes a result retryable.
 func TestResult_Retryable(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -169,6 +170,24 @@ func TestResult_Retryable(t *testing.T) {
 				Rejections: []Rejection{
 					{Provider: "aws-lambda", Reason: ReasonDriverUnsupported},
 					{Provider: "ibm-code-engine", Reason: ReasonUnhealthy},
+				},
+			},
+			want: true,
+		},
+		{
+			name: "transient first, permanent behind it",
+			result: Result{
+				Rejections: []Rejection{
+					{Provider: "ibm-code-engine", Reason: ReasonProviderDisabled, Also: []Reason{ReasonConstraintUnmet}},
+				},
+			},
+			want: false,
+		},
+		{
+			name: "every reason transient",
+			result: Result{
+				Rejections: []Rejection{
+					{Provider: "ibm-code-engine", Reason: ReasonProviderDisabled, Also: []Reason{ReasonQuotaExhausted}},
 				},
 			},
 			want: true,

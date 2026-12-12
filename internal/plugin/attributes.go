@@ -64,7 +64,7 @@ const AttrFreeQuotaPercent = Prefix + "free_quota_percent"
 // and admission adds it.
 const AttrTier = Prefix + "tier"
 
-// MetaPrefix is where an operator's own tags on a provider live. Vagabond's
+// MetaPrefix is where a provider's meta block lives. Vagabond's
 // attributes are a closed set it checks; everything under this is unchecked.
 const MetaPrefix = Prefix + "meta."
 

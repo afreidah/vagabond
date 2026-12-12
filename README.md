@@ -284,8 +284,8 @@ Not implemented yet. Tracked in [issues](https://github.com/afreidah/vagabond/is
   and resume on the next provider, with checkpoint and restore on agent nodes
   for jobs that have no checkpoint code of their own.
 - Jobs: dispatch payloads, artifacts, build caches, checking out a task's
-  source, submission hooks, provider pools a job selects by name, variables,
-  and an identity a task can present to a cloud.
+  source, submission hooks, variables, and an identity a task can present to a
+  cloud.
 - CI: commit statuses and push webhooks.
 - Own nodes: Firecracker on arm64.
 - Server: degraded mode that keeps dispatching through a store outage, an

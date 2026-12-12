@@ -191,8 +191,8 @@ func providerNames(providers []api.ProviderListStub) []string {
 }
 
 // providerDetail renders one provider: its fields, with what disabled it when
-// it is disabled, then a row per pool with whole figures in the pool's own
-// unit.
+// it is disabled, then its meta sorted by key when it has any, then a row per
+// pool with whole figures in the pool's own unit.
 func providerDetail(p *api.ProviderListStub) string {
 	var out strings.Builder
 
@@ -208,6 +208,12 @@ func providerDetail(p *api.ProviderListStub) string {
 
 	out.WriteString(fields(rows))
 	out.WriteString("\n\n")
+
+	if len(p.Meta) > 0 {
+		out.WriteString("Meta\n")
+		out.WriteString(fields(sortedFields(p.Meta)))
+		out.WriteString("\n\n")
+	}
 
 	if len(p.Pools) == 0 {
 		out.WriteString("No quota pools.")

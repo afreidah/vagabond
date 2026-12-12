@@ -167,7 +167,7 @@ func checkAttributes(req *Request, _ *Input) string {
 	}
 
 	return fmt.Sprintf("Nothing publishes %q. Provider attributes are %s, and an operator's own "+
-		"tags live under %s.", unknown, strings.Join(plugin.KnownAttributes(), ", "), plugin.MetaPrefix)
+		"meta lives under %s.", unknown, strings.Join(plugin.KnownAttributes(), ", "), plugin.MetaPrefix)
 }
 
 // checkConstraints rejects a provider that does not satisfy every

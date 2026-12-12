@@ -15,8 +15,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"maps"
-	"slices"
 	"strings"
 
 	"github.com/posener/complete"
@@ -108,13 +106,8 @@ func dispatchRecord(d *api.Dispatch) string {
 	}))
 
 	if len(d.Meta) > 0 {
-		meta := make([][2]string, 0, len(d.Meta))
-		for _, key := range slices.Sorted(maps.Keys(d.Meta)) {
-			meta = append(meta, [2]string{key, d.Meta[key]})
-		}
-
 		b.WriteString("\n\nMetadata\n")
-		b.WriteString(fields(meta))
+		b.WriteString(fields(sortedFields(d.Meta)))
 	}
 
 	b.WriteString("\n\nExecutions\n")

@@ -37,7 +37,7 @@ type Input struct {
 	Provider     string
 	Capabilities plugin.Capabilities
 	Quota        quota.Standing
-	Tags         map[string]string // the operator's labels, matched as provider.meta.*
+	Meta         map[string]string // the provider's meta block, matched as provider.meta.*
 	Labels       map[string]string // a node's labels, set while that node is judged
 	Tier         int               // the operator's preference, lower first
 	Enabled      bool
@@ -55,8 +55,8 @@ func (in *Input) Attributes(e quota.Execution) map[string]string {
 	attrs[plugin.AttrFreeQuotaPercent] = strconv.Itoa(in.Quota.FreePercent(e))
 	attrs[plugin.AttrTier] = strconv.Itoa(in.Tier)
 
-	// Tags sit under their own prefix, so they cannot shadow a capability
-	for name, value := range in.Tags {
+	// Meta sits under its own prefix, so it cannot shadow a capability
+	for name, value := range in.Meta {
 		attrs[plugin.MetaPrefix+name] = value
 	}
 
@@ -73,7 +73,7 @@ func (in *Input) Attributes(e quota.Execution) map[string]string {
 
 // Candidate is a provider that can run the task, or one node of a provider
 // made of nodes. It embeds the input it was admitted from because scoring
-// needs the quota snapshot, tags and node labels admission already holds.
+// needs the quota snapshot, meta and node labels admission already holds.
 // EstimatedCost is the provider's advertised price for one execution, zero for
 // every current provider.
 type Candidate struct {
@@ -93,6 +93,15 @@ type Rejection struct {
 	Also     []Reason
 }
 
+// Transient reports whether the provider may accept the job later unchanged:
+// only when every reason it failed may clear, since a provider both disabled
+// and outside the job's constraints stays ruled out once it is enabled.
+func (r *Rejection) Transient() bool {
+	return r.Reason.Transient() && !slices.ContainsFunc(r.Also, func(also Reason) bool {
+		return !also.Transient()
+	})
+}
+
 // Result is the outcome of admitting one task against every configured
 // provider. Both slices are ordered by provider name, so plan output is stable
 // and can be diffed in CI.
@@ -107,20 +116,12 @@ func (r *Result) Admitted() bool {
 }
 
 // Retryable reports whether a job admitted nowhere might be admitted later
-// unchanged: true when at least one rejection was transient, as spent quota
-// is and a missing driver is not.
+// unchanged: true when at least one provider was rejected only for reasons
+// that may clear, as spent quota may and a missing driver will not.
 func (r *Result) Retryable() bool {
-	if r.Admitted() {
-		return false
-	}
-
-	for _, rejection := range r.Rejections {
-		if rejection.Reason.Transient() {
-			return true
-		}
-	}
-
-	return false
+	return !r.Admitted() && slices.ContainsFunc(r.Rejections, func(rejection Rejection) bool {
+		return rejection.Transient()
+	})
 }
 
 // Sort orders candidates and rejections by provider name, so output does not
