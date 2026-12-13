@@ -75,7 +75,7 @@ window.vagabondDiagram = {
     INPUTS: {
       title: 'Provider Inputs',
       badge: 'storage', badgeText: 'snapshot',
-      body: '<p><code>registry.Inputs</code> builds one <code>scheduler.Input</code> per configured provider: its capability snapshot, <code>enabled</code>, health, <code>meta</code> tags, <code>tier</code>, its quota pools with their usage, and the namespace&rsquo;s share of them with its usage.</p><p>Capabilities come from the last refresh, every minute on the server. A <code>containerd</code> or <code>firecracker</code> provider is read live from its connected nodes on every plan, so a node that just joined or filled up is seen at once.</p><p>Usage comes from the ledger&rsquo;s in-memory snapshot: dispatch re-reads it from the store before admitting each task, and <code>job plan</code> uses the copy the server re-reads every 15 seconds.</p><p><a href="../quotas/">Quota accounting diagram &rarr;</a></p>'
+      body: '<p><code>registry.Inputs</code> builds one <code>scheduler.Input</code> per configured provider: its capability snapshot, <code>enabled</code>, health, <code>meta</code>, <code>tier</code>, its quota pools with their usage, and the namespace&rsquo;s share of them with its usage.</p><p>Capabilities come from the last refresh, every minute on the server. A <code>containerd</code> or <code>firecracker</code> provider is read live from its connected nodes on every plan, so a node that just joined or filled up is seen at once.</p><p>Usage comes from the ledger&rsquo;s in-memory snapshot: dispatch re-reads it from the store before admitting each task, and <code>job plan</code> uses the copy the server re-reads every 15 seconds.</p><p><a href="../quotas/">Quota accounting diagram &rarr;</a></p>'
     },
     ADMIT: {
       title: 'Admit',
@@ -175,7 +175,7 @@ window.vagabondDiagram = {
     REJ: {
       title: 'Rejections',
       badge: 'reject', badgeText: 'rejected',
-      body: '<p>One per provider that failed a check, sorted by provider name: <code>Reason</code>, the first failure&rsquo;s code; <code>Detail</code>, its sentence; and <code>Also</code>, every later code in check order.</p><p><code>quota-exhausted</code>, <code>provider-disabled</code> and <code>provider-unhealthy</code> are transient. When no provider is admitted and at least one rejection is transient, the plan is <code>Retryable</code>.</p><p><a href="../../docs/scheduling/#reason-codes">Reason codes &rarr;</a></p>'
+      body: '<p>One per provider that failed a check, sorted by provider name: <code>Reason</code>, the first failure&rsquo;s code; <code>Detail</code>, its sentence; and <code>Also</code>, every later code in check order.</p><p><code>quota-exhausted</code>, <code>provider-disabled</code>, <code>node-disabled</code> and <code>provider-unhealthy</code> are transient. When no provider is admitted and at least one provider failed only transient checks, its <code>Reason</code> and every code in <code>Also</code>, the plan is <code>Retryable</code>.</p><p><a href="../../docs/scheduling/#reason-codes">Reason codes &rarr;</a></p>'
     },
     HEADROOM: {
       title: 'headroom',
@@ -220,7 +220,7 @@ window.vagabondDiagram = {
     PLANOUT: {
       title: 'job plan Output',
       badge: 'process', badgeText: 'cli',
-      body: '<p>Per task, a header <code>&lt;job&gt;.&lt;task&gt; (&lt;driver&gt;)</code>, candidates in ranked order (<code>admitted</code>, <code>tier &lt;n&gt;</code>, <code>score &lt;n&gt;</code>, <code>observed &lt;time&gt;</code>), a node as <code>&lt;provider&gt;/&lt;node&gt;</code>, then rejections by name (<code>rejected</code>, reason, detail).</p><p>Then <code>Tiers: &lt;mode&gt;</code>, <code>Selected: &lt;provider&gt;</code> and <code>Estimated cost: free</code>; or <code>No provider can run this task.</code>, followed by <code>At least one rejection is transient, so this may be admitted later.</code> when the plan is retryable.</p><p>Nothing is reserved. Exit status is 0 when every task has a selection and 1 otherwise. <code>-verbose</code> adds each scorer and each rejection&rsquo;s other codes.</p><p><a href="../../docs/scheduling/#job-plan-output">job plan output &rarr;</a></p>'
+      body: '<p>Per task, a header <code>&lt;job&gt;.&lt;task&gt; (&lt;driver&gt;)</code>, candidates in ranked order (<code>admitted</code>, <code>tier &lt;n&gt;</code>, <code>score &lt;n&gt;</code>, <code>observed &lt;time&gt;</code>), a node as <code>&lt;provider&gt;/&lt;node&gt;</code>, then rejections by name (<code>rejected</code>, reason, detail).</p><p>Then <code>Tiers: &lt;mode&gt;</code>, <code>Selected: &lt;provider&gt;</code> and <code>Estimated cost: free</code>; or <code>No provider can run this task.</code>, followed by <code>At least one provider was rejected only for reasons that may clear, so this may be admitted later.</code> when the plan is retryable.</p><p>Nothing is reserved. Exit status is 0 when every task has a selection and 1 otherwise. <code>-verbose</code> adds each scorer and each rejection&rsquo;s other codes.</p><p><a href="../../docs/scheduling/#job-plan-output">job plan output &rarr;</a></p>'
     },
     DISPATCH: {
       title: 'Dispatch',

@@ -417,14 +417,15 @@ Validation:
 
 ## `meta` block
 
-Operator-defined labels. They reach admission as `provider.meta.<key>`
-attributes, which a job's constraints and affinities can match. Vagabond
+Operator-defined key/value pairs. They reach admission as `provider.meta.<key>`
+attributes, which a job's constraints and affinities can match, and are shown by
+[`provider status`](cli.md#provider-status) and `GET /v1/providers`. Vagabond
 attaches no meaning to them.
 
 ```hcl
 meta {
   region = "us-central1"
-  tier   = "free"
+  groups = "free,us"
 }
 ```
 
@@ -435,6 +436,44 @@ meta {
 - Checked when the provider is built at startup, not at parse time.
 
 Matching them from a job: [job specification](job-specification.md).
+
+### Grouping providers
+
+A group is a `meta` key holding comma-separated names, and a provider can be in
+several. A job selects a group with a `set_contains` constraint, which matches
+one name in the list:
+
+```hcl
+# server configuration
+provider "gcp-cloud-run" {
+  type = "cloud-run"
+  meta {
+    groups = "free,us"
+  }
+}
+
+provider "ibm-eu" {
+  type = "code-engine"
+  meta {
+    groups = "paid,eu"
+  }
+}
+```
+
+```hcl
+# job file
+routing {
+  constraint {
+    attribute = "provider.meta.groups"
+    operator  = "set_contains"
+    value     = "eu"
+  }
+}
+```
+
+A provider outside the group is rejected `constraint-unmet`. The key name is
+yours; `groups` is only a convention. A misspelled group name matches nothing,
+and every provider is rejected the same way.
 
 ## `pool` block
 

@@ -682,9 +682,9 @@ func TestValidate_MisspelledAttribute(t *testing.T) {
 	}
 }
 
-// An operator's own tags are open by definition, so anything under the meta
-// prefix is accepted without Vagabond knowing what it means.
-func TestValidate_OperatorTagsAreNotChecked(t *testing.T) {
+// A provider's meta is open by definition, so anything under the meta prefix
+// is accepted without Vagabond knowing what it means.
+func TestValidate_ProviderMetaIsNotChecked(t *testing.T) {
 	messages := validate(t, routed(`
     constraint {
       attribute = "provider.meta.region"

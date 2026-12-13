@@ -157,7 +157,7 @@ func TestFixtureLoadsIntoInputs(t *testing.T) {
 		t.Error("function-primary declared a pool that did not reach the budgets")
 	}
 
-	// The operator's tags have to arrive where a constraint can see them.
+	// The provider's meta has to arrive where a constraint can see it.
 	attrs := container.Attributes(quota.Execution{})
 	if got := attrs[plugin.MetaPrefix+"region"]; got != "us-south" {
 		t.Errorf("provider.meta.region = %q, want us-south", got)

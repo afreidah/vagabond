@@ -194,9 +194,9 @@ snapshot is empty; every capability check fails against it.
 | 1 | Some task has nowhere to run, or the plan could not be produced |
 
 When a task has no admitted provider, the block ends with `No provider can run
-this task.`, followed by `At least one rejection is transient, so this may be
-admitted later.` when any rejection is `quota-exhausted`, `provider-disabled`,
-`node-disabled` or `provider-unhealthy`.
+this task.`, followed by `At least one provider was rejected only for reasons
+that may clear, so this may be admitted later.` when some provider failed only
+`quota-exhausted`, `provider-disabled`, `node-disabled` or `provider-unhealthy`.
 
 ## Run a job
 

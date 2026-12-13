@@ -26,7 +26,7 @@ Interactive version, with notes on each check and scorer:
 | Capability snapshot | Last registry refresh (every minute on the server); a [pool](agent.md#pools) is read live on every plan |
 | `enabled` | Provider's `enabled` attribute |
 | Healthy | Whether the last capability refresh succeeded |
-| Tags | Provider's `meta` block, as `provider.meta.*` |
+| Meta | Provider's `meta` block, as `provider.meta.*` |
 | Tier | Provider's `tier` attribute; ranking reads it, and constraints and affinities see it as `provider.tier` |
 | Quota pools and usage | Provider's pools and the namespace's share, with the ledger's last usage snapshot; see [Quotas](quotas.md) |
 
@@ -126,7 +126,7 @@ placeholders filled from the task and the provider:
 | `files-unsupported` | `The task's templates write files, and this provider places none.` |
 | `resources-exceeded` | `The task asks for <n> millicores and this provider allows <max>.` or `The task asks for <n> MiB and this provider allows <max>.` A size taken from the provider's default reads `The task declares none and is sized at <n> ...` |
 | `duration-exceeded` | `The task's <timeout> timeout exceeds the <max> this provider allows.` |
-| `attribute-unknown` | `Nothing publishes "<attribute>". Provider attributes are <every published attribute>, and an operator's own tags live under provider.meta.` |
+| `attribute-unknown` | `Nothing publishes "<attribute>". Provider attributes are <every published attribute>, and an operator's own meta lives under provider.meta.` |
 | `constraint-unmet` | `The job requires <attribute> <operator> "<value>" and this provider publishes "<value>".` (or `publishes nothing for it.` when the attribute is absent) |
 | `quota-exhausted` | `The pool "<pool>" has <left> of <limit> <unit> left and this task needs <charge>, and the job will not pay for capacity beyond it.` For a namespace share the detail begins `The pool "<pool>" of namespace "<ns>"`. |
 
@@ -156,18 +156,22 @@ Vagabond does not publish is rejected as `attribute-unknown`, not
 ### Transient reasons
 
 `quota-exhausted`, `provider-disabled`, `node-disabled` and `provider-unhealthy` are transient:
-the same job may be admitted later without changing. When no provider admits a
-task and at least one rejection is transient, the plan is marked retryable
-(`Retryable` in the API) and `job plan` prints
-`At least one rejection is transient, so this may be admitted later.` Every
-other reason requires a change to the job or the configuration.
+the same job may be admitted later without changing. Every other reason requires
+a change to the job or the configuration.
+
+When no provider admits a task and at least one provider was rejected only for
+transient reasons, its first reason and every one in `Also`, the plan is marked
+retryable (`Retryable` in the API) and `job plan` prints
+`At least one provider was rejected only for reasons that may clear, so this may be admitted later.`
+A provider that is disabled and also fails a constraint is not counted: enabling
+it would not admit the job.
 
 ### Pools
 
 A [`containerd` or `firecracker`](agent.md#pools) provider is judged node by node. Each
 connected node in its pool runs all 16 checks as if it were the whole
 provider, with its own capability snapshot, `node.label.*` attributes and
-operator state, and the provider's allowlist, `enabled`, health, tags and
+operator state, and the provider's allowlist, `enabled`, health, meta and
 quota.
 
 - Every node that passes is a candidate of its own, ranked with its own

@@ -48,10 +48,18 @@ import (
 // -------------------------------------------------------------------------
 
 // testConfig is one provider that answers inside Submit and one that runs
-// until cancelled, so both a finished run and a cancel can be observed.
+// until cancelled, so both a finished run and a cancel can be observed. Only
+// the second has meta, so a listing shows it where it was given.
 const testConfig = `
 provider "fn" { type = "fake-function" }
-provider "box" { type = "fake-container" }
+
+provider "box" {
+  type = "fake-container"
+
+  meta {
+    groups = "free,eu"
+  }
+}
 `
 
 // helloJob is a parameterized function job routed to the synchronous provider.

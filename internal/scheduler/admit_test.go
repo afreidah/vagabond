@@ -592,3 +592,33 @@ func TestRetryable(t *testing.T) {
 		t.Error("a job refused on driver support is retryable")
 	}
 }
+
+// A disabled provider only waits for enabling when it is in the job's group:
+// outside it, enabling it changes nothing, so the plan must not say to wait.
+func TestRetryable_DisabledOutsideTheGroup(t *testing.T) {
+	t.Parallel()
+
+	req := baseRequest()
+	req.Routing = &job.Routing{Constraints: []job.Constraint{{
+		Attribute: plugin.MetaPrefix + "groups",
+		Operator:  job.OperatorSetContains,
+		Value:     "eu",
+	}}}
+
+	for _, tt := range []struct {
+		groups string
+		want   bool
+	}{
+		{groups: "free,eu", want: true},
+		{groups: "free,us", want: false},
+	} {
+		in := baseInput()
+		in.Meta = map[string]string{"groups": tt.groups}
+		in.Disabled = &state.Disabled{At: observed, By: "operator"}
+
+		result := Admit(req, []Input{in})
+		if got := result.Retryable(); got != tt.want {
+			t.Errorf("groups %q: Retryable() = %v, want %v", tt.groups, got, tt.want)
+		}
+	}
+}

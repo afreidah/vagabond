@@ -36,8 +36,8 @@ type File struct {
 
 // Job is a named collection of tasks and the routing policy applied to them.
 //
-// A job with no routing block is admissible everywhere, which differs from an
-// empty provider list that allows no provider.
+// A job with no routing block is admissible everywhere, as is one whose
+// routing names no providers.
 //
 // Namespace is nil when the job names none; the caller's -namespace or the
 // default namespace applies. Periodic is nil for a job launched only by hand.

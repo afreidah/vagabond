@@ -239,6 +239,22 @@ func TestDisabledHow(t *testing.T) {
 	}
 }
 
+// A provider's meta sits between its fields and its pools, sorted by key so
+// the output is the same on every run.
+func TestProviderDetail_Meta(t *testing.T) {
+	got := providerDetail(&api.ProviderListStub{
+		Name: "gcp-eu", Enabled: true, Healthy: true,
+		Meta: map[string]string{"region": "europe-west1", "groups": "paid,eu"},
+	})
+
+	want := "Name   = gcp-eu\nTier   = 0\nStatus = healthy\n\n" +
+		"Meta\ngroups = paid,eu\nregion = europe-west1\n\n" +
+		"No quota pools."
+	if got != want {
+		t.Errorf("detail =\n%s\nwant\n%s", got, want)
+	}
+}
+
 // A provider with no pools says so.
 func TestProviderDetail_NoPools(t *testing.T) {
 	got := providerDetail(&api.ProviderListStub{Name: "homelab", Tier: 1, Enabled: true, Healthy: true})

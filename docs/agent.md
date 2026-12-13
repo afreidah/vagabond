@@ -539,11 +539,12 @@ Each node is one member of the provider, with its own capability snapshot:
 | `node.label.<key>` | Each `-label` |
 
 No `provider.max_duration` is published: a node sets no duration limit.
-Provider `meta` tags and quota are the provider's, shared by every node.
+A provider's `meta` and quota are the provider's, shared by every node.
 
 ```hcl
 constraint {
   attribute = "node.label.gpu"
+  operator  = "="
   value     = "yes"
 }
 ```

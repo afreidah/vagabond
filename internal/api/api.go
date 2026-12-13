@@ -285,14 +285,16 @@ type ProviderList struct {
 
 // ProviderListStub is one provider's standing. Enabled is false when either
 // its configuration or an operator through the API turned it off, and
-// Disabled is set for the second. Pools is empty for a provider with no
-// declared budgets.
+// Disabled is set for the second. Meta is its meta block, which constraints
+// match as provider.meta.*. Pools is empty for a provider with no declared
+// budgets.
 type ProviderListStub struct {
 	Name     string
 	Tier     int
 	Enabled  bool
 	Disabled *Disabled `json:",omitempty"`
 	Healthy  bool
+	Meta     map[string]string `json:",omitempty"`
 	Pools    []ProviderPool
 }
 

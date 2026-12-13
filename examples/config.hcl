@@ -32,12 +32,13 @@
 provider "ibm-code-engine" {
   type = "fake-container"
 
-  # Your own labels. They reach a job as provider.meta.* attributes, which a
-  # constraint or affinity can match on. Vagabond never interprets them, so
-  # anything you want to route on belongs here.
+  # Your own key/value pairs. They reach a job as provider.meta.* attributes,
+  # which a constraint or affinity can match on. Vagabond never interprets
+  # them, so anything you want to route on belongs here, such as the groups a
+  # job selects with set_contains.
   meta {
     region = "us-south"
-    tier   = "lite"
+    groups = "free,us"
   }
 
   # What Vagabond may spend here, in the units the provider meters. Pools are

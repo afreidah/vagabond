@@ -18,6 +18,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/afreidah/vagabond/internal/api"
 	"github.com/afreidah/vagabond/internal/quota"
 	"github.com/afreidah/vagabond/internal/scheduler"
@@ -74,7 +76,8 @@ func (downDisabled) Disabled(context.Context) (map[state.Ref]state.Disabled, err
 // TESTS
 // -------------------------------------------------------------------------
 
-// Every configured provider is listed with the time usage was read.
+// Every configured provider is listed with the time usage was read, and with
+// its meta block when it has one.
 func TestProviders_ListsEveryProvider(t *testing.T) {
 	h := newHarness(t)
 
@@ -90,6 +93,16 @@ func TestProviders_ListsEveryProvider(t *testing.T) {
 
 	if list.Refreshed.IsZero() {
 		t.Error("Refreshed is zero, though the ledger read usage when it was built")
+	}
+
+	meta := map[string]map[string]string{}
+	for _, p := range list.Providers {
+		meta[p.Name] = p.Meta
+	}
+
+	want := map[string]map[string]string{"box": {"groups": "free,eu"}, "fn": nil}
+	if diff := cmp.Diff(want, meta); diff != "" {
+		t.Errorf("meta mismatch (-want +got):\n%s", diff)
 	}
 }
 

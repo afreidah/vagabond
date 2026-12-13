@@ -56,6 +56,7 @@ func providerStub(in *scheduler.Input) api.ProviderListStub {
 		Enabled:  in.Enabled && in.Disabled == nil,
 		Disabled: disabledStub(in.Disabled),
 		Healthy:  in.Healthy,
+		Meta:     in.Meta,
 		Pools:    make([]api.ProviderPool, 0, len(pools)),
 	}
 

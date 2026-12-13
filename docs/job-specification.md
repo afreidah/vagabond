@@ -616,6 +616,10 @@ constraint {
 }
 ```
 
+A group of providers is a `meta` key holding comma-separated names, selected
+with `set_contains`; a provider outside it is rejected `constraint-unmet`. See
+[grouping providers](configuration.md#grouping-providers).
+
 **`node.label.*`:** a [`containerd` or `firecracker`](agent.md) provider judges and ranks each
 connected node separately, and while it does, that node's labels are
 published under `node.label.`. A node failing a constraint is not a

@@ -15,6 +15,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/signal"
 	"slices"
@@ -339,6 +340,17 @@ func fields(pairs [][2]string) string {
 	}
 
 	return strings.TrimRight(b.String(), "\n")
+}
+
+// sortedFields turns a map into pairs for fields, ordered by key, so output
+// does not change with map iteration order.
+func sortedFields(m map[string]string) [][2]string {
+	pairs := make([][2]string, 0, len(m))
+	for _, key := range slices.Sorted(maps.Keys(m)) {
+		pairs = append(pairs, [2]string{key, m[key]})
+	}
+
+	return pairs
 }
 
 // uiWriter adapts a cli.Ui to io.Writer so the flag package can report through

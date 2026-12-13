@@ -189,7 +189,7 @@ func (c *JobPlanCommand) renderTask(t *api.TaskPlan, verbose bool) bool {
 		c.Ui.Output("No provider can run this task.")
 
 		if t.Retryable {
-			c.Ui.Output("At least one rejection is transient, so this may be admitted later.")
+			c.Ui.Output("At least one provider was rejected only for reasons that may clear, so this may be admitted later.")
 		}
 
 		return false

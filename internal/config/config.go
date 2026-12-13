@@ -182,7 +182,7 @@ type StoreBlock struct {
 // undecoded because its shape belongs to the plugin, which decodes and reports
 // on its own block. Vault lets the provider take tasks that read secrets from
 // Vault; which platforms keep a task's environment is the operator's call.
-// Meta is the operator's own tags, reaching admission as provider.meta.*
+// Meta is the operator's own key/value pairs, reaching admission as provider.meta.*
 // attributes Vagabond never interprets.
 type Provider struct {
 	Name    string `hcl:"name,label"`
