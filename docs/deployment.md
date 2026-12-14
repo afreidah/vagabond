@@ -46,12 +46,14 @@ make push DOCKER_REGISTRY=registry.internal   # linux/amd64 and linux/arm64, tag
 | Build / run base | `golang:1.27.5-alpine` / `alpine:3.21` with `ca-certificates` |
 | User | `appuser`, UID 10001 |
 | Entrypoint | `vagabond`; pass `server ...` or `agent ...` |
-| Ports | `EXPOSE 4747 4748` |
+| Ports | `EXPOSE 4747 4748 4750` |
 | Health check | None; use `GET /v1/health` for a server |
 | Registry | `REGISTRY`, else `$DOCKER_REGISTRY`, else `registry.example.com` |
 
 - `bind` and `agent_bind` default to loopback; set a non-loopback address to
   reach them from outside the container, and add `agent_tls` for `agent_bind`.
+  The [proxy](services.md#the-proxy), when configured, listens on
+  `0.0.0.0:4750` by default.
 - The server is PID 1; give each server container a distinct hostname
   ([Multiple servers](#multiple-servers)).
 - An agent runs as root and privileged ([agent](agent.md)), so it needs the
@@ -166,6 +168,7 @@ Details: [database](database.md#in-memory-store--dev).
 |---|---|---|---|---|
 | API, `bind` | `127.0.0.1:4747` | HTTP, JSON | Optional, `server { tls { ... } }` | API token when the configuration declares `token` blocks; client certificate when `tls` names a `ca`; otherwise none |
 | Agents, `agent_bind` | `127.0.0.1:4748` | gRPC over a multiplexed TCP session | Mutual, `server { agent_tls { ... } }`; required beyond loopback | Agent certificate; node name is its common name |
+| Proxy, `proxy { bind }` | `0.0.0.0:4750`, only with a `proxy` block | HTTP, requests to services | Optional, `proxy { tls { ... } }`, or ended at a load balancer in front | Per service: a `token` service needs `X-Vagabond-Token` with read on its namespace; a `public` one needs nothing |
 
 **Without `token` blocks or a `ca` the API has no authentication.** Anyone who
 can reach `bind` can register, run, stop and cancel jobs in any namespace, and
@@ -183,6 +186,11 @@ spend every configured provider's quota. The server warns at startup when
 - `/.well-known/jwks.json` serves public keys only, so Vault can read it
   presenting no token or certificate
   ([Reading secrets from Vault](#reading-secrets-from-vault)).
+
+The proxy listens beyond loopback by default, since a service's callers are
+not on the server's host. A `public` service answers anyone who reaches it, so
+limit who reaches the proxy with a firewall or the load balancer in front of
+it ([Services: Access](services.md#access)).
 
 ```hcl
 token "ci" {

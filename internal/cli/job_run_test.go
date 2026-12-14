@@ -324,7 +324,7 @@ func TestServiceJob_RegisterStatusRunPlan(t *testing.T) {
 	}
 
 	_, shown, _ := s.at([]string{"job", "status"}, "web")
-	if !strings.Contains(shown, "Deployments\nNo deployments yet.") || strings.Contains(shown, "Recent dispatches") {
+	if !strings.Contains(shown, "Deployments\nNo deployments.") || strings.Contains(shown, "Recent dispatches") {
 		t.Errorf("job status web:\n%s", shown)
 	}
 

@@ -7,7 +7,8 @@
 //
 // What the containerd and firecracker executor tests share: the image they
 // run, small and with a shell, a workload of it at the size a microVM boots
-// at, and a check of what a workload's network reaches.
+// at, a check of what a workload's network reaches, and one of whether it
+// answers at the address its executor reports.
 // -------------------------------------------------------------------------------
 
 package executor
@@ -15,6 +16,7 @@ package executor
 import (
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"strings"
 	"testing"
@@ -81,6 +83,57 @@ func reachScript(t *testing.T) string {
 	port := ln.Addr().(*net.TCPAddr).Port
 
 	return fmt.Sprintf("nc -z -w 3 1.1.1.1 443 && echo internet; nc -z -w 3 %s %d && echo node; true", node, port)
+}
+
+// serveScript answers the first connection to port 8080 with "served".
+const serveScript = "echo served | nc -l -p 8080"
+
+// addressFunc is an executor's Address.
+type addressFunc func(context.Context, string) (string, error)
+
+// served connects to workload id on port 8080 at the address its executor
+// reports, for as long as a microVM takes to boot, and returns what it read.
+// Each new reason an attempt failed is logged.
+func served(t *testing.T, address addressFunc, id string) string {
+	t.Helper()
+
+	var answer, last string
+
+	testkit.Eventually(t, 2*time.Minute, id+" to answer at its address", func() bool {
+		conn, err := dialAt(t.Context(), address, id)
+		if err != nil {
+			if err.Error() != last {
+				t.Logf("not answering yet: %v", err)
+				last = err.Error()
+			}
+
+			return false
+		}
+
+		defer func() { _ = conn.Close() }()
+
+		// The script keeps the connection open after writing, so the deadline ends the read
+		_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		read, _ := io.ReadAll(conn)
+		answer = strings.TrimSpace(string(read))
+
+		return true
+	})
+
+	return answer
+}
+
+// dialAt connects to workload id on port 8080 at the address its executor
+// reports.
+func dialAt(ctx context.Context, address addressFunc, id string) (net.Conn, error) {
+	host, err := address(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+
+	var d net.Dialer
+
+	return d.DialContext(ctx, "tcp", net.JoinHostPort(host, "8080"))
 }
 
 // logsFunc is an executor's Logs.

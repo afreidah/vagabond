@@ -172,10 +172,10 @@ func (c *JobStatusCommand) show(ctx context.Context, client *api.Client, name st
 }
 
 // deploymentTable renders a service's deployments in the order the server
-// lists them, with why one failed, or says there are none yet.
+// lists them, with why one failed, or says there are none.
 func deploymentTable(deployments []api.Deployment) string {
 	if len(deployments) == 0 {
-		return "No deployments yet."
+		return "No deployments."
 	}
 
 	return columns(func(w io.Writer) {

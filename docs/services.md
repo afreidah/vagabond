@@ -77,12 +77,26 @@ providers in a `free` group, as it would a batch job.
 ## Deploying
 
 `vagabond job register` stores the service and deploys it. `job plan` shows
-where it would go before anything is stored:
+where it would go before anything is stored. For `hello-web`, the busybox page
+[Writing a Service](https://vagabond.munchbox.cc/guides/writing-jobs/services/)
+builds, on a server with two agent pools and four cloud providers:
 
 ```shell
-vagabond job plan thumbnailer.vagabond.hcl
-vagabond job register thumbnailer.vagabond.hcl
-vagabond job status thumbnailer
+$ vagabond job plan hello-web.vagabond.hcl
+hello-web.web (container)
+homelab/oraclearm1          admitted  tier 1               score 100  observed 2026-12-14 17:56:57Z
+homelab/oraclearm2          admitted  tier 1               score 100  observed 2026-12-14 17:56:57Z
+homelab/nomad-client-04     admitted  tier 1               score 100  observed 2026-12-14 17:56:57Z
+homelab-vm/nomad-client-04  admitted  tier 1               score 100  observed 2026-12-14 17:56:57Z
+gcp-cloud-build             rejected  service-unsupported  The task is a service, and this provider hosts none.
+gcp-cloud-run               rejected  service-unsupported  The task is a service, and this provider hosts none.
+ibm-code-engine             rejected  service-unsupported  The task is a service, and this provider hosts none.
+oci-functions               rejected  driver-unsupported   The task uses the container driver and this provider offers function.
+Tiers: strict
+Deploys to: homelab, homelab-vm
+Requests go first to: homelab
+$ vagabond job register hello-web.vagabond.hcl
+Job "hello-web" registered as version 1 in namespace "default".
 ```
 
 A service is deployed to every provider its plan lists under `Deploys to`:
@@ -111,7 +125,25 @@ On an agent pool a deployment is ready at once: deploying only checks the
 task, and instances start when requests arrive.
 
 `vagabond job status <name>` lists a service's deployments in place of
-dispatches and executions, with the instances running for each:
+dispatches and executions, with the instances running for each. After a few
+requests to `hello-web`, `homelab` runs one instance:
+
+```shell
+$ vagabond job status hello-web
+Name      = hello-web
+Namespace = default
+Version   = 1
+Status    = registered
+
+Versions
+VERSION  REGISTERED
+1        2026-12-14 18:02:47Z
+
+Deployments
+PROVIDER    VERSION  STATE  INSTANCES  UPDATED               DETAIL
+homelab     1        ready  1          2026-12-14 18:02:47Z
+homelab-vm  1        ready  0          2026-12-14 18:02:47Z
+```
 
 | Column | Meaning |
 |---|---|
@@ -134,6 +166,23 @@ deployment removed.
 every deployment `removing`, and its hostnames stop answering once the proxy's
 routes are rebuilt, within 2 seconds. On an agent pool the server then cancels
 the running instances. Registering the service again deploys it anew.
+
+```shell
+$ vagabond job stop hello-web
+Job "hello-web" stopped in namespace "default".
+$ vagabond job status hello-web
+Name      = hello-web
+Namespace = default
+Version   = 1
+Status    = stopped
+
+Versions
+VERSION  REGISTERED
+1        2026-12-14 18:02:47Z
+
+Deployments
+No deployments.
+```
 
 ## The proxy
 
@@ -188,7 +237,10 @@ the request reaches the instance, for public services too. `Authorization` is
 passed through untouched, for the service's own authentication.
 
 ```shell
-curl -H "X-Vagabond-Token: $VAGABOND_TOKEN" https://thumbnailer.default.svc.example.com/
+$ curl -s -H "X-Vagabond-Token: $VAGABOND_TOKEN" https://hello-web.default.svc.example.com/
+hello from vagabond
+$ curl -s -o /dev/null -w '%{http_code}\n' https://hello-web.default.svc.example.com/
+401
 ```
 
 A `public` service answers anyone who can reach the proxy.
@@ -207,6 +259,16 @@ its own only in these cases:
 | `403` | A `token` service, and the token has no read on the service's namespace |
 | `502` | The provider failed to answer a request with a body, which the failed attempt consumed, so it is not sent again |
 | `503` | No provider can answer now: no deployment is ready, or every provider failed or was passed over because its quota pools refused |
+
+The body of each is one line of plain text. For a host no service claims, and
+for a service whose only provider failed to start an instance:
+
+```shell
+$ curl -s https://anything.default.svc.example.com/
+No service answers at anything.default.svc.example.com.
+$ curl -s -H "X-Vagabond-Token: $VAGABOND_TOKEN" https://hello-vm.default.svc.example.com/
+No provider can answer for service hello-vm now.
+```
 
 ## Choosing a provider per request
 
@@ -239,6 +301,21 @@ An agent pool runs nothing for a service until a request arrives. Then:
    finds the instance.
 4. At `max_instances`, requests beyond every instance's `concurrency` share
    the least busy instance.
+
+The first request pays for the start. To `hello-web` on a `containerd` node,
+then again while its instance ran:
+
+```shell
+$ curl -s -w '%{http_code} %{time_total}s\n' -H "X-Vagabond-Token: $VAGABOND_TOKEN" https://hello-web.default.svc.example.com/
+hello from vagabond
+200 2.032053s
+$ curl -s -w '%{http_code} %{time_total}s\n' -H "X-Vagabond-Token: $VAGABOND_TOKEN" https://hello-web.default.svc.example.com/
+hello from vagabond
+200 0.121685s
+```
+
+The same service routed to a `firecracker` pool took 7.2 seconds to its first
+answer, as the image was unpacked into a snapshot and a microVM booted.
 
 Requests reach an instance through the agent's existing connection to the
 server: the server opens a stream on the agent's session, and the agent

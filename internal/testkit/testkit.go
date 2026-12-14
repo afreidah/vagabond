@@ -5,17 +5,20 @@
 //
 // Helpers the tests of every package share: waiting for a condition that comes
 // to hold, minting an execution ID, a buffer a test reads while something else
-// still writes it, an HCL body parsed from a snippet, a job file on disk, and
-// a loopback port.
+// still writes it, an HCL body parsed from a snippet, a job file on disk, a
+// loopback port, and a request sent to one host through a proxy.
 // -------------------------------------------------------------------------------
 
 package testkit
 
 import (
 	"bytes"
+	"io"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -110,6 +113,39 @@ func FreeAddress(t testing.TB) string {
 	_ = l.Close()
 
 	return addr
+}
+
+// Through posts body to url with host as the request's Host, carrying each
+// non-empty header value, and returns the status and body of the answer, so
+// a case without a value sends no header at all.
+func Through(t testing.TB, url, host string, header http.Header, body string) (int, string) {
+	t.Helper()
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, url+"/", strings.NewReader(body))
+	if err != nil {
+		t.Fatalf("NewRequest() = %v", err)
+	}
+
+	req.Host = host
+
+	for name, values := range header {
+		for _, v := range values {
+			if v != "" {
+				req.Header.Add(name, v)
+			}
+		}
+	}
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("POST to %s = %v", host, err)
+	}
+
+	defer func() { _ = resp.Body.Close() }()
+
+	answer, _ := io.ReadAll(resp.Body)
+
+	return resp.StatusCode, string(answer)
 }
 
 // Buffer is a buffer that goroutines write while a test reads it, which a

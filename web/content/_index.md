@@ -1,6 +1,6 @@
 ---
 title: "Vagabond"
-description: "Compute broker for short-lived, stateless jobs on Cloud Run Jobs, Cloud Build, Code Engine Jobs, AWS Lambda, OCI Functions and agent nodes, with quota admission and per-run usage tracking."
+description: "Compute broker for batch jobs and scale-to-zero HTTP services on Cloud Run Jobs, Cloud Build, Code Engine Jobs, AWS Lambda, OCI Functions and agent nodes, with quota admission and usage metered per run and per request."
 layout: hextra-home
 ---
 
@@ -11,13 +11,13 @@ layout: hextra-home
 
 <div class="hx:mt-8 hx:mb-6">
 {{< hextra/hero-headline >}}
-  Compute broker for short-lived,<br class="hx:sm:block hx:hidden" /> stateless jobs
+  Compute broker for batch jobs<br class="hx:sm:block hx:hidden" /> and HTTP services
 {{< /hextra/hero-headline >}}
 </div>
 
 <div class="hx:mb-10">
 {{< hextra/hero-subtitle style="margin: 0 auto;" >}}
-  Jobs are written in Nomad-style HCL and run on Cloud Run Jobs, Cloud Build, Code Engine Jobs, AWS Lambda, OCI Functions or agent nodes.<br class="hx:sm:block hx:hidden" /> Backends are checked against each job's constraints, resources, cost limit and quota, and usage is recorded per run.
+  Jobs are written in Nomad-style HCL and run on Cloud Run Jobs, Cloud Build, Code Engine Jobs, AWS Lambda, OCI Functions or agent nodes.<br class="hx:sm:block hx:hidden" /> Backends are checked against each job's constraints, resources, cost limit and quota, and usage is recorded per run and per request.
 {{< /hextra/hero-subtitle >}}
 </div>
 
@@ -34,7 +34,7 @@ layout: hextra-home
 </div>
 
 <div class="vb-diagram">
-<img src="images/architecture.svg" width="1200" height="560" alt="The vagabond CLI calls the server's HTTP API. The server admits, ranks, dispatches and accounts for each task, keeps its records in Postgres or CockroachDB, and runs work on Google Cloud Run Jobs, Google Cloud Build, IBM Code Engine Jobs, AWS Lambda, OCI Functions, containerd on agent nodes, or Firecracker microVMs on agent nodes.">
+<img src="images/architecture.svg" width="1200" height="560" alt="The vagabond CLI calls the server's HTTP API, and HTTP clients send requests to services through the server's proxy. The server admits, ranks, dispatches and accounts for each task, deploys services and routes their requests, keeps its records in Postgres or CockroachDB, and runs work on Google Cloud Run Jobs, Google Cloud Build, IBM Code Engine Jobs, AWS Lambda, OCI Functions, containerd on agent nodes, or Firecracker microVMs on agent nodes.">
 </div>
 
 <div class="vb-sections">
@@ -112,8 +112,8 @@ Estimated cost: free</code></pre>
 
 ## Quotas
 
-Limits per backend in executions, GB-seconds, vCPU-seconds or seconds, reset
-daily or monthly, with optional shares per namespace. A backend the task would
+Limits per backend in executions, requests, GB-seconds, vCPU-seconds or
+seconds, reset daily or monthly, with optional shares per namespace. A backend the task would
 push past a limit is rejected. `max_cost_usd` defaults to 0, so a job runs
 only on free capacity unless it sets a budget.
 
@@ -126,7 +126,7 @@ only on free capacity unless it sets a budget.
 provider "aws-lambda" {
   type = "lambda"
 
-  pool "requests" {
+  pool "invocations" {
     meter  = "executions"
     limit  = 1000000
     period = "monthly"
@@ -168,6 +168,49 @@ $ vagabond node status
 NAME  POOL     ADDRESS         ARCH   EXECUTORS               CPU USED    MEMORY USED    WORKLOADS  CONNECTED
 box1  homelab  10.0.0.21:4211  amd64  containerd,firecracker  2000/8000m  4096/16384MiB  2          2026-09-28 07:12:40Z
 box2  homelab  10.0.0.22:3877  arm64  containerd              0/4000m     0/8192MiB      0          2026-09-28 07:14:02Z
+```
+
+</div>
+</div>
+
+<div class="vb-row">
+<div class="vb-text">
+
+## Services
+
+A service job answers HTTP and runs nothing while no requests arrive. It is
+deployed to every backend that can host it, and the proxy in `vagabond server`
+sends each request at `<job>.<namespace>.<domain>` to the highest ranked
+backend with quota left. Each request, and the instance time it causes, is
+charged to that backend's pools. On agent pools an instance starts on the
+first request and stops once it has gone idle.
+
+<a class="vb-more" href="docs/services/">Services</a>
+
+</div>
+<div class="vb-example">
+
+```shell
+$ curl -s -w '%{http_code} %{time_total}s\n' \
+    -H "X-Vagabond-Token: $VAGABOND_TOKEN" \
+    https://hello-web.default.svc.example.com/
+hello from vagabond
+200 2.032053s
+
+$ vagabond job status hello-web
+Name      = hello-web
+Namespace = default
+Version   = 1
+Status    = registered
+
+Versions
+VERSION  REGISTERED
+1        2026-12-14 18:02:47Z
+
+Deployments
+PROVIDER    VERSION  STATE  INSTANCES  UPDATED               DETAIL
+homelab     1        ready  1          2026-12-14 18:02:47Z
+homelab-vm  1        ready  0          2026-12-14 18:02:47Z
 ```
 
 </div>

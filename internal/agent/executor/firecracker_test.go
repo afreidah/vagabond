@@ -285,3 +285,14 @@ func TestFirecracker_Network(t *testing.T) {
 		}
 	}
 }
+
+// A microVM on its own network answers at the guest address the daemon
+// reports, where the agent's tunnel reaches a service instance.
+func TestFirecracker_ServesAtItsAddress(t *testing.T) {
+	f := newTestFirecracker(t)
+	id := boots(t, f, serveScript)
+
+	if got := served(t, f.Address, id); got != "served" {
+		t.Errorf("the microVM answered %q at its address, want served", got)
+	}
+}

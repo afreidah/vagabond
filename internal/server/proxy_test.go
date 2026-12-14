@@ -139,7 +139,7 @@ func TestProxy_ServesThroughAPool(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		status, body := through(t, proxyURL, tt.host, tt.token, "")
+		status, body := testkit.Through(t, proxyURL, tt.host, http.Header{api.TokenHeader: {tt.token}}, "")
 		if status != tt.status || (tt.body != "" && body != tt.body) {
 			t.Errorf("%s: POST = %d %q, want %d %q", tt.name, status, body, tt.status, tt.body)
 		}
@@ -226,7 +226,7 @@ provider "box" {
 		t.Fatalf("ChangeDeployment() = %v", err)
 	}
 
-	if status, body := through(t, serveProxy(t, srv), "web.default.svc.test", "", ""); status != http.StatusOK ||
+	if status, body := testkit.Through(t, serveProxy(t, srv), "web.default.svc.test", nil, ""); status != http.StatusOK ||
 		body != "answered" {
 		t.Errorf("POST = %d %q, want 200 \"answered\"", status, body)
 	}
@@ -327,35 +327,8 @@ provider "spare" {
 	}
 
 	for _, tt := range tests {
-		if status, _ := through(t, proxyURL, tt.host, "", tt.body); status != tt.status {
+		if status, _ := testkit.Through(t, proxyURL, tt.host, nil, tt.body); status != tt.status {
 			t.Errorf("%s: POST = %d, want %d", tt.name, status, tt.status)
 		}
 	}
-}
-
-// through posts body through the proxy at proxyURL to host, carrying token
-// when there is one, and returns the status and body of the answer.
-func through(t *testing.T, proxyURL, host, token, body string) (int, string) {
-	t.Helper()
-
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, proxyURL+"/", strings.NewReader(body))
-	if err != nil {
-		t.Fatalf("NewRequest() = %v", err)
-	}
-
-	req.Host = host
-	if token != "" {
-		req.Header.Set(api.TokenHeader, token)
-	}
-
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("POST to %s = %v", host, err)
-	}
-
-	defer func() { _ = resp.Body.Close() }()
-
-	answer, _ := io.ReadAll(resp.Body)
-
-	return resp.StatusCode, string(answer)
 }

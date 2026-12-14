@@ -627,6 +627,19 @@ func TestContainerd_PrivateWorkloadReachesTheNode(t *testing.T) {
 	}
 }
 
+// A workload on a network of its own answers at the address the executor
+// reports for it, where the agent's tunnel reaches a service instance.
+func TestContainerd_ServesAtItsAddress(t *testing.T) {
+	c := networked(t)
+	id := "exec-serves-" + time.Now().Format("150405.000")
+
+	run(t, c, id, serveScript, 0)
+
+	if got := served(t, c.Address, id); got != "served" {
+		t.Errorf("the workload answered %q at its address, want served", got)
+	}
+}
+
 // With -host-network a workload runs on the node's network and reaches
 // everything the node does.
 func TestContainerd_HostNetwork(t *testing.T) {
