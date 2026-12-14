@@ -39,8 +39,8 @@ import (
 // under the race detector.
 const signalTimeout = 2 * time.Second
 
-// newTestEndpoint builds an executions endpoint over execs with the given room
-// and a buffered change channel.
+// newTestEndpoint builds an executions endpoint over execs with the given room,
+// a buffered change channel and no instances.
 func newTestEndpoint(t *testing.T, cpu, memory int64, execs ...Executor) *executions {
 	t.Helper()
 
@@ -49,7 +49,7 @@ func newTestEndpoint(t *testing.T, cpu, memory int64, execs ...Executor) *execut
 		t.Fatalf("newExecutors() = %v", err)
 	}
 
-	return newExecutions(exec, &agentrpc.Resources{Cpu: cpu, Memory: memory}, make(chan struct{}, 32))
+	return newExecutions(exec, &agentrpc.Resources{Cpu: cpu, Memory: memory}, make(chan struct{}, 32), newInstances(exec))
 }
 
 // submitRequest builds an AgentExecutions SubmitRequest for containerd with

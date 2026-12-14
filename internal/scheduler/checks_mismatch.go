@@ -89,6 +89,11 @@ var features = []struct {
 		func(req *Request) bool { return req.Task.WritesFiles() },
 		func(*Request) string { return "The task's templates write files, and this provider places none." },
 	},
+	{
+		plugin.FeatureServices,
+		func(req *Request) bool { return req.Task.Service != nil },
+		func(*Request) string { return "The task is a service, and this provider hosts none." },
+	},
 }
 
 // lacks returns a check rejecting a provider without a feature in mask that

@@ -35,7 +35,7 @@ type Result struct {
 	ID       ID
 	ExitCode *int
 	Duration time.Duration
-	Billed   *quota.Execution
+	Billed   *quota.Usage
 	Reason   string
 
 	Logs          []byte

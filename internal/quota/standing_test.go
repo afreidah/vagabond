@@ -21,7 +21,7 @@ func requests(limit int64) Limits {
 func TestStanding_Unlimited(t *testing.T) {
 	t.Parallel()
 
-	if s := (Standing{}); !s.Unlimited() || s.Exceeded(Execution{}) != nil || s.FreePercent(Execution{}) != 100 {
+	if s := (Standing{}); !s.Unlimited() || s.Exceeded(Usage{}) != nil || s.FreePercent(Usage{}) != 100 {
 		t.Errorf("zero Standing: Unlimited() = %t, want no pools", s.Unlimited())
 	}
 
@@ -40,7 +40,7 @@ func TestStanding_FreePercentIsTheTighterLayer(t *testing.T) {
 		Share: Layer{Limits: requests(10), Usage: PoolUsage{"requests": 9}},
 	}
 
-	if got := s.FreePercent(Execution{}); got != 10 {
+	if got := s.FreePercent(Usage{}); got != 10 {
 		t.Errorf("FreePercent() = %d, want the share's 10", got)
 	}
 }
@@ -63,13 +63,13 @@ func TestStanding_Exceeded(t *testing.T) {
 	}
 
 	for _, tc := range cases {
-		short := tc.standing.Exceeded(Execution{})
+		short := tc.standing.Exceeded(Usage{})
 		if short == nil || short.String() != tc.want {
 			t.Errorf("%s: Exceeded() = %v, want %q", tc.name, short, tc.want)
 		}
 	}
 
-	if short := (&Standing{Total: room, Share: room}).Exceeded(Execution{}); short != nil {
+	if short := (&Standing{Total: room, Share: room}).Exceeded(Usage{}); short != nil {
 		t.Errorf("Exceeded() with room = %v, want nil", short)
 	}
 }

@@ -33,7 +33,8 @@ import (
 // -------------------------------------------------------------------------
 
 // dispatchJob starts a run of a registered job's current version, with its
-// metadata checked against what the job declares.
+// metadata checked against what the job declares. A service is refused: it
+// is deployed, never run.
 func (s *Server) dispatchJob(r *http.Request) (any, error) {
 	var req api.DispatchRequest
 	if err := decode(r, &req); err != nil {
@@ -45,12 +46,18 @@ func (s *Server) dispatchJob(r *http.Request) (any, error) {
 		return nil, err
 	}
 
+	if j.IsService() {
+		return nil, badRequest(fmt.Errorf("job %q is a service, deployed while it is registered; "+
+			"it has no runs to dispatch", j.Name))
+	}
+
 	return s.launch(r.Context(), origin, j)
 }
 
 // runJob starts a run of a job file without registering it, the API's
-// equivalent of job run. A periodic job is refused: only its schedule
-// launches it, once it is registered.
+// equivalent of job run. A periodic job is refused, since only its schedule
+// launches it once registered, and so is a service, deployed only once
+// registered.
 func (s *Server) runJob(r *http.Request) (any, error) {
 	var req api.RunRequest
 	if err := decode(r, &req); err != nil {
@@ -62,8 +69,11 @@ func (s *Server) runJob(r *http.Request) (any, error) {
 		return nil, err
 	}
 
-	if j.Periodic != nil {
+	switch {
+	case j.Periodic != nil:
 		return nil, badRequest(fmt.Errorf("job %q is periodic; register it with vagabond job register", j.Name))
+	case j.IsService():
+		return nil, badRequest(fmt.Errorf("job %q is a service; deploy it with vagabond job register", j.Name))
 	}
 
 	return s.launch(r.Context(), origin, j)

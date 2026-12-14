@@ -2,10 +2,10 @@
 title: "Database Schema"
 linkTitle: "Database Schema"
 description: "Interactive map of the Postgres store's tables and how they relate, with columns, keys, indexes and the queries that read and write each table."
-weight: 10
+weight: 11
 ---
 
-The tables of the Postgres store. CockroachDB runs the same migrations against the same schema; eleven of them run outside a transaction so CockroachDB applies each schema change on its own, and `execution_logs.data` reads back as `BYTES` there. Under `-dev` in-memory stores replace the database and none of these tables exist. **Hover over any table** for column details and usage context.
+The tables of the Postgres store. CockroachDB runs the same migrations against the same schema; fifteen of them run outside a transaction so CockroachDB applies each schema change on its own, and `execution_logs.data` reads back as `BYTES` there. Under `-dev` in-memory stores replace the database and none of these tables exist. **Hover over any table** for column details and usage context.
 
 {{< diagram >}}
 
@@ -15,6 +15,7 @@ window.vagabondDiagram = {
   // columns, keys and indexes are in its hover panel.
   roles: {
     registry: 'storage', runs: 'entry', ledger: 'filter', operators: 'decision', identity: 'process', schema: 'background',
+    services: 'success',
   },
 
   source: [
@@ -28,6 +29,9 @@ window.vagabondDiagram = {
     '        dispatches[dispatches]:::runs',
     '        executions[executions]:::runs',
     '        execution_logs[execution_logs]:::runs',
+    '    end',
+    '    subgraph SERVICES [Services]',
+    '        deployments[deployments]:::services',
     '    end',
     '    subgraph LEDGER [Quota ledger]',
     '        quota_reservations[quota_reservations]:::ledger',
@@ -49,6 +53,7 @@ window.vagabondDiagram = {
     '    dispatches -->|dispatch_id| executions',
     '    executions -->|previous_id| executions',
     '    executions -->|execution_id| execution_logs',
+    '    job_versions -->|namespace, job, version| deployments',
     '    jobs -.->|namespace, job| dispatches',
     '    jobs -.->|namespace, job| executions',
     '    executions -->|execution_id| quota_reservations',
@@ -59,7 +64,7 @@ window.vagabondDiagram = {
     jobs: {
       title: 'jobs',
       badge: 'registry', badgeText: 'job registry',
-      body: '<p>One row per registered job: which version is current, whether the job is stopped, and the schedule that version launches by. Registering an unchanged running job writes nothing; a changed one, or any register of a stopped job, inserts the next <code>job_versions</code> row and points this row at it. A job run from a file through <code>POST /v1/jobs/run</code> is never registered and has no row.</p>' +
+      body: '<p>One row per registered job: which version is current, whether the job is stopped, the schedule that version launches by, and whether it is a service. Registering an unchanged running job writes nothing; a changed one, or any register of a stopped job, inserts the next <code>job_versions</code> row and points this row at it. A job run from a file through <code>POST /v1/jobs/run</code> is never registered and has no row.</p>' +
         '<table class="dg-cols"><tr><th>Column</th><th>Type</th><th>Notes</th></tr>' +
         '<tr><td class="pk">namespace</td><td>TEXT</td><td>PRIMARY KEY (composite)</td></tr>' +
         '<tr><td class="pk">name</td><td>TEXT</td><td>PRIMARY KEY (composite)</td></tr>' +
@@ -68,10 +73,11 @@ window.vagabondDiagram = {
         '<tr><td>updated_at</td><td>TIMESTAMPTZ</td><td>Last register or stop</td></tr>' +
         '<tr><td>crons</td><td>TEXT[]</td><td>The current version&rsquo;s <code>periodic</code> crons; <code>\'{}\'</code> for a job with no block or a disabled one</td></tr>' +
         '<tr><td>time_zone</td><td>TEXT</td><td>The zone the crons are read in, <code>UTC</code> when the job file names none</td></tr>' +
-        '<tr><td>prohibit_overlap</td><td>BOOLEAN</td><td>Skip a launch while a dispatch of the job runs</td></tr></table>' +
-        '<div class="dg-idx"><b>Indexes:</b> PK (namespace, name), which serves the single-job read, the per-namespace listing ordered by name, and the register upsert. The periodic listing reads the whole table</div>' +
-        '<p>Used by: <code>Store.Register</code> (CurrentJobVersion, then PointJobAt, an upsert on <code>(namespace, name)</code> that sets the version and schedule and clears <code>stopped</code>) &bull; <code>Store.Job</code> (GetJob, for job status, a stop, and before a <a href="../task-path/">dispatch</a>, where <code>jobs.Current</code> refuses a stopped job) &bull; <code>Store.Jobs</code> (ListJobs, for <code>GET /v1/jobs</code>) &bull; <code>Store.PeriodicJobs</code> (ListPeriodicJobs, every job with crons that is not stopped, for each pass of <a href="../background-services/">periodic launches</a>) &bull; <code>Store.Stop</code> (StopJob; zero rows is not found). Every read joins <code>periodic_launches</code> for the last launch. See <a href="../../docs/database/#jobs-and-job_versions">Database</a>.</p>' +
-        '<p class="dg-metric">Key queries: CurrentJobVersion, PointJobAt, GetJob, ListJobs, ListPeriodicJobs, StopJob</p>'
+        '<tr><td>prohibit_overlap</td><td>BOOLEAN</td><td>Skip a launch while a dispatch of the job runs</td></tr>' +
+        '<tr><td>service</td><td>BOOLEAN</td><td>The current version is a service job, which the deployer deploys rather than dispatches. DEFAULT FALSE, the value on rows from before migration 18</td></tr></table>' +
+        '<div class="dg-idx"><b>Indexes:</b> PK (namespace, name), which serves the single-job read, the per-namespace listing ordered by name, and the register upsert. The periodic and service listings read the whole table</div>' +
+        '<p>Used by: <code>Store.Register</code> (CurrentJobVersion, then PointJobAt, an upsert on <code>(namespace, name)</code> that sets the version, schedule and <code>service</code> and clears <code>stopped</code>) &bull; <code>Store.Job</code> (GetJob, for job status, a stop, and before a <a href="../task-path/">dispatch</a>, where <code>jobs.Current</code> refuses a stopped job) &bull; <code>Store.Jobs</code> (ListJobs, for <code>GET /v1/jobs</code>) &bull; <code>Store.PeriodicJobs</code> (ListPeriodicJobs, every job with crons that is not stopped, for each pass of <a href="../background-services/">periodic launches</a>) &bull; <code>Store.ServiceJobs</code> (ListServiceJobs, every service job that is not stopped, by namespace and name, for each <a href="../background-services/">deploy pass</a> and routes refresh) &bull; <code>Store.Stop</code> (StopJob; zero rows is not found). Every read joins <code>periodic_launches</code> for the last launch. See <a href="../../docs/database/#jobs-and-job_versions">Database</a>.</p>' +
+        '<p class="dg-metric">Key queries: CurrentJobVersion, PointJobAt, GetJob, ListJobs, ListPeriodicJobs, ListServiceJobs, StopJob</p>'
     },
     periodic_launches: {
       title: 'periodic_launches',
@@ -97,7 +103,7 @@ window.vagabondDiagram = {
         '<tr><td>fingerprint</td><td>TEXT</td><td>Hex SHA-256 of the formatted source; compared with the new one on register</td></tr>' +
         '<tr><td>created_at</td><td>TIMESTAMPTZ</td><td>Register time</td></tr></table>' +
         '<div class="dg-idx"><b>Indexes:</b> PK (namespace, name, version), which serves the join in CurrentJobVersion, the single-version read, and the listing newest first</div>' +
-        '<p>Used by: <code>Store.Register</code> (CurrentJobVersion joins <code>jobs</code> to its current row for the fingerprint; InsertJobVersion) &bull; <code>Store.Version</code> (GetJobVersion: <code>jobs.Current</code> loads the current source to dispatch it through <code>POST /v1/job/{name}/dispatch</code>) &bull; <code>Store.Versions</code> (ListJobVersions, without the source, for <code>GET /v1/job/{name}</code>).</p>' +
+        '<p>Used by: <code>Store.Register</code> (CurrentJobVersion joins <code>jobs</code> to its current row for the fingerprint; InsertJobVersion) &bull; <code>Store.Version</code> (GetJobVersion: <code>jobs.Current</code> loads the current source to dispatch it through <code>POST /v1/job/{name}/dispatch</code>; the deploy pass loads each service version it deploys, once a pass, and the proxy each version it routes, once while it runs) &bull; <code>Store.Versions</code> (ListJobVersions, without the source, for <code>GET /v1/job/{name}</code>).</p>' +
         '<p class="dg-metric">Key queries: CurrentJobVersion, InsertJobVersion, GetJobVersion, ListJobVersions</p>'
     },
     dispatches: {
@@ -176,12 +182,32 @@ window.vagabondDiagram = {
         '<p>Used by: the execution runner\'s output capture while an execution runs (HoldsExecution checks the dispatch\'s lease, then DropExecutionLogs and InsertExecutionLog, in one transaction per write, at most one a second while output arrives: the chunks from <code>seq</code> on go, so the last chunk grows in place, and those before <code>keep_from</code> go past <code>max_log_mib</code>; NextExecutionLog to read back what another server stored before a takeover) &bull; the API (NextExecutionLog, one chunk per query, for <code>GET /v1/execution/{id}/logs</code> and its follow; <a href="../live-output/">live output</a>) &bull; <a href="../background-services/">garbage collection</a> (PruneExecutionLogs every hour and on <code>POST /v1/system/gc</code>, for executions that ended over <code>log_retention</code> ago; CollectDispatches, for the executions of a dispatch it deletes). See <a href="../../docs/database/#execution_logs">Database</a>.</p>' +
         '<p class="dg-metric">Key queries: HoldsExecution, DropExecutionLogs, InsertExecutionLog, NextExecutionLog, PruneExecutionLogs</p>'
     },
+    deployments: {
+      title: 'deployments',
+      badge: 'services', badgeText: 'services',
+      body: '<p>One row per version of a service job on one provider: where it stands, and where the platform serves it. The deployer inserts a row before asking the platform to deploy, and deletes it once the platform no longer holds the deployment, so the table holds only what is deploying, ready, failed or being removed. A service&rsquo;s instances on an agent pool have no rows; their nodes report them. Every write is a single statement outside a transaction.</p>' +
+        '<table class="dg-cols"><tr><th>Column</th><th>Type</th><th>Notes</th></tr>' +
+        '<tr><td class="pk">id</td><td>TEXT</td><td>PRIMARY KEY; UUIDv7, the deployment&rsquo;s name on the platform</td></tr>' +
+        '<tr><td>namespace</td><td>TEXT</td><td>UNIQUE (composite); namespace of the service job</td></tr>' +
+        '<tr><td>job</td><td>TEXT</td><td>UNIQUE (composite); job name</td></tr>' +
+        '<tr><td class="fk">version</td><td>BIGINT</td><td>UNIQUE (composite); the <code>job_versions</code> version deployed</td></tr>' +
+        '<tr><td>provider</td><td>TEXT</td><td>UNIQUE (composite); provider label from the configuration</td></tr>' +
+        '<tr><td>state</td><td>TEXT</td><td><code>deploying</code>, <code>ready</code>, <code>failed</code>, <code>removing</code></td></tr>' +
+        '<tr><td>endpoint</td><td>TEXT</td><td>Where the platform serves it; <code>\'\'</code> on insert, and for an agent pool, whose instances are reached through their nodes</td></tr>' +
+        '<tr><td>detail</td><td>TEXT</td><td>Why a <code>failed</code> deployment failed; <code>\'\'</code> on insert and otherwise</td></tr>' +
+        '<tr><td>created_at</td><td>TIMESTAMPTZ</td><td>Insert time</td></tr>' +
+        '<tr><td>updated_at</td><td>TIMESTAMPTZ</td><td>Last state change; the 10 minutes a <code>deploying</code> row has to become ready, and the 5 minutes a <code>failed</code> one waits to be deployed again, count from it</td></tr></table>' +
+        '<div class="dg-idx"><b>Indexes:</b> PK on id, which serves the change and the delete &bull; the unique key (namespace, job, version, provider), which CreateDeployment names in <code>ON CONFLICT</code>, so a version has one deployment per provider. The listing reads the whole table</div>' +
+        '<p><b>Create</b> (CreateDeployment) inserts the row <code>deploying</code>; when the version already has a row on the provider, <code>ON CONFLICT ... DO UPDATE</code> changes nothing and <code>RETURNING</code> gives that row, so a second server deploying at once takes the first one&rsquo;s ID. <b>Change</b> (ChangeDeployment) is one <code>UPDATE</code> by id that applies only while <code>state</code> is the one the server read; zero rows is <code>ErrStale</code>, and the next pass reads the row again. <b>Delete</b> (DeleteDeployment) of a row already gone is no error.</p>' +
+        '<p>Used by: the <a href="../background-services/">deploy pass</a> on every server, every 5s and after a register or stop (ListDeployments, then CreateDeployment, ChangeDeployment and DeleteDeployment) &bull; the proxy&rsquo;s routes refresh, every 2s with a <code>proxy</code> block, routing each service to its newest <code>ready</code> row per provider (ListDeployments; <a href="../services/">services</a>) &bull; the answer to an agent&rsquo;s report that holds a service instance, which has an instance cancelled once its row is gone or <code>removing</code> (ListDeployments) &bull; the API (ListDeployments for <code>GET /v1/job/{name}</code> on a service). Under <code>-dev</code> the rows are in memory and gone at exit, with the registered jobs. See <a href="../../docs/database/#deployments">Database</a>.</p>' +
+        '<p class="dg-metric">Key queries: CreateDeployment, ChangeDeployment, ListDeployments, DeleteDeployment</p>'
+    },
     quota_reservations: {
       title: 'quota_reservations',
       badge: 'ledger', badgeText: 'quota ledger',
-      body: '<p>What running executions are expected to cost: one row per pool the execution charges, in both layers, the provider\'s total and the namespace\'s share. Zero amounts are included so settling knows the period each pool was charged in. Inserted before each submission attempt, ahead of the execution row; deleted when the execution&rsquo;s runner settles, or by the reaper when no execution was recorded. A provider with no pools reserves nothing.</p>' +
+      body: '<p>What running executions are expected to cost: one row per pool the execution charges, in both layers, the provider\'s total and the namespace\'s share. Zero amounts are included so settling knows the period each pool was charged in. Inserted before each submission attempt, ahead of the execution row; deleted when the execution&rsquo;s runner settles, or by the reaper when no execution was recorded. The proxy reserves blocks for a service&rsquo;s requests here too, each under an ID no execution has: settled when replaced or once the deployment goes cold, and reaped when a server that died left one. A provider with no pools reserves nothing.</p>' +
         '<table class="dg-cols"><tr><th>Column</th><th>Type</th><th>Notes</th></tr>' +
-        '<tr><td class="pk fk">execution_id</td><td>TEXT</td><td>PRIMARY KEY (composite); the <code>executions.id</code> of the attempt</td></tr>' +
+        '<tr><td class="pk fk">execution_id</td><td>TEXT</td><td>PRIMARY KEY (composite); the <code>executions.id</code> of the attempt, or a proxy block&rsquo;s own UUIDv7</td></tr>' +
         '<tr><td class="pk">namespace</td><td>TEXT</td><td>PRIMARY KEY (composite); <code>\'\'</code> for the provider\'s total, otherwise that namespace\'s share. DEFAULT <code>\'\'</code></td></tr>' +
         '<tr><td class="pk">pool</td><td>TEXT</td><td>PRIMARY KEY (composite); pool label from the configuration</td></tr>' +
         '<tr><td>provider</td><td>TEXT</td><td>Provider label from the configuration</td></tr>' +
@@ -202,7 +228,7 @@ window.vagabondDiagram = {
         '<tr><td class="pk">provider</td><td>TEXT</td><td>PRIMARY KEY (composite)</td></tr>' +
         '<tr><td class="pk">pool</td><td>TEXT</td><td>PRIMARY KEY (composite)</td></tr>' +
         '<tr><td class="pk">period</td><td>TEXT</td><td>PRIMARY KEY (composite); <code>YYYY-MM</code> or <code>YYYY-MM-DD</code>, UTC</td></tr>' +
-        '<tr><td>used</td><td>BIGINT</td><td>Settled total in base units: executions; MiB&middot;ms for <code>gb_seconds</code>; millicore&middot;ms for <code>cpu_seconds</code>; ms for <code>seconds</code></td></tr>' +
+        '<tr><td>used</td><td>BIGINT</td><td>Settled total in base units: executions; requests; MiB&middot;ms for <code>gb_seconds</code>; millicore&middot;ms for <code>cpu_seconds</code>; ms for <code>seconds</code></td></tr>' +
         '<tr><td>updated_at</td><td>TIMESTAMPTZ</td><td>Last settle into the counter, the database\'s <code>NOW()</code></td></tr></table>' +
         '<div class="dg-idx"><b>Indexes:</b> PK (namespace, provider, pool, period), which serves the lookup in ReserveQuota and the upsert in SettleQuota</div>' +
         '<p>Used by: SettleQuota (<code>INSERT ... ON CONFLICT DO UPDATE</code> adding the amount; zero amounts write nothing) &bull; ReserveQuota (settled usage in the headroom test) &bull; ReadQuotaUsage, which sums this table and <code>quota_reservations</code> per pool in one statement, so a settle moving an amount between them is seen whole. That read fills the usage snapshot at startup, every 15s and before each task, and <a href="../admission/">admission</a> and ranking read the snapshot. See <a href="../quotas/">quotas</a> and <a href="../../docs/quotas/#ledger">Ledger</a>.</p>' +
@@ -240,11 +266,11 @@ window.vagabondDiagram = {
       body: '<p>goose\'s record of applied migrations. goose creates it on the first migrate; no migration defines it, and its layout is the goose v3.29 Postgres dialect\'s.</p>' +
         '<table class="dg-cols"><tr><th>Column</th><th>Type</th><th>Notes</th></tr>' +
         '<tr><td class="pk">id</td><td>INTEGER</td><td>PRIMARY KEY, GENERATED BY DEFAULT AS IDENTITY</td></tr>' +
-        '<tr><td>version_id</td><td>BIGINT</td><td>Migration number, 1 to 14 in this release</td></tr>' +
+        '<tr><td>version_id</td><td>BIGINT</td><td>Migration number, 1 to 18 in this release</td></tr>' +
         '<tr><td>is_applied</td><td>BOOLEAN</td><td>Whether the migration is applied</td></tr>' +
         '<tr><td>tstamp</td><td>TIMESTAMP</td><td>DEFAULT now(); no time zone</td></tr></table>' +
         '<div class="dg-idx"><b>Indexes:</b> PK on id</div>' +
-        '<p>Used by: <code>Store.Migrate</code> (goose applies the embedded migrations not yet recorded, at every server start, over a <code>database/sql</code> connection opened for it) &bull; <code>Store.VerifySchema</code> (reads <code>MAX(version_id)</code> where <code>is_applied</code> and requires it to equal <code>SchemaVersion</code>, 14; lower means a migration failed partway, higher means the binary is older than the database, and either stops the server from starting). See <a href="../../docs/database/#migrations">Migrations</a>.</p>'
+        '<p>Used by: <code>Store.Migrate</code> (goose applies the embedded migrations not yet recorded, at every server start, over a <code>database/sql</code> connection opened for it) &bull; <code>Store.VerifySchema</code> (reads <code>MAX(version_id)</code> where <code>is_applied</code> and requires it to equal <code>SchemaVersion</code>, 18; lower means a migration failed partway, higher means the binary is older than the database, and either stops the server from starting). See <a href="../../docs/database/#migrations">Migrations</a>.</p>'
     }
   }
 };
@@ -256,6 +282,7 @@ window.vagabondDiagram = {
 |------|------|
 | <span class="dg-swatch dg-storage"></span> | Registered jobs |
 | <span class="dg-swatch dg-entry"></span> | Runs |
+| <span class="dg-swatch dg-success"></span> | Services |
 | <span class="dg-swatch dg-filter"></span> | Quota ledger |
 | <span class="dg-swatch dg-decision"></span> | Operator switches |
 | <span class="dg-swatch dg-process"></span> | Workload identity |
@@ -267,13 +294,14 @@ An arrow joins two tables on the columns in its label, from the table that holds
 
 | Table | Purpose | Primary Key |
 |-------|---------|-------------|
-| **jobs** | Each registered job's current version, whether it is stopped, and its schedule | `(namespace, name)` |
+| **jobs** | Each registered job's current version, whether it is stopped, its schedule, and whether it is a service | `(namespace, name)` |
 | **job_versions** | Every registered version's source and fingerprint | `(namespace, name, version)` |
 | **periodic_launches** | When each periodic job last launched, or became periodic | `(namespace, name)` |
 | **dispatches** | One row per run of a job, with its lease | `dispatch_id` |
 | **executions** | One row per attempt of one task on one provider, with its result and where its output stands | `id` |
 | **execution_logs** | Each execution's output in 256 KiB chunks, up to `max_log_mib`, for `log_retention` | `(execution_id, seq)` |
-| **quota_reservations** | Declared charges held by executions not yet settled | `(execution_id, namespace, pool)` |
+| **deployments** | One version of a service job on one provider, with its state and where the platform serves it; unique on `(namespace, job, version, provider)` | `id` |
+| **quota_reservations** | Declared charges held by executions not yet settled, and the proxy's blocks | `(execution_id, namespace, pool)` |
 | **quota_usage** | Settled usage per pool per period | `(namespace, provider, pool, period)` |
 | **disabled** | Providers and agent nodes an operator turned off with `provider disable`, `node disable` or `node drain`, with when, by whom, and a drain's deadline | `(kind, name)` |
 | **signing_keys** | The private keys every server signs task identity tokens with | `id` |
@@ -300,3 +328,4 @@ An arrow joins two tables on the columns in its label, from the table that holds
 | `00015_dispatch_meta` | `dispatches.meta` (`'{}'` for existing rows); index `dispatches_job`. Outside a transaction |
 | `00016_dispatch_and_reaper_indexes` | Indexes `executions_dispatch` and `quota_reservations_created`. Outside a transaction |
 | `00017_disabled` | `disabled_providers` renamed `disabled`, with `kind` (`'provider'` for existing rows) and `drain_deadline`; primary key `(kind, name)`. Outside a transaction |
+| `00018_deployments` | `jobs.service` (`FALSE` for existing rows); `deployments`, empty, unique on `(namespace, job, version, provider)`. Outside a transaction |

@@ -274,6 +274,21 @@ func (f *Firecracker) Status(ctx context.Context, id string) (*agentrpc.Executio
 	})
 }
 
+// Address is the guest's address on its microVM's network, as the daemon
+// reports it in the workload's status.
+func (f *Firecracker) Address(ctx context.Context, id string) (string, error) {
+	st, err := f.Status(ctx, id)
+	if err != nil {
+		return "", err
+	}
+
+	if st.GetAddress() == "" {
+		return "", fmt.Errorf("vagabond-firecracker reports no address for workload %s", id)
+	}
+
+	return st.GetAddress(), nil
+}
+
 // Result returns what a finished workload produced: its exit code, unset when
 // the microVM died first, and how long it ran.
 func (f *Firecracker) Result(ctx context.Context, id string) (*agentrpc.ExecutionResult, error) {

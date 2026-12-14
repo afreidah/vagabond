@@ -118,7 +118,7 @@ func New(ctx context.Context, cfg *config.File, opts ...Option) (*Registry, hcl.
 	}
 
 	for i := range cfg.Providers {
-		e, entryDiags := newEntry(ctx, &cfg.Providers[i], o.nodes)
+		e, entryDiags := newEntry(ctx, &cfg.Providers[i], o.nodes, r.placer(cfg.Providers[i].Name))
 
 		diags = append(diags, entryDiags...)
 
@@ -166,8 +166,11 @@ func compileNamespaces(namespaces []config.Namespace) (map[string]map[string]quo
 	return compiled, diags
 }
 
-// newEntry constructs one provider from its configuration.
-func newEntry(ctx context.Context, cfg *config.Provider, conns *nodes.Conns) (*entry, hcl.Diagnostics) {
+// newEntry constructs one provider from its configuration, placing a
+// service's instances with place when it is made of nodes.
+func newEntry(
+	ctx context.Context, cfg *config.Provider, conns *nodes.Conns, place func(*job.Job) []string,
+) (*entry, hcl.Diagnostics) {
 	meta, diags := cfg.Meta.Attributes(nil)
 	if diags.HasErrors() {
 		return nil, diags
@@ -190,6 +193,7 @@ func newEntry(ctx context.Context, cfg *config.Provider, conns *nodes.Conns) (*e
 		Config:      cfg.ConfigBody(),
 		Credentials: credentials,
 		Nodes:       conns,
+		Place:       place,
 	})
 
 	diags = append(diags, buildDiags...)
@@ -296,20 +300,7 @@ func (r *Registry) Inputs(namespace string, standing func(namespace, provider st
 	defer r.mu.RUnlock()
 
 	for _, e := range r.entries {
-		caps, healthy := r.snapshot(e)
-
-		in := scheduler.Input{
-			Provider:     e.name,
-			Capabilities: caps,
-			Meta:         e.meta,
-			Tier:         e.tier,
-			Enabled:      e.enabled,
-			Healthy:      healthy,
-		}
-
-		if d, ok := r.disabled[state.Ref{Kind: state.KindProvider, Name: e.name}]; ok {
-			in.Disabled = &d
-		}
+		in := r.input(e)
 
 		if standing != nil {
 			in.Quota = standing(namespace, e.name)
@@ -319,6 +310,59 @@ func (r *Registry) Inputs(namespace string, standing func(namespace, provider st
 	}
 
 	return inputs
+}
+
+// input is what admission reads of e, without its quota. Called with r.mu
+// held.
+func (r *Registry) input(e *entry) scheduler.Input {
+	caps, healthy := r.snapshot(e)
+
+	in := scheduler.Input{
+		Provider:     e.name,
+		Capabilities: caps,
+		Meta:         e.meta,
+		Tier:         e.tier,
+		Enabled:      e.enabled,
+		Healthy:      healthy,
+	}
+
+	if d, ok := r.disabled[state.Ref{Kind: state.KindProvider, Name: e.name}]; ok {
+		in.Disabled = &d
+	}
+
+	return in
+}
+
+// placer is how the provider named places a service's instance on its nodes:
+// admission over its members as the registry presents them, so a node an
+// operator turned off or one that fails the job's constraints takes none,
+// and the nodes that pass in rank order.
+func (r *Registry) placer(name string) func(service *job.Job) []string {
+	return func(service *job.Job) []string {
+		e := r.find(name)
+		if e == nil {
+			return nil
+		}
+
+		r.mu.RLock()
+		in := r.input(e)
+		r.mu.RUnlock()
+
+		req, diags := scheduler.NewRequest(&service.Tasks[0], service.Routing, "")
+		if diags.HasErrors() {
+			return nil
+		}
+
+		result := scheduler.Admit(req, []scheduler.Input{in})
+		ranked := scheduler.Rank(req, result.Candidates)
+
+		nodes := make([]string, 0, len(ranked))
+		for i := range ranked {
+			nodes = append(nodes, ranked[i].Node)
+		}
+
+		return nodes
+	}
 }
 
 // snapshot is what e can take and whether it is healthy, read now from a
@@ -338,6 +382,11 @@ func (r *Registry) snapshot(e *entry) (plugin.Capabilities, bool) {
 
 	if e.vault {
 		caps.Features |= plugin.FeatureVault
+	}
+
+	// Only a provider that implements the contract can be handed a service
+	if _, ok := e.provider.(plugin.Service); !ok {
+		caps.Features &^= plugin.FeatureServices
 	}
 
 	// Set on each node, which admission judges alone; the snapshot is this call's own to change.

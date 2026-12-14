@@ -5,7 +5,7 @@
 //
 // With no name, the jobs registered in a namespace. With one, that job's
 // schedule if it has one, its versions and its most recent dispatches and
-// executions.
+// executions, or for a service its deployments.
 // -------------------------------------------------------------------------------
 
 package cli
@@ -47,7 +47,8 @@ Usage: vagabond job status [options] [name]
   With no name, lists the jobs registered in the namespace. With a name, shows
   that job's versions and its most recent dispatches and executions. A
   periodic job also shows its crons, time zone, whether it prohibits overlap,
-  and its next launch.
+  and its next launch. A service shows its deployments in place of dispatches:
+  each provider's version, state and running instances.
 
 Status Options:
 
@@ -153,15 +154,38 @@ func (c *JobStatusCommand) show(ctx context.Context, client *api.Client, name st
 		}
 	}))
 
-	b.WriteString("\n\nRecent dispatches\n")
-	b.WriteString(dispatchTable(status.Dispatches))
+	// A service has deployments where a batch job has runs
+	if status.Service {
+		b.WriteString("\n\nDeployments\n")
+		b.WriteString(deploymentTable(status.Deployments))
+	} else {
+		b.WriteString("\n\nRecent dispatches\n")
+		b.WriteString(dispatchTable(status.Dispatches))
 
-	b.WriteString("\n\nRecent executions\n")
-	b.WriteString(executionTable(status.Executions, false))
+		b.WriteString("\n\nRecent executions\n")
+		b.WriteString(executionTable(status.Executions, false))
+	}
 
 	c.Ui.Output(b.String())
 
 	return ExitSuccess
+}
+
+// deploymentTable renders a service's deployments in the order the server
+// lists them, with why one failed, or says there are none yet.
+func deploymentTable(deployments []api.Deployment) string {
+	if len(deployments) == 0 {
+		return "No deployments yet."
+	}
+
+	return columns(func(w io.Writer) {
+		_, _ = fmt.Fprintln(w, "PROVIDER\tVERSION\tSTATE\tINSTANCES\tUPDATED\tDETAIL")
+
+		for _, d := range deployments {
+			_, _ = fmt.Fprintf(w, "%s\t%d\t%s\t%d\t%s\t%s\n",
+				d.Provider, d.Version, d.State, d.Instances, stamp(d.Updated), d.Detail)
+		}
+	})
 }
 
 // standing renders whether a job can be dispatched: registered, or stopped

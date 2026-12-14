@@ -387,7 +387,7 @@ func TestRecord_LostExecutionThatAnswersIsCollected(t *testing.T) {
 	}
 
 	// The scripted result reports one second.
-	want := quota.FixtureContainer().Deltas(quota.Execution{CPU: 1000, Memory: 512, Duration: time.Second})
+	want := quota.FixtureContainer().Deltas(quota.Usage{CPU: 1000, Memory: 512, Duration: time.Second})
 
 	if got := usageOf(reg, "a")["compute"]; got != want["compute"] {
 		t.Errorf("compute = %d, want the result's %d", got, want["compute"])
@@ -415,7 +415,7 @@ func TestRecord_ForgottenExecutionFailsAtOnce(t *testing.T) {
 		t.Errorf("state = %s after %d polls, want failed at the second", r.State, p.polls)
 	}
 
-	reserved := quota.FixtureContainer().Deltas(quota.Execution{CPU: 1000, Memory: 512, Duration: 5 * time.Minute})
+	reserved := quota.FixtureContainer().Deltas(quota.Usage{CPU: 1000, Memory: 512, Duration: 5 * time.Minute})
 
 	if got := usageOf(reg, "a")["compute"]; got == 0 || got >= reserved["compute"] {
 		t.Errorf("compute = %d, want the time seen running: above 0, under the reserved %d", got, reserved["compute"])

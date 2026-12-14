@@ -288,6 +288,67 @@ func TestPeriodicJob_RegisterStatusRunPlan(t *testing.T) {
 	}
 }
 
+// serviceJob is a service no fake provider hosts.
+const serviceJob = `
+job "web" {
+  type = "service"
+
+  task "web" {
+    driver = "container"
+
+    config {
+      image = "busybox:1.36"
+    }
+
+    service {
+      port = 8080
+    }
+  }
+}
+`
+
+// A service registers, shows its deployments in its status in place of runs,
+// none yet where no provider hosts services, as its plan says, and running it
+// is refused.
+func TestServiceJob_RegisterStatusRunPlan(t *testing.T) {
+	s := serve(t, containerConfig)
+	path := testkit.JobFile(t, serviceJob)
+
+	code, planned, _ := s.at([]string{"job", "plan"}, path)
+	if code != ExitFailure || !strings.Contains(planned, "service-unsupported") {
+		t.Errorf("plan: exit %d\n%s", code, planned)
+	}
+
+	if code, stdout, stderr := s.at([]string{"job", "register"}, path); code != ExitSuccess {
+		t.Fatalf("register: exit %d\n%s%s", code, stdout, stderr)
+	}
+
+	_, shown, _ := s.at([]string{"job", "status"}, "web")
+	if !strings.Contains(shown, "Deployments\nNo deployments yet.") || strings.Contains(shown, "Recent dispatches") {
+		t.Errorf("job status web:\n%s", shown)
+	}
+
+	code, _, stderr := s.at([]string{"job", "run"}, path)
+	if code != ExitFailure || !strings.Contains(stderr, "is a service; deploy it with vagabond job register") {
+		t.Errorf("run: exit %d\n%s", code, stderr)
+	}
+}
+
+// Each deployment shows its provider, version, state, instances and why it
+// failed.
+func TestDeploymentTable(t *testing.T) {
+	got := deploymentTable([]api.Deployment{
+		{Provider: "homelab", Version: 2, State: "ready", Instances: 1},
+		{Provider: "cloud", Version: 2, State: "failed", Detail: "the image did not pull"},
+	})
+
+	for _, want := range []string{"PROVIDER", "homelab   2        ready   1", "cloud     2        failed  0", "the image did not pull"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("table lacks %q:\n%s", want, got)
+		}
+	}
+}
+
 // A time ahead reads as how long until it, and one behind or now as how long
 // since, both to the second.
 func TestRelative(t *testing.T) {

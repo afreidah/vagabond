@@ -175,7 +175,7 @@ func TestSubmit_ReportsWhatAWSBilled(t *testing.T) {
 		t.Fatalf("Submit() = %v", err)
 	}
 
-	want := quota.Execution{Memory: 512, Duration: 13 * time.Millisecond}
+	want := quota.Usage{Memory: 512, Duration: 13 * time.Millisecond}
 
 	if sub.Result.Billed == nil || *sub.Result.Billed != want {
 		t.Errorf("Billed = %+v, want %+v", sub.Result.Billed, want)

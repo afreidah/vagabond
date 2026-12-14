@@ -48,8 +48,8 @@ type Registry interface {
 // would pass a limit and pays is false; any other error means the charge was
 // not made, and nothing is dispatched on it.
 type Ledger interface {
-	Reserve(ctx context.Context, id execution.ID, namespace, provider string, e quota.Execution, pays bool) error
-	Settle(ctx context.Context, id execution.ID, namespace, provider string, actual quota.Execution) error
+	Reserve(ctx context.Context, id execution.ID, namespace, provider string, e quota.Usage, pays bool) error
+	Settle(ctx context.Context, id execution.ID, namespace, provider string, actual quota.Usage) error
 	Drop(ctx context.Context, id execution.ID) error
 	Reserved(ctx context.Context, id execution.ID) (bool, error)
 	Reap(ctx context.Context, orphaned ledger.Orphaned) (int, error)

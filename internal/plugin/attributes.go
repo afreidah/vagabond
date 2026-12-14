@@ -38,6 +38,7 @@ const (
 	AttrArbitraryImages = Prefix + "arbitrary_images"
 	AttrVault           = Prefix + "vault"
 	AttrFiles           = Prefix + "files"
+	AttrServices        = Prefix + "services"
 	AttrIsolation       = Prefix + "isolation"
 	AttrEstimatedCost   = Prefix + "estimated_cost"
 )
@@ -53,6 +54,7 @@ var featureAttributes = []struct {
 	{FeatureArbitraryImages, AttrArbitraryImages},
 	{FeatureVault, AttrVault},
 	{FeatureFiles, AttrFiles},
+	{FeatureServices, AttrServices},
 }
 
 // AttrFreeQuotaPercent is how much of a provider's free-tier allowance remains.

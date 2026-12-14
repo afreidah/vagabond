@@ -1,14 +1,16 @@
 ---
 title: "Architecture"
 seoTitle: "Architecture: Components, Pipeline and Packages"
-description: "Vagabond's components, the stages a task passes through and the package that owns each, the lint-enforced package boundaries, workload identity, and where state lives."
+description: "Vagabond's components, the stages a task passes through and the package that owns each, how a service is deployed and its requests routed, the lint-enforced package boundaries, workload identity, and where state lives."
 weight: 120
 ---
 
 Vagabond is a compute broker. A job file declares what a task needs; the
 server's configuration declares which providers exist and how much of each one's
 quota may be spent. The server decides which providers can run each task, ranks
-them, dispatches to the best, and records what the run used.
+them, dispatches to the best, and records what the run used. A
+[service](services.md) is deployed to every provider that can host it instead,
+and the server's proxy sends each of its requests to the best ranked one.
 
 ## Components
 
@@ -19,10 +21,10 @@ Interactive version, with notes on each component:
 
 | Component | Command | Does |
 |---|---|---|
-| Server | `vagabond server` | Serves the HTTP API on `127.0.0.1:4747` and accepts agents on `127.0.0.1:4748`. Holds the provider registry, admits and ranks tasks, runs dispatches, keeps the quota ledger, and runs the [background services](background-services.md). |
+| Server | `vagabond server` | Serves the HTTP API on `127.0.0.1:4747` and accepts agents on `127.0.0.1:4748`; with a `proxy` block, takes services' requests on `0.0.0.0:4750`. Holds the provider registry, admits and ranks tasks, runs dispatches, deploys services, keeps the quota ledger, and runs the [background services](background-services.md). |
 | CLI | `vagabond job ...`, `execution ...`, `node ...`, `provider ...` | Validates job files locally, then calls the server's [API](api.md). Holds no state. See the [CLI reference](cli.md). |
-| Agent | `vagabond agent` | Runs on a node apart from the server. Dials the server, reports the node's architecture, CPU, memory and executors, and runs the tasks placed on it in containerd, or in Firecracker microVMs through [vagabond-firecracker](firecracker.md). See [Agent](agent.md). |
-| Store | Postgres or CockroachDB | Holds registered jobs, dispatches and their leases, executions, quota usage and reservations, and the identity signing keys. Replaced by in-memory stores under `-dev`. See [Database](database.md). |
+| Agent | `vagabond agent` | Runs on a node apart from the server. Dials the server, reports the node's architecture, CPU, memory and executors, and runs the tasks placed on it in containerd, or in Firecracker microVMs through [vagabond-firecracker](firecracker.md), including services' instances, which it stops once idle. See [Agent](agent.md). |
+| Store | Postgres or CockroachDB | Holds registered jobs, dispatches and their leases, executions, services' deployments, quota usage and reservations, and the identity signing keys. Replaced by in-memory stores under `-dev`. See [Database](database.md). |
 | Providers | `provider` blocks in [configuration](configuration.md) | Plugins that run tasks on a backend: `cloud-run`, `cloud-build`, `code-engine`, `lambda`, `oci-functions`, `containerd` and `firecracker` (agent nodes), and the `fake-container`, `fake-function` and `fake-worker` test providers. |
 
 **Connections:**
@@ -34,7 +36,11 @@ Interactive version, with notes on each component:
   loopback, multiplexed with yamux.
   Each side serves gRPC on the streams the other opens, so the server calls the
   agent over a connection the agent dialed. The connection closing is the
-  liveness signal.
+  liveness signal. The server also opens tunnels on it, streams the agent
+  connects to a service instance's port ([Tunnels](agent.md#tunnels)).
+- Callers to a service: HTTP or HTTPS on the proxy listener, with an API token
+  in `X-Vagabond-Token` for a service that takes only callers with one
+  ([Service proxy](api.md#service-proxy)).
 - Server to cloud providers: each provider's own SDK, only inside its plugin.
 - Server to Vault, with a `vault` block: `hashicorp/vault/api`, to log a task
   in, read its secrets and revoke its token at submit. Vault to server:
@@ -53,7 +59,7 @@ Interactive version, with notes on each stage:
 | Parse and validate | `jobspec` | Decode HCL, substitute `${meta.*}`, check rules, report diagnostics against source lines |
 | Load | `jobs` | Load a job for `run`, `register` or `dispatch`; check dispatch metadata against `parameterized`; store and version registered jobs |
 | Begin | `dispatch` | Record the dispatch as `running`, leased to this server |
-| Admission | `scheduler` | Run 16 checks in 4 tiers against every provider; each rejection carries a reason code |
+| Admission | `scheduler` | Run 17 checks in 4 tiers against every provider; each rejection carries a reason code |
 | Ranking | `scheduler` | Score each candidate with `headroom`, any affinities and, under `weighted` tiers, `tier`; the score is their mean. Under `strict` tiers candidates order by tier, then score |
 | Reserve | `dispatch`, `ledger` | Charge the task's declared worst case against every pool it meters, provider total and namespace share; a refusal moves to the next candidate without spending a retry |
 | Submit | `dispatch`, `render`, `providers/*` | Start an [execution runner](dispatch.md#execution-runners), which renders the task's templates, logging in to Vault for a task with a `vault` block, then hands the task to the plugin under a fresh execution ID |
@@ -76,32 +82,53 @@ Interactive version, with notes on each stage:
 Each stage is described in [Scheduling](scheduling.md), [Quotas](quotas.md) and
 [Dispatch](dispatch.md).
 
+### Services
+
+A service job is never dispatched. `job run` and `job dispatch` refuse one;
+`job register` stores it, and two loops on every server take it from there:
+
+| Stage | Package | Does |
+|---|---|---|
+| Deploy | `server`, `deployment`, `providers/*` | Every 5 seconds, and at once after a register or stop on that server, plan the current version's task and record a deployment for each provider admitted, and each rejected only for reasons that may clear. Each record moves `deploying` -> `ready` or `failed` through the provider's `Service` calls; one no longer wanted is marked `removing`, undeployed and deleted |
+| Route | `proxy` | Every 2 seconds, map each service's hostnames to its newest `ready` deployment on each provider, ranked as admission ranks the providers, charging the service one quota block, so a provider whose pools cannot hold one is left out |
+| Proxy | `proxy`, `providers/*` | Check the caller's token, then send the request through the best ranked provider's transport whose quota block has room, trying the next when one fails before any request body was sent |
+| Meter | `proxy`, `ledger` | Estimate instance time from the requests in flight, and charge it with the request count in blocks reserved against the provider's pools, settled once the deployment goes idle or is no longer routed |
+
+On the `containerd` and `firecracker` providers, the transport starts an
+instance on a node as requests need it, reaches it through a tunnel on the
+agent's connection, and the agent stops it once idle. See
+[Services](services.md).
+
 ## Packages
 
 Every package under `internal/`. `cmd/vagabond` only calls `cli.Run`.
 
 | Package | Responsibility |
 |---|---|
-| `agent` | The `vagabond agent` process: connection to the server, cgroup delegation, workload reporting, and the executions endpoint the server calls (submit, cancel, release, stream logs) |
+| `agent` | The `vagabond agent` process: connection to the server, cgroup delegation, workload reporting, the executions endpoint the server calls (submit, cancel, release, stream logs), and service instances: the tunnels to them and their idle stop |
 | `agent/executor` | Runs an agent's workloads: as containers on containerd, and in microVMs through vagabond-firecracker's executor protocol |
+| `agent/executor/executortest` | An executor that runs nothing, holding workloads in memory, for tests of the agent and of what talks to it |
+| `agent/executor/executortest/fakedaemon` | Lets a test binary stand in for vagabond-firecracker as a real child process |
 | `agent/agenttest` | Runs a real agent for the tests of what it connects to |
 | `agent/fingerprint` | Reads the architecture, CPU and memory an agent may use, bounded by host, cgroups and operator caps |
-| `agentrpc` | Agent protocol: generated gRPC bindings for `agent.proto`, the yamux session they run over, and the node name an agent's certificate carries |
+| `agentrpc` | Agent protocol: generated gRPC bindings for `agent.proto`, the yamux session they run over, the tunnels opened on it, and the node name an agent's certificate carries |
 | `api` | HTTP API request and response bodies, and the client the CLI uses |
 | `backoff` | The doubling wait and context-aware sleep every retry loop uses: status polls, reroutes, store writes, releases, serialization retries, agent reconnects and accepts |
 | `cli` | Every command, `server` and `agent` included |
-| `config` | Operator configuration: providers, pools, namespaces, `scheduling`, `store`, `server` and its `vault` block; credential sources; config file discovery |
+| `config` | Operator configuration: providers, pools, namespaces, `scheduling`, `store`, `server` and its `vault` and `proxy` blocks; credential sources; config file discovery |
+| `deployment` | A service's deployment record and its states, and the errors stores and providers report about one |
 | `dispatch` | Begin, reserve, reroute; execution runners (submit, watch, collect, settle, release); leases, cancels through the lease, resumption, reaping, the credential retry |
 | `execution` | Execution and dispatch IDs, records, and the execution state machine |
+| `hclx` | What every HCL decoder reports problems with: an error found once a file decoded, and the values a field accepts |
 | `identity` | Workload identity: the signing keys, read from the store and rotated on a schedule, the token signed for a task at submit, and the key set Vault verifies it against |
 | `integration` | End-to-end tests: a real server on Postgres with fake providers (build tag `integration`) |
-| `job` | The provider-independent workload model: tasks, drivers, resources, routing, the `vault` and `template` blocks, and the task's environment |
+| `job` | The provider-independent workload model: tasks, drivers, resources, routing, the `vault`, `template` and `service` blocks, and the task's environment |
 | `jobs` | Registered jobs and versions, and the shared loading for run, register and dispatch |
 | `jobspec` | Parses `.vagabond.hcl` files, substitutes metadata, validates |
 | `ledger` | Quota reservations and settlement over a store, and the usage snapshot admission reads |
 | `nodes` | The agent nodes connected to a server, each node's room and reservations, and the loop that serves agents |
 | `panics` | Recovers a panic into an error for the unit of work it ended, logged with its stack and counted, and the gRPC interceptors that answer one with `Internal` |
-| `plugin` | The `Provider` interface, capability model, failure classes, the helpers every plugin shares, and the fake providers |
+| `plugin` | The `Provider` and `Service` interfaces, capability model, failure classes, the helpers every plugin shares, and the fake providers |
 | `plugin/plugintest` | What provider tests share: configuration fixtures, container and function tasks, and the live round trip against a real account |
 | `providers/aws` | The `lambda` provider: function tasks on AWS Lambda |
 | `providers/oci` | The `oci-functions` provider: function tasks on OCI Functions |
@@ -110,22 +137,25 @@ Every package under `internal/`. `cmd/vagabond` only calls `cli.Run`.
 | `providers/gcp/cloudbuild` | The `cloud-build` provider: container tasks as Cloud Build builds |
 | `providers/gcp/gcptest` | The fake Google both providers' tests run against, and their live-test settings |
 | `providers/ibm` | The `code-engine` provider: container tasks on Code Engine job runs |
-| `providers/pool` | The `containerd` and `firecracker` providers: container tasks on a pool of agent nodes, as containers or in microVMs |
+| `providers/pool` | The `containerd` and `firecracker` providers: container tasks on a pool of agent nodes, as containers or in microVMs, and services' instances started on them as requests need |
+| `providers/providertest` | The fake HTTP API the cloud providers' tests run against, answering each route with canned responses and keeping every request |
+| `proxy` | The service proxy: hostnames to deployments, the caller check, each request sent to the best ranked provider with room, and the meter that charges instance time and requests |
 | `ptr` | Helpers for reading optional specification fields |
 | `quota` | Pool budgets, meters and periods, and arithmetic over usage |
 | `registry` | Builds providers from configuration and holds their capability snapshots, adding the Vault feature to a provider with `vault = true` and to each of its nodes; resolves a provider's credential again after a 401 or 403 |
 | `render` | Renders a task's templates at submit, into its environment or its files, logging in to Vault for a task with a `vault` block and revoking the login after; every error rebuilt so it quotes no value |
 | `rest` | The one JSON-over-HTTP request path, for the API client, Cloud Run, Cloud Build, Code Engine and IBM IAM: a refusal kept with its status and body for the caller to classify, told apart from no answer |
 | `scheduler` | Admission and ranking |
-| `server` | HTTP routes, followed output read from the store, agent connections, dispatches in the background, upkeep timers, lifecycle |
+| `server` | HTTP routes, followed output read from the store, agent connections, dispatches in the background, the deployer, the proxy's listener and route refresh, upkeep timers, lifecycle |
 | `state` | Errors and records shared by every store |
-| `state/memory` | In-memory job, execution, disabled provider and signing key stores for `-dev` and tests |
-| `state/postgres` | Postgres and CockroachDB store: migrations, jobs, dispatches, executions, quota |
+| `state/memory` | In-memory job, execution, deployment, disabled provider and signing key stores for `-dev` and tests |
+| `state/postgres` | Postgres and CockroachDB store: migrations, jobs, dispatches, executions, deployments, quota |
 | `state/postgres/pgtest` | Starts Postgres and CockroachDB containers for integration tests |
 | `state/postgres/sqlc` | Query code generated by sqlc |
 | `state/statetest` | The rules every store keeps, run against the memory and Postgres stores |
 | `telemetry` | The logger, tracer and Prometheus metrics the server and agent build once from their flags and hand to every component, the span helpers, and the metrics and pprof listener ([Telemetry](telemetry.md)) |
-| `tlsconfig` | TLS for both server listeners and both clients: TLS 1.3, CA files or directories, client certificate verification |
+| `testkit` | Helpers the tests of every package share: waiting for a condition, an execution ID, an HCL body from a snippet, a job file on disk, a loopback port |
+| `tlsconfig` | TLS for the server's listeners and both clients: TLS 1.3, CA files or directories, client certificate verification |
 | `tlsconfig/tlstest` | Mints a CA and the server and client certificates it signs, for tests |
 | `vault` | The server's Vault client, built from the `vault` block alone: a login with a task's identity, reads as that login, and its revocation |
 | `version` | Build version, printed by `vagabond -version` and sent by the agent when it registers |
@@ -229,6 +259,7 @@ Optional interfaces, detected by type assertion:
 | `plugin.Targeter` | `Target` | The provider for the executions on one node, which dispatch uses for a node candidate or a record naming a node | `containerd`, `firecracker` |
 | `plugin.Reserver` | `Reserve` | Holding room on a node before the execution is recorded; `ErrNoRoom` is a refusal that spends no attempt | `containerd`, `firecracker` |
 | `plugin.Recredentialer` | `Recredential` | Taking a credential resolved again from its source after the platform answered 401 or 403; the call is then made once more | `cloud-run`, `cloud-build`, `code-engine`, `lambda`, `oci-functions` |
+| `plugin.Service` | `Deploy`, `Deployment`, `Undeploy`, `Transport` | Deploying a service under a deployment ID, and the transport the proxy sends its requests through | `containerd`, `firecracker` |
 
 See [Writing a provider](writing-a-provider.md).
 
@@ -251,20 +282,23 @@ One server process runs these concurrently:
 |---|---|---|
 | HTTP server | Until shutdown | Serves `/v1`; each request on its own goroutine |
 | Agent listener | Until shutdown | Accepts agent connections, one goroutine per session |
+| Proxy listener | Until shutdown, with a `proxy` block | Serves services' requests, each on its own goroutine, and refreshes the routes and sweeps the quota blocks every 2 seconds |
 | Dispatch | One per running dispatch | Runs the job's tasks to the end on a context that outlives the request that started it, then waits for every execution to be released |
 | Execution runner | One per execution not yet released | Submits, watches, collects, settles and releases one execution; the only writer of its record |
 | Output capture | One per running execution on a `LogCapturer` provider, with one storing what arrived every second | Copies the provider's output into the store from submission until the runner collects it |
 | Lease renewal | One per dispatch not yet done | Renews the dispatch lease every 20 seconds; the lease runs 60 seconds |
-| Upkeep | Seven loops until shutdown, eight with a `vault` block | Capability refresh (1 min), usage refresh (15 s), disabled provider read (5 s), reservation reaping (5 min), lapsed-lease claiming (30 s), garbage collection (1 h), periodic launches (at each launch, 1 min at most), and with a `vault` block signing key refresh (10 min) |
+| Upkeep | Eight loops until shutdown, nine with a `vault` block | Capability refresh (1 min), usage refresh (15 s), disabled provider read (5 s), reservation reaping (5 min), lapsed-lease claiming (30 s), garbage collection (1 h), periodic launches (at each launch, 1 min at most), service deploys (5 s, and at once after a register or stop), and with a `vault` block signing key refresh (10 min) |
 
 **Startup order:** load configuration, build the registry and refresh every
 provider, read the token secrets and build the Vault client, open, migrate and
 verify the store and read quota usage into the ledger (or build memory stores
-under `-dev`), load the API certificate, start accepting agents, listen on the
-API address, read which providers are disabled, read the signing keys, claim
-dispatches with lapsed leases and resume each in the background, reap stale
-reservations, then start upkeep, with the first pass of periodic launches at
-once, and serve HTTP.
+under `-dev`), load the API certificate, listen for agents and, with a `proxy`
+block, for services' requests, start accepting agents, build the proxy's routes
+and start serving them, listen on the API address, read which providers are
+disabled, read the signing keys, claim dispatches with lapsed leases and resume
+each in the background, reap stale reservations, then start upkeep, with the
+first passes of periodic launches and service deploys at once, and serve HTTP.
+Any listener that stops on its own stops the server.
 
 **Shutdown:** on SIGINT or SIGTERM the server stops accepting requests and gives
 in-flight ones 10 seconds to finish. Running dispatches are not cancelled; their
@@ -272,7 +306,9 @@ leases lapse once the process exits, and the next server to claim them resumes
 each execution at the first step its record does not show done, its output
 capture from what the store holds. Open `?follow=true` responses end at once;
 the client asks the next server from the bytes it has. The agent listener closes and every agent
-session is closed; agents reconnect with backoff.
+session is closed; agents reconnect with backoff. The proxy listener stops
+taking requests, and once it has stopped, the proxy settles every quota block
+it holds with what the block covered.
 
 Intervals, locks and failure handling for every loop are in
 [Background services](background-services.md).

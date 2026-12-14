@@ -611,12 +611,14 @@ impl ExecutorService for Executor {
         })
     }
 
-    // info is the executor as the agent registers it: its name, and what each
-    // microVM takes beyond what its workload declared.
+    // info is the executor as the agent registers it: its name, what each
+    // microVM takes beyond what its workload declared, and that it serves, each
+    // microVM having an address of its own.
     async fn info(&self, _ctx: &TtrpcContext, _: Empty) -> ttrpc::Result<NodeExecutor> {
         Ok(NodeExecutor {
             name: NAME.to_string(),
             overhead: MessageField::some(self.overhead()),
+            serves: true,
             ..Default::default()
         })
     }
@@ -886,7 +888,7 @@ mod tests {
     }
 
     // Info names the executor as workloads do, with the memory each microVM's
-    // cgroup allows Firecracker beyond its workload.
+    // cgroup allows Firecracker beyond its workload, and says it serves.
     #[tokio::test]
     async fn info_names_the_executor_and_its_overhead() {
         let dir = tempfile::tempdir().unwrap();
@@ -901,6 +903,7 @@ mod tests {
         assert_eq!(info.name, NAME);
         assert_eq!(info.overhead.memory, 32);
         assert_eq!(info.overhead.cpu, 0);
+        assert!(info.serves);
     }
 
     // A new executor holds every record saved before it, and update changes a

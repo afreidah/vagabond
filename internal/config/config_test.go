@@ -224,6 +224,20 @@ server {
 `,
 			want: "Missing agent CA",
 		},
+		"proxy tls with a ca": {
+			src: `
+server {
+  proxy {
+    tls {
+      cert = "proxy.pem"
+      key  = "proxy-key.pem"
+      ca   = "ca.pem"
+    }
+  }
+}
+`,
+			want: "Unused proxy CA",
+		},
 	}
 
 	for name, tc := range tests {
@@ -459,6 +473,43 @@ server {
 
 	if diff := cmp.Diff(want, file.Server); diff != "" {
 		t.Errorf("server block mismatch (-want +got):\n%s", diff)
+	}
+}
+
+// The proxy listens everywhere unless its block says otherwise, and decodes
+// its domain and certificate.
+func TestServerProxy(t *testing.T) {
+	t.Parallel()
+
+	if got := (&ProxyBlock{}).Address(); got != DefaultProxyBind {
+		t.Errorf("default bind = %s, want %s", got, DefaultProxyBind)
+	}
+
+	file := load(t, `
+server {
+  proxy {
+    bind   = "127.0.0.1:8080"
+    domain = "svc.example.com"
+
+    tls {
+      cert = "proxy.pem"
+      key  = "proxy-key.pem"
+    }
+  }
+}
+`)
+
+	want := &ProxyBlock{
+		Bind: new("127.0.0.1:8080"), Domain: "svc.example.com",
+		TLS: &TLSBlock{Cert: "proxy.pem", Key: "proxy-key.pem"},
+	}
+
+	if diff := cmp.Diff(want, file.Server.Proxy); diff != "" {
+		t.Errorf("proxy block mismatch (-want +got):\n%s", diff)
+	}
+
+	if got := file.Server.Proxy.Address(); got != "127.0.0.1:8080" {
+		t.Errorf("bind = %s, want 127.0.0.1:8080", got)
 	}
 }
 

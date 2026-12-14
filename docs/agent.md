@@ -1,7 +1,7 @@
 ---
 title: "Agent"
 seoTitle: "Agent: Running Workloads on Your Own Nodes"
-description: "The vagabond agent: flags, capacity, cgroup delegation, deployment, pools and placement, draining a node, the executor contract, node status, the agent protocol and troubleshooting."
+description: "The vagabond agent: flags, capacity, cgroup delegation, deployment, pools and placement, draining a node, the executor contract, service instances, node status, the agent protocol and its tunnels, and troubleshooting."
 weight: 510
 ---
 
@@ -17,6 +17,11 @@ now and how much of each is in use.
 Workloads belong to containerd and vagabond-firecracker, not to the agent
 process: they keep running when the agent stops or loses the server, and the
 agent finds them again when it starts.
+
+A node also runs the instances of [services](services.md) deployed to its
+pool's providers: workloads started when a request finds no instance with
+room, reached through tunnels on the agent's connection, and stopped by the
+agent once idle. See [Service instances](#service-instances).
 
 ## Requirements
 
@@ -36,7 +41,8 @@ agent finds them again when it starts.
 | TCP reach to the server's `agent_bind` | after startup, retried | `connecting to the server failed` warnings |
 
 The agent needs no inbound port. The server calls it back down the
-connection the agent opened.
+connection the agent opened, and reaches a service's instances through the
+same connection.
 
 ## Flags
 
@@ -65,7 +71,7 @@ vagabond agent -server 10.0.0.5:4748 -pool homelab -label gpu=no -memory 12288 \
 | `-max-log-mib <MiB>` | `16` | How much of each workload's output the node keeps, on both executors; the front of longer output is freed in 256 KiB chunks. Set it to at least the server's `max_log_mib`, or the server stores only what the node kept. At least `1`. |
 | `-image-retention <duration>` | `168h` | How long an image no workload has used is kept, on both executors, before it is removed with its content and snapshots ([Workloads](#workloads)). Every submission counts as a use. `0` keeps every image; a negative value is refused. |
 | `-cgroup-parent <path>` | empty | cgroup v2 path to create workloads under, prepared by the operator. Skips [cgroup delegation](#cgroup-delegation). |
-| `-host-network` | off | Run containers on the node's own network, reaching everything the node reaches. Off, each container gets a network of its own ([Networking](containerd.md#networking)). |
+| `-host-network` | off | Run containers on the node's own network, reaching everything the node reaches. Off, each container gets a network of its own ([Networking](containerd.md#networking)). On, the node's containers host no services, since instances would contend for one port on the node ([Service instances](#service-instances)). |
 | `-container-pool <cidr>` | `172.30.0.0/16` | Range container addresses come from. Must not overlap a network the node routes to. |
 | `-dns <address>` | `1.1.1.1` | Name server microVMs, and containers whose task does not set `network.private`, resolve through. Passed to vagabond-firecracker as `--dns`. |
 | `-cni-path <dir>` | `/opt/cni/bin` | Directory holding the CNI plugins. The image has them there. |
@@ -101,8 +107,9 @@ The full CLI reference is in [CLI](cli.md).
 7. Log the node, then ask each executor what it is: containerd answers by its
    version and, unless `-no-userns`, by its snapshotter being able to mount
    images ID-mapped; vagabond-firecracker by `Info`, once containerd's devmapper
-   snapshotter is found loaded. What they answer, each executor's name and
-   overhead, is what the node registers.
+   snapshotter is found loaded. What they answer, each executor's name,
+   overhead and whether its workloads can serve requests, is what the node
+   registers.
 8. Dial the server and stay connected until `SIGINT` or `SIGTERM`. Either
    signal closes the session and exits 0; workloads keep running. With TLS,
    `SIGHUP` reads the certificate and key again
@@ -408,15 +415,17 @@ node with `Node.Register`, and re-sends the same full report:
 | On connecting | The server learns the node and every workload it still holds. |
 | After `Submit` starts a workload | Room taken. |
 | After `Cancel` or `Release` | Room freed, workload gone. |
-| Every 10 seconds | Catches a workload that finished on its own. |
+| Every 10 seconds | Catches a workload that finished on its own. Just before it, the agent stops each [service instance](#service-instances) that has gone idle. |
 
 Signals are coalesced: several changes while a report is pending send one
 report. A failed periodic report is logged as `reporting workloads failed` and not
 retried; the next carries everything. The server answers every report with
-the held workloads it has no use for, which the agent releases, and, once a
-drain's deadline has passed, those to cancel; see
-[Releasing what nothing needs](#releasing-what-nothing-needs) and
-[Draining a node](#draining-a-node).
+the held workloads it has no use for, which the agent releases, and those to
+cancel: once a drain's deadline has passed, and service instances whose
+deployment is gone; see
+[Releasing what nothing needs](#releasing-what-nothing-needs),
+[Draining a node](#draining-a-node) and
+[Service instances](#service-instances).
 
 The connection closing is the only liveness signal; there is no heartbeat of
 Vagabond's own. yamux runs with its defaults on both sides: each pings the
@@ -486,6 +495,7 @@ provider "homelab-vm" {
 |---|---|---|
 | `pool` | The provider's label | The agents it draws on: those started with `-pool <pool>` |
 | `placement` | `spread` | How its nodes are ordered among equally scored candidates: `spread` puts the most free memory first, `pack` the least |
+| `idle` | `"5m"` | How long a [service](services.md)'s instance may go without a request before its agent stops it. The proxy also bills an instance for this long after its last request ([Service instances](#service-instances)) |
 
 - The `config` block is optional. `credentials` are resolved but unused. It
   accepts the provider-level settings every provider does, such as quota
@@ -493,6 +503,9 @@ provider "homelab-vm" {
   [`provider` block](configuration.md#provider-block).
 - Any other `placement` fails with the diagnostic `Unknown placement`:
   `Provider "<name>" sets placement to "<value>"; it is "spread" or "pack".`
+- An `idle` that is not a duration, is negative or is zero fails with the
+  diagnostic `Invalid idle`:
+  `Provider "<name>" sets idle to "<value>"; give a positive duration such as "5m".`
 - Only `vagabond server` can build one. Loading one elsewhere fails with the
   diagnostic `Agent nodes without a server`:
   `Provider "<name>" runs on agent nodes, which only vagabond server can reach.`
@@ -534,6 +547,7 @@ Each node is one member of the provider, with its own capability snapshot:
 | `provider.arbitrary_images` | `true` |
 | `provider.vault` | `true` when the provider block sets `vault = true` |
 | `provider.files` | `true`: the executor places the files a task's templates write, under `/local` and `/secrets` |
+| `provider.services` | `true` when the node's executor serves requests: always on a `firecracker` provider, and on a `containerd` one unless the agent runs with `-host-network`. A service's task is rejected `service-unsupported` on a node where it is `false` |
 | `provider.isolation` | `container` on a `containerd` provider, `vm` on a `firecracker` one |
 | `provider.estimated_cost` | `0` |
 | `node.label.<key>` | Each `-label` |
@@ -677,9 +691,12 @@ and the agent releases each as its executor's `Release` does
 
 - one whose execution is released
 - one no execution was recorded under, or whose ID is no execution's
+- a [service instance](#service-instances) that has stopped
 
 A workload whose record the store cannot read is kept, so a server that
-cannot reach its store releases nothing. The agent logs
+cannot reach its store releases nothing. A release stops a workload still
+running, so an instance the agent no longer knows as one, after a restart,
+is stopped and removed as no execution's. The agent logs
 `released a workload the server has no use for execution=<id>`; a failed one
 warns `releasing a workload the server has no use for` and is answered again on
 the next report.
@@ -709,9 +726,10 @@ across the agent's restarts until `vagabond node enable box1`. To stop new
 work without cancelling anything, use `vagabond node disable box1` instead.
 See [`node drain`](cli.md#node-drain).
 
-The agent logs `cancelled a workload past its node's drain deadline
-execution=<id>`; a failed cancel warns `cancelling a workload past its node's
-drain deadline failed` and is answered again on the next report.
+The agent logs `cancelled a workload the server stopped execution_id=<id>`; a
+failed cancel warns `cancelling a workload the server stopped failed` and is
+answered again on the next report. The same lines log the cancel of a
+[service instance](#service-instances) whose deployment is gone or `removing`.
 
 ## Workloads
 
@@ -731,7 +749,8 @@ Every executor keeps the same contract, which the server relies on:
 | Output | Standard output and error together, the last `-max-log-mib` of it kept until `Release`, read from any byte offset; a read from before the kept part begins where that part does |
 | Timeout | Measured from the saved start: `SIGTERM`, then `SIGKILL` 10 seconds later; ends `failed` |
 | Cancel | `SIGTERM`, then `SIGKILL` 10 seconds later; ends `cancelled` whatever the exit |
-| Release | Deletes everything kept for it; one not held is released already |
+| Release | Deletes everything kept for it, stopping it first if it still runs; one not held is released already |
+| Address | A workload with a network of its own reports the address it listens at on the node, where the agent reaches a [service instance](#service-instances) |
 | Images | Pulled on every `Submit`, which resolves the tag against the registry and downloads only layers the node lacks. One no container names and no submission has pulled within `-image-retention` is removed within the hour, its content and snapshots with it ([Image cleanup](background-services.md#image-cleanup)) |
 | Restarts | Workloads outlive the agent, which finds them again when it starts |
 
@@ -739,6 +758,63 @@ How each executor keeps it, and where it differs, is on its own page. A
 microVM differs from a container in its own kernel, its network behind NAT,
 its memory charged with Firecracker's overhead, and a workload that is not
 PID 1, so `SIGTERM` ends a plain `sh -c` at once with 143.
+
+## Service instances
+
+A [service](services.md) deployed to a `containerd` or `firecracker`
+provider runs as instances on the pool's nodes. The server starts one when a
+request finds no instance with room, up to the service's `max_instances`,
+placing it as it places an execution: admission and ranking over the
+provider's nodes, then room reserved on the first node with enough
+([Placement](#placement)). The agent receives it as any workload, through
+`Submit`, with the deployment it serves, the port it listens on and the
+provider's `idle`.
+
+| | Service instance |
+|---|---|
+| Executors | Those that serve: `firecracker` always; `containerd` unless the agent runs with `-host-network`, where instances would contend for one port on the node. A node whose executor does not serve is rejected for a service with `service-unsupported` |
+| Room | Taken and freed as any workload's, its declared size plus the executor's overhead. `node status` counts a running instance among `WORKLOADS` |
+| Record | In the agent's memory only: which held workloads are instances, the deployment each serves, its port, its open tunnels and when the last one closed. No execution record is written, so `execution list` does not show it |
+| Report | Each instance in `Node.Register`'s `held[]` carries `deployment_id`. The server counts the running ones into a deployment's `Instances` ([Read a job](api.md#read-a-job)) |
+| Idle stop | Every 10 seconds, before reporting, the agent stops each instance with no tunnel open that has gone `idle` since its last tunnel closed, or since it started, as `Cancel` stops a workload |
+
+**Tunnels.** Requests reach an instance through tunnels: raw streams the
+server opens on the agent's connection, beside the gRPC streams. The agent
+connects each one to the instance's address and port, 5 seconds at most to
+connect, then copies bytes both ways until either side closes. The address is
+the container's own on its network ([Networking](containerd.md#networking)),
+or the microVM guest's on its `/30`, which vagabond-firecracker reports in
+`Status` ([Networking](firecracker.md#networking)). No port is published on
+the node, and the node needs no inbound port for it. A tunnel for a workload
+the agent does not hold as an instance, or one it cannot connect, is refused
+with the reason, such as `no instance <id> on this node`, which the server
+counts as the provider failing to answer. The server keeps idle connections
+to an instance for half the pool's `idle` at most, so a connection left open
+never keeps an instance from stopping.
+
+**What the server answers for instances:**
+
+| Instance | Answer |
+|---|---|
+| Stopped, idle or otherwise | Release it |
+| Running, its deployment `removing` or gone | Cancel it |
+| Running past its node's drain deadline | Cancel it |
+| Running, its deployment live | Keep it |
+| The store cannot list deployments | Keep it, whatever its state |
+
+An instance stopped by its agent, cancelled or released starts again only
+when a request needs one. The record does not survive the agent: after a
+restart its instances report no deployment, so the server answers them as
+workloads of no execution and the agent releases them, running or not, and
+the next request starts a new one. Until the node's next report shows an
+instance gone, a request sent to it is refused at the tunnel, which the proxy
+takes as the provider failing to answer.
+
+**Logs:** info `stopped an idle service instance` with `execution_id`; warn
+`stopping an idle service instance failed` with `execution_id` and `error`. A
+cancel the server answers with logs `cancelled a workload the server stopped`
+([Draining a node](#draining-a-node)). An instance that failed to stop is
+tried again on the next report.
 
 ## Node status
 
@@ -772,7 +848,9 @@ The same data is `GET /v1/nodes`; see [List nodes](api.md#list-nodes).
 
 One TCP connection from agent to server, multiplexed with yamux. Each side
 serves gRPC on the streams the other opens, so the server calls the agent
-without the agent listening on anything.
+without the agent listening on anything. The server also opens
+[tunnels](#tunnels) on it, raw streams to a service's instances outside
+gRPC.
 
 ![The agent dials one mutual TLS connection to the server, multiplexed with yamux, and presents a certificate whose common name is its node name. The agent calls the server's Node service to register under that name and its executors; the server calls the agent's AgentExecutions service to run workloads. The agent starts each workload on the node's containerd, or through vagabond-firecracker in a microVM, inside the agent's cgroup.](assets/agent-connection.svg)
 
@@ -791,9 +869,9 @@ regenerate with `make generate`.
 
 | RPC | Request | Response |
 |---|---|---|
-| `Node.Register` | `name`, `pool`, `labels`, `architecture`, `capacity` (cpu, memory), `version`, `held[]` (execution ID, what it takes, running), `executors[]` (`name`, `overhead`). Field 6, `runtimes`, is reserved | `release[]`: held execution IDs to release, empty when the server cannot tell; `cancel[]`: held execution IDs a drain's deadline overran, to cancel unless they have ended |
-| `AgentExecutions.Submit` | `execution_id`, `workload`: `image`, `command`, `args`, `env`, `working_dir`, `resources`, `timeout`, `executor`. Field 8, `runtime`, is reserved | `state`, `provider_id` |
-| `AgentExecutions.Status` | `execution_id` | `state`, `provider_id`, `started_at`, `ended_at` |
+| `Node.Register` | `name`, `pool`, `labels`, `architecture`, `capacity` (cpu, memory), `version`, `held[]` (execution ID, what it takes, running, and on a service instance `deployment_id`), `executors[]` (`name`, `overhead`, `serves`). Field 6, `runtimes`, is reserved | `release[]`: held execution IDs to release, empty when the server cannot tell; `cancel[]`: held execution IDs to cancel unless they have ended, those a drain's deadline overran and service instances whose deployment is gone |
+| `AgentExecutions.Submit` | `execution_id`, `workload`: `image`, `command`, `args`, `env`, `working_dir`, `resources`, `timeout`, `executor`, `private_network`, `files`, and on a service instance `service` (`deployment_id`, `port`, `idle`). Field 8, `runtime`, is reserved | `state`, `provider_id` |
+| `AgentExecutions.Status` | `execution_id` | `state`, `provider_id`, `started_at`, `ended_at`, `address`: on a `firecracker` workload the guest's address, as vagabond-firecracker reports it; empty on a `containerd` one, whose address the agent reads from the container's labels |
 | `AgentExecutions.Result` | `execution_id` | `exit_code` (unset if never exited), `duration`. Fields 3 and 4, which carried a tail of the output, are reserved |
 | `AgentExecutions.Cancel` | `execution_id` | empty |
 | `AgentExecutions.Release` | `execution_id` | empty |
@@ -822,6 +900,27 @@ executors, and an older agent refuses a workload naming one.
 A panic in a handler on either side, the agent's or the server's `Node`
 service, answers `Internal` (`internal error in <method>`) and is logged at
 error with its stack; the session and the process carry on.
+
+### Tunnels
+
+A tunnel is a stream the server opens on the session to reach one
+[service instance](#service-instances). The agent tells it from a gRPC stream
+by its first 4 bytes:
+
+| Step | Bytes |
+|---|---|
+| The server opens a stream and writes | `VGT1`, then the instance's execution ID, its length before it in 2 bytes, big-endian |
+| The agent connects to the instance and answers | A 2-byte length and text: empty once connected, otherwise why it could not connect |
+| Then | Bytes copied both ways until either side closes, then both are closed |
+
+- Every stream that does not start with `VGT1` goes to the gRPC server.
+- A stream that sends fewer than 4 bytes within 10 seconds is closed.
+- The server takes no tunnels from its agents; one opened there is refused
+  with `this side takes no tunnels`.
+- The request that needs a tunnel bounds how long opening it may take. Once
+  open, a tunnel lasts as long as the connection the server carries over it.
+- An agent from before tunnels registers no executor that serves, so no
+  instance is placed on its node.
 
 ## Security
 
@@ -919,7 +1018,7 @@ vagabond agent -server 10.0.0.5:4748 -pool homelab \
 | Symptom | Cause | Fix |
 |---|---|---|
 | `connecting to the server failed ... error="dialing <addr>: ... connection refused"` repeating | Server not listening there, or `agent_bind` still loopback | Set `agent_bind` to a reachable address; check `-server`. |
-| Agent exits at startup: `the CNI plugin ptp: ... no such file or directory` | `-cni-path` holds no plugins: a binary outside the image, or a changed `-cni-path` | Install `ptp`, `host-local` and `loopback` from [containernetworking/plugins](https://github.com/containernetworking/plugins/releases) there, or run with `-host-network`. |
+| Agent exits at startup: `the CNI plugin ptp: ... no such file or directory` | `-cni-path` holds no plugins: a binary outside the image, or a changed `-cni-path` | Install `ptp`, `host-local` and `loopback` from [containernetworking/plugins](https://github.com/containernetworking/plugins/releases) there, or run with `-host-network`, whose containers host no services. |
 | A job's workload cannot reach a service on the LAN or the node | Containers and microVMs reach only the internet unless the task asks ([Networking](containerd.md#networking)) | Set `network { private = true }` in the task. |
 | A workload fails with `Operation not permitted` where it worked as root before, as `ping` does | Containers keep eight capabilities and gain no privileges ([Hardening](containerd.md#hardening)) | Add the capability it needs with `-cap-add`, such as `-cap-add NET_RAW` for `ping`. |
 | Submissions fail with `attaching <id> to its network: ...` | The agent in a container without `--pid host`, or the pool used up | Run it with `--pid host`; widen `-container-pool`. |
@@ -928,6 +1027,7 @@ vagabond agent -server 10.0.0.5:4748 -pool homelab \
 | Agent exits at startup: `vagabond-firecracker at <socket> does not answer` | The daemon not running, or not yet serving | Start vagabond-firecracker first; under systemd, order the agent after it. |
 | Agent exits at startup: `has no devmapper snapshotter` or `devmapper snapshotter did not load` | containerd lacks a working devmapper thin pool | Configure one ([containerd's devmapper guide](https://github.com/containerd/containerd/blob/main/docs/snapshotters/devmapper.md)). |
 | `closest node <name>: ...` in plan | No node passes admission | Read the reason; check `node.label.*` constraints and free room. |
+| A service's plan rejects a `containerd` provider with `service-unsupported` | Its nodes' agents run with `-host-network`, whose containers host no services | Run those agents without `-host-network`, or deploy the service to a `firecracker` provider. |
 | Dispatch reports `no node in pool "<pool>" has room for ...` | Every admitted node full, or reservations pending | Wait for work to finish or add capacity. Reservations expire after 2 minutes. |
 | Two agents alternate in `node status`, both logging `lost the server` | Same `-name` on two hosts. The server logs nothing while they alternate. | Give each a unique `-name`. |
 | Agent logs `connecting to the server failed ... registering: rpc error: code = Unavailable ...`; server logs `agent connection failed ... tls: first record does not look like a TLS handshake` | Agent started without `-tls-*` against a server with `agent_tls` | Pass `-tls-ca`, `-tls-cert` and `-tls-key`. |

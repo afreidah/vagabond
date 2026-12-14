@@ -2,7 +2,7 @@
 title: "Live Output"
 linkTitle: "Live Output"
 description: "Interactive diagram of a running execution's output: captured into the store by the server holding its dispatch, from agent nodes, Cloud Run, Cloud Build and Code Engine, and followed from the store by the CLI through any server."
-weight: 7
+weight: 8
 ---
 
 How a running execution's output reaches the terminal: the execution's runner captures it into the store while it runs, from an agent node, Cloud Logging for Cloud Run and Cloud Build, or the pod log for Code Engine, and the CLI follows the stored copy through whichever server answers. There is one copy, written once and read by every client, and positions in it count from the first byte the task printed. **Hover over any component** for implementation details.

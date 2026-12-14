@@ -85,7 +85,7 @@ server under a supervisor that restarts it.
 | Source | `internal/state/postgres/migrations/*.sql`, embedded in the binary |
 | Applied | At every `vagabond server` start, pending ones only |
 | Version table | `goose_db_version`, created by goose |
-| Expected version | `17` in this release (`SchemaVersion`) |
+| Expected version | `18` in this release (`SchemaVersion`) |
 | Connection | A separate `database/sql` connection opened from the DSN as written and closed after; the 5s `connect_timeout` default does not apply to it |
 
 After migrating, the server reads `MAX(version_id)` from `goose_db_version`
@@ -95,8 +95,8 @@ for:
 | Database version | Result |
 |---|---|
 | Equal | Starts |
-| Lower | Refuses: `older than the 17 this binary expects; a migration may have failed partway` |
-| Higher | Refuses: `newer than the 17 this binary expects; upgrade vagabond` |
+| Lower | Refuses: `older than the 18 this binary expects; a migration may have failed partway` |
+| Higher | Refuses: `newer than the 18 this binary expects; upgrade vagabond` |
 
 - There is no command to migrate down. The files carry `Down` sections, but
   the binary never runs them. Rolling back a release means restoring a backup
@@ -125,6 +125,7 @@ for:
 | 15 | `00015_dispatch_meta.sql` | `dispatches.meta` (`'{}'` for existing rows); index `dispatches_job` |
 | 16 | `00016_dispatch_and_reaper_indexes.sql` | Indexes `executions_dispatch` and `quota_reservations_created` |
 | 17 | `00017_disabled.sql` | `disabled_providers` renamed `disabled`, with `kind` (`'provider'` for existing rows) and `drain_deadline`; primary key `(kind, name)` |
+| 18 | `00018_deployments.sql` | `jobs.service`, `FALSE` for existing rows; `deployments`, empty, unique on `(namespace, job, version, provider)` |
 
 ## Schema
 
@@ -141,6 +142,7 @@ Interactive version, with columns and indexes on each table:
 | `periodic_launches` | `(namespace, name)` | When each periodic job last launched |
 | `dispatches` | `dispatch_id` | One row per run of a job: state, error, task count, lease owner, epoch and expiry, a requested cancel, when it was done |
 | `executions` | `id` | One row per attempt of one task on one provider, with its result and stored output |
+| `deployments` | `id` | One row per version of a service job on one provider, with where it stands and where the platform serves it |
 | `quota_usage` | `(namespace, provider, pool, period)` | Settled usage per pool per period |
 | `quota_reservations` | `(execution_id, namespace, pool)` | Usage held by executions not yet settled |
 | `disabled` | `(kind, name)` | Providers and agent nodes an operator turned off with `provider disable`, `node disable` or `node drain`, with when, by whom, and a drain's deadline |
@@ -154,6 +156,7 @@ Interactive version, with columns and indexes on each table:
 | `jobs.version` | Current version, pointing into `job_versions` |
 | `jobs.stopped` | Set by `DELETE /v1/job/{name}`; cleared by the next register, which always creates a version |
 | `jobs.crons`, `time_zone`, `prohibit_overlap` | The current version's [`periodic`](job-specification.md#periodic-block) block, with the zone and overlap rule filled in. `crons` is `'{}'` for a job with no block or a disabled one |
+| `jobs.service` | Whether the current version is a service job, which the deployer deploys rather than dispatches |
 | `job_versions.source` | Job file as submitted |
 | `job_versions.fingerprint` | SHA-256 of the `hclwrite`-formatted source; registering an unchanged, running job creates no version |
 
@@ -278,6 +281,26 @@ one `INSERT ... SELECT` that writes rows only when every pool has room;
 settling deletes the reservation and upserts `quota_usage` in one statement.
 Semantics: [Quotas](quotas.md).
 
+### `deployments`
+
+| Column | Meaning |
+|---|---|
+| `id` | UUIDv7, the deployment's name on the platform |
+| `namespace`, `job`, `version` | The service job and the version deployed |
+| `provider` | Provider label from the configuration |
+| `state` | `deploying`, `ready`, `failed`, `removing` |
+| `endpoint` | Where the platform serves it; `''` for an agent pool, whose instances are reached through their nodes |
+| `detail` | Why a `failed` deployment failed; `''` otherwise |
+| `created_at`, `updated_at` | When the row was written and last changed |
+
+The deployer inserts a row before asking the platform to deploy. An insert for
+a version and provider that already has a row returns that row instead
+(`ON CONFLICT ... RETURNING`), so servers deploying at once share one. Every
+change is one `UPDATE` conditional on the state the server read; a server that
+lost the race changes nothing and reads again. A row is deleted once the
+platform no longer holds the deployment, so the table holds only what is
+deployed, failed or being removed.
+
 ### `disabled`
 
 | Column | Meaning |
@@ -344,9 +367,9 @@ for it.
 
 ## Transactions
 
-Every write runs in a `SERIALIZABLE` transaction, except four single
-statements: disabling and enabling a provider, claiming a periodic launch, and
-deleting a signing key. Serializable is what makes the quota reservation exact
+Every write runs in a `SERIALIZABLE` transaction, except single statements:
+disabling and enabling a provider, claiming a periodic launch, deleting a
+signing key, and every write to `deployments`. Serializable is what makes the quota reservation exact
 on Postgres, and a signing key rotation store one key: under its default
 isolation two reservations could both read room, and two rotations could both
 find no recent key and both insert.
@@ -390,6 +413,7 @@ What is lost:
 | Dispatch and execution records | Gone at exit; `execution status` for an old ID is 404 |
 | Quota usage | Starts at zero every start, so every budget resets on restart |
 | Disabled providers | Enabled again at every start |
+| Deployments | Gone at exit; the next start deploys every service again under new IDs, and what the last one deployed to a cloud platform is left behind |
 | Signing keys | Gone at exit |
 | Running dispatches | Not resumed by the next server; work still running at a provider is left untracked and unsettled |
 | Multiple servers | Each has its own state; nothing is shared |
@@ -462,7 +486,7 @@ Restoring an older backup:
 
 Supported with the same code and migrations. Differences the code accounts for:
 
-- Migrations 2, 4 and 6 to 17 run outside a transaction (`-- +goose NO
+- Migrations 2, 4 and 6 to 18 run outside a transaction (`-- +goose NO
   TRANSACTION`). CockroachDB refuses a primary key change in the same
   transaction as the column it adds (2 and 17); the others follow suit so each
   schema change applies on its own.

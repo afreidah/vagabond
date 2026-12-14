@@ -9,7 +9,11 @@
 
 package scheduler
 
-import "github.com/afreidah/vagabond/internal/job"
+import (
+	"slices"
+
+	"github.com/afreidah/vagabond/internal/job"
+)
 
 // Plan is where one task would run and why not elsewhere. Tiers is the mode
 // the ranking was ordered under.
@@ -30,4 +34,26 @@ func PlanTask(req *Request, inputs []Input) Plan {
 		Retryable:  result.Retryable(),
 		Tiers:      req.Tiers(),
 	}
+}
+
+// Deployable is every provider a service is deployed to, each once: those
+// admitted, best first, then those rejected only for reasons that may clear,
+// as spent quota, so they take requests once the reasons clear.
+func (p *Plan) Deployable() []string {
+	var providers []string
+
+	// A pool's nodes rank one by one, so a pool can appear more than once
+	for _, name := range p.Ranking.Providers() {
+		if !slices.Contains(providers, name) {
+			providers = append(providers, name)
+		}
+	}
+
+	for i := range p.Rejections {
+		if p.Rejections[i].Transient() {
+			providers = append(providers, p.Rejections[i].Provider)
+		}
+	}
+
+	return providers
 }

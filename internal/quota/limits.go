@@ -160,7 +160,7 @@ func (l Limits) Unlimited() bool {
 
 // Deltas reports what e charges each pool, in base units, omitting the pools
 // it does not touch.
-func (l Limits) Deltas(e Execution) map[string]int64 {
+func (l Limits) Deltas(e Usage) map[string]int64 {
 	if len(l.pools) == 0 {
 		return nil
 	}
@@ -178,7 +178,7 @@ func (l Limits) Deltas(e Execution) map[string]int64 {
 
 // Exceeded returns the first pool e does not fit in, or nil when it fits
 // everywhere. A caller explaining a refusal names the pool from this.
-func (l Limits) Exceeded(usage PoolUsage, e Execution) *Pool {
+func (l Limits) Exceeded(usage PoolUsage, e Usage) *Pool {
 	for i := range l.pools {
 		p := &l.pools[i]
 
@@ -197,14 +197,14 @@ func (l Limits) Exceeded(usage PoolUsage, e Execution) *Pool {
 
 // Within reports whether e fits every pool that could refuse it, given what
 // those pools have already been charged this period.
-func (l Limits) Within(usage PoolUsage, e Execution) bool {
+func (l Limits) Within(usage PoolUsage, e Usage) bool {
 	return l.Exceeded(usage, e) == nil
 }
 
 // FreePercent is the tightest remaining allowance among the pools e charges,
 // which is what provider.free_quota_percent reports. A pool e does not charge
 // cannot drag it down, and with no pool charged it is 100.
-func (l Limits) FreePercent(usage PoolUsage, e Execution) int {
+func (l Limits) FreePercent(usage PoolUsage, e Usage) int {
 	percent := 100
 
 	for i := range l.pools {

@@ -31,7 +31,8 @@ type RegisterResponse struct {
 }
 
 // Job is a registered job's standing. Periodic and NextLaunch are set for a
-// job that launches on a schedule and is not stopped.
+// job that launches on a schedule and is not stopped, and Service for a
+// service.
 type Job struct {
 	Namespace  string
 	Name       string
@@ -40,6 +41,7 @@ type Job struct {
 	Updated    time.Time
 	Periodic   *Periodic  `json:",omitempty"`
 	NextLaunch *time.Time `json:",omitempty"`
+	Service    bool       `json:",omitempty"`
 }
 
 // Periodic is the schedule a registered job launches by, with its time zone
@@ -56,13 +58,29 @@ type JobVersion struct {
 	Registered time.Time
 }
 
-// JobStatus is GET /v1/job/{name}: the job, its versions newest first, and its
-// most recent dispatches and executions, the dispatches as a listing has them.
+// JobStatus is GET /v1/job/{name}: the job, its versions newest first, its
+// most recent dispatches and executions, the dispatches as a listing has them,
+// and a service's deployments.
 type JobStatus struct {
 	Job
-	Versions   []JobVersion
-	Dispatches []Dispatch
-	Executions []Execution
+	Versions    []JobVersion
+	Dispatches  []Dispatch
+	Executions  []Execution
+	Deployments []Deployment `json:",omitempty"`
+}
+
+// Deployment is one version of a service on one provider: deploying, ready,
+// failed or being removed, with why it failed, where the platform serves it,
+// and on a pool, how many instances run.
+type Deployment struct {
+	ID        string
+	Provider  string
+	Version   int64
+	State     string
+	Endpoint  string `json:",omitempty"`
+	Detail    string `json:",omitempty"`
+	Instances int
+	Updated   time.Time
 }
 
 // -------------------------------------------------------------------------
@@ -129,6 +147,7 @@ type Plan struct {
 
 // TaskPlan is one task's admission and ranking. Selected is empty when nothing
 // can run it, and Retryable then says whether that may change on its own.
+// Deploys is set for a service: every provider it would be deployed to.
 type TaskPlan struct {
 	Job           string
 	Task          string
@@ -138,7 +157,8 @@ type TaskPlan struct {
 	Selected      string
 	EstimatedCost int64
 	Retryable     bool
-	Tiers         string // the tier mode the candidates were ordered under
+	Tiers         string   // the tier mode the candidates were ordered under
+	Deploys       []string `json:",omitempty"`
 }
 
 // Candidate is an admitted provider, or one of its nodes, and why it ranked

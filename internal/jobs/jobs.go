@@ -33,7 +33,8 @@ var ErrStopped = errors.New("job is stopped")
 // Job is a registered job's current standing. Periodic is the schedule its
 // current version launches by, as Schedule gives it. Launched is when a
 // periodic job last launched, or when it became periodic if it has not
-// launched since, and zero for any other job.
+// launched since, and zero for any other job. Service is whether the current
+// version is a service, which is deployed rather than dispatched.
 type Job struct {
 	Namespace string
 	Name      string
@@ -42,6 +43,7 @@ type Job struct {
 	Updated   time.Time
 	Periodic  *job.Periodic
 	Launched  time.Time
+	Service   bool
 }
 
 // Version is one registered version of a job.

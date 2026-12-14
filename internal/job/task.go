@@ -32,7 +32,8 @@ import (
 // Timeout is the task's own bound. Admission compares it against each
 // candidate's limit, so a provider killing a task below it is an admission bug.
 // Vars and Meta are set by the parser, not decoded, and rendered only on one
-// submission's copy, by WithRendered.
+// submission's copy, by WithRendered. Service is set on a service job's one
+// task, and on no other.
 type Task struct {
 	Name             string                 `hcl:"name,label"`
 	Driver           DriverName             `hcl:"driver"`
@@ -47,6 +48,7 @@ type Task struct {
 	Retry            *Retry                 `hcl:"retry,block"`
 	Vault            *Vault                 `hcl:"vault,block"`
 	Templates        []Template             `hcl:"template,block"`
+	Service          *Service               `hcl:"service,block"`
 
 	Vars *hcl.EvalContext  // what config and env are evaluated against
 	Meta map[string]string // the job's metadata as this task sees it

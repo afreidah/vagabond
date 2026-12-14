@@ -89,6 +89,18 @@ it is not counted, and one without reads 0, such as
 | `vagabond_attempt_total` | counter | `provider`, `outcome` | Attempts on a candidate: `answered`; `refused`, its quota or node room turned down; `rerouted` to the next candidate; or `failed`, ending the task |
 | `vagabond_admission_rejections_total` | counter | `provider`, `reason` | Providers admission turned down for a task, by [reason code](scheduling.md#reason-codes) |
 
+### Proxy
+
+The requests the server's [proxy](configuration.md#proxy-block) took for
+services. They are not counted in the API's families.
+
+| Name | Type | Labels | Meaning |
+|---|---|---|---|
+| `vagabond_proxy_requests_total` | counter | `namespace`, `service`, `provider`, `code` | Requests answered, by service, the provider that answered, empty when none did, and status code. A request for a hostname no service answers at counts with all three names empty and `code` `404` |
+| `vagabond_proxy_request_seconds` | histogram | `namespace`, `service` | How long the proxy took to answer, until the response ended, so a streamed response counts for as long as it streamed. Not observed for a hostname no service answers at |
+| `vagabond_proxy_attempts_total` | counter | `provider`, `outcome` | Attempts to send a request to a provider: `answered`; `refused`, its pools holding no room for a new [block](quotas.md#blocks); or `failed` before any response, passing the request to the next provider |
+| `vagabond_proxy_cold_starts_total` | counter | `provider` | Requests that found a deployment idle, by the proxy's [estimate](quotas.md#what-a-service-is-charged) rather than the platform's report |
+
 ### Providers
 
 | Name | Type | Labels | Meaning |
@@ -121,8 +133,8 @@ pools.
 | `vagabond_upkeep_consecutive_failures` | gauge | `task` | Runs that failed since the task's last success |
 
 `task` is one of `capabilities`, `usage`, `disabled`, `reap`, `claim`, `gc`,
-`launch`, with a `vault` block `keys`, and, once a `SIGHUP` reloads the TLS
-certificates, `certificates`
+`launch`, `deploy`, with a `vault` block `keys`, with a `proxy` block
+`routes`, and, once a `SIGHUP` reloads the TLS certificates, `certificates`
 ([Background services](background-services.md)). A collection run through
 `POST /v1/system/gc` is counted as a request, not under `gc`.
 
@@ -159,6 +171,7 @@ ahead of time, so none goes stale between scrapes.
 | An upkeep task keeps failing | `vagabond_upkeep_consecutive_failures > 3` |
 | The last certificate reload failed, so the old pair runs on to its expiry | `vagabond_upkeep_consecutive_failures{task="certificates"} > 0` |
 | Dispatches end without an answer | `increase(vagabond_dispatch_finished_total{state="unanswered"}[30m]) > 0` |
+| A service has no provider that can answer | `increase(vagabond_proxy_requests_total{code="503"}[5m]) > 0` |
 | A pool is nearly spent | `vagabond_quota_used / vagabond_quota_limit > 0.9` |
 | A provider is unhealthy | `vagabond_provider_healthy == 0` |
 | A pool has no nodes | `absent(vagabond_nodes_connected{pool="homelab"})` |
@@ -179,6 +192,7 @@ the build as `service.version`.
 | The route that answered, such as `POST /v1/jobs/run` | An API request arrives, every route but `/v1/health`, which whatever watches the server asks every few seconds. A request carrying a `traceparent` header continues that trace |
 | `dispatch` | A dispatch starts, from a request or a periodic schedule. It is a trace of its own, linked to the request that started it, since a run outlives its request |
 | `dispatch.resume` | The server claims a dispatch whose owner's lease lapsed |
+| `proxy <service>.<namespace>` | A request reaches the proxy at a hostname a service answers at. A request carrying a `traceparent` header continues that trace. Under it are the store queries reserving and settling the [blocks](quotas.md#blocks) it rolls, and on a pool the calls to a node's agent that start an instance and check it |
 
 An outbound call made outside a trace starts none: an upkeep pass reading the
 store, an agent reporting its workloads. So the collector holds work rather

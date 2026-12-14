@@ -5,8 +5,8 @@
 //
 // An executor that runs nothing, for tests of the agent and of what talks to
 // it: workloads are held in memory, run until released or end at once, and
-// print a fixed output. Hooks around a submission let a test pause or fail one
-// mid-pull.
+// print a fixed output, all listening on one address. Hooks around a
+// submission let a test pause or fail one mid-pull.
 // -------------------------------------------------------------------------------
 
 package executortest
@@ -29,7 +29,8 @@ import (
 // before a submission is held, as an image pull does, and may block or fail
 // it; Started runs once it is held, before Submit returns. It registers as
 // Name, containerd when empty, each workload taking Overhead on top of what it
-// declared.
+// declared. Every workload listens on Host, and the fake serves services when
+// it is set.
 type Fake struct {
 	Finish   bool
 	ExitCode int
@@ -39,21 +40,31 @@ type Fake struct {
 	Started  func(id string)
 	Name     string
 	Overhead *agentrpc.Resources
+	Host     string
 
 	mu        sync.Mutex
 	workloads map[string]*agentrpc.Workload
 	cancelled map[string]bool
 }
 
-// Info names the fake and what each of its workloads takes beyond what it
-// declared.
+// Info names the fake, what each of its workloads takes beyond what it
+// declared, and whether they serve.
 func (f *Fake) Info(context.Context) (*agentrpc.NodeExecutor, error) {
 	name := f.Name
 	if name == "" {
 		name = agentrpc.ExecutorContainerd
 	}
 
-	return &agentrpc.NodeExecutor{Name: name, Overhead: f.Overhead}, nil
+	return &agentrpc.NodeExecutor{Name: name, Overhead: f.Overhead, Serves: f.Host != ""}, nil
+}
+
+// Address is Host for a held workload; any other is executor.ErrUnknown.
+func (f *Fake) Address(_ context.Context, id string) (string, error) {
+	if _, err := f.state(id); err != nil {
+		return "", err
+	}
+
+	return f.Host, nil
 }
 
 // Submit holds the workload under id, once: a second submission of a held

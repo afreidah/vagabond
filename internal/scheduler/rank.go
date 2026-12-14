@@ -157,7 +157,7 @@ func mean(scores []Score) float64 {
 
 // baseScorer returns the scorer a strategy ranks by, with affinities applied
 // on top. A second strategy is a case here rather than a branch inside Rank.
-func baseScorer(strategy job.Strategy) func(*Candidate, quota.Execution) float64 {
+func baseScorer(strategy job.Strategy) func(*Candidate, quota.Usage) float64 {
 	switch strategy {
 	case job.StrategyFreeFirst:
 		return headroomScore
@@ -170,7 +170,7 @@ func baseScorer(strategy job.Strategy) func(*Candidate, quota.Execution) float64
 // headroomScore is what free-first prefers: the provider with the most
 // allowance left in the pools this task charges, so scarce allowance is kept
 // for workloads with nowhere else to go.
-func headroomScore(candidate *Candidate, e quota.Execution) float64 {
+func headroomScore(candidate *Candidate, e quota.Usage) float64 {
 	return clamp(float64(candidate.Quota.FreePercent(e)) / 100)
 }
 

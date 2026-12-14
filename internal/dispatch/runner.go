@@ -604,20 +604,20 @@ func (r *runner) cancel(work context.Context) {
 // cost is what an ended execution cost: what the platform billed, else the
 // declared shape over its run time, or over its timeout when it never
 // answered, else over the time it was seen running.
-func cost(rec *execution.Record, unanswered bool) quota.Execution {
+func cost(rec *execution.Record, unanswered bool) quota.Usage {
 	if res := rec.Result; res != nil {
 		if res.Billed != nil {
 			return *res.Billed
 		}
 
-		return quota.Execution{CPU: rec.CPU, Memory: rec.Memory, Duration: res.Duration}
+		return quota.Usage{CPU: rec.CPU, Memory: rec.Memory, Duration: res.Duration}
 	}
 
 	if unanswered {
-		return quota.Execution{CPU: rec.CPU, Memory: rec.Memory, Duration: rec.Timeout}
+		return quota.Usage{CPU: rec.CPU, Memory: rec.Memory, Duration: rec.Timeout}
 	}
 
-	return quota.Execution{CPU: rec.CPU, Memory: rec.Memory, Duration: execution.Elapsed(rec.StartedAt, rec.EndedAt)}
+	return quota.Usage{CPU: rec.CPU, Memory: rec.Memory, Duration: execution.Elapsed(rec.StartedAt, rec.EndedAt)}
 }
 
 // failureClass is the class an error carries, internal when it carries none.

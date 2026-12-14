@@ -41,7 +41,7 @@ func TestPeriodic_LaunchedOnceAcrossServers(t *testing.T) {
 
 	// Registered as if on the last day of last year, so this year's launch is due
 	_, _, err := first.store.Register(context.Background(), job.DefaultNamespace, "hello", []byte(yearlyJob),
-		&job.Periodic{Crons: []string{"@yearly"}}, time.Date(year-1, 12, 31, 12, 0, 0, 0, time.UTC))
+		&job.Job{Periodic: &job.Periodic{Crons: []string{"@yearly"}}}, time.Date(year-1, 12, 31, 12, 0, 0, 0, time.UTC))
 	if err != nil {
 		t.Fatalf("Register() = %v", err)
 	}

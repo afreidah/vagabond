@@ -56,11 +56,11 @@ func NewJobs() *Jobs {
 // -------------------------------------------------------------------------
 
 // Register stores source as the job's next version when it differs from the
-// current one, with the schedule its periodic block gives, and reports the
-// job's version afterwards and whether it changed. Registering a stopped job
-// always makes a new version.
+// current one, with the schedule and type spec declares, and reports the job's
+// version afterwards and whether it changed. Registering a stopped job always
+// makes a new version.
 func (s *Jobs) Register(
-	_ context.Context, namespace, name string, source []byte, periodic *job.Periodic, now time.Time,
+	_ context.Context, namespace, name string, source []byte, spec *job.Job, now time.Time,
 ) (int64, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -80,7 +80,10 @@ func (s *Jobs) Register(
 		Source: bytes.Clone(source), Fingerprint: fingerprint, Created: now,
 	})
 
-	next := jobs.Job{Namespace: namespace, Name: name, Version: version, Updated: now, Periodic: jobs.Schedule(periodic)}
+	next := jobs.Job{
+		Namespace: namespace, Name: name, Version: version, Updated: now,
+		Periodic: jobs.Schedule(spec.Periodic), Service: spec.IsService(),
+	}
 
 	// A job that has just become periodic waits for the next match after now
 	if next.Periodic != nil {
@@ -174,13 +177,24 @@ func (s *Jobs) Jobs(_ context.Context, namespace string) ([]*jobs.Job, error) {
 // PeriodicJobs returns every job in any namespace that launches on a
 // schedule, with when each last launched.
 func (s *Jobs) PeriodicJobs(_ context.Context) ([]*jobs.Job, error) {
+	return s.running(func(j *jobs.Job) bool { return j.Periodic != nil }), nil
+}
+
+// ServiceJobs returns every service job in any namespace that is not stopped.
+func (s *Jobs) ServiceJobs(_ context.Context) ([]*jobs.Job, error) {
+	return s.running(func(j *jobs.Job) bool { return j.Service }), nil
+}
+
+// running returns every job in any namespace that is not stopped and matches,
+// by namespace and then name.
+func (s *Jobs) running(match func(*jobs.Job) bool) []*jobs.Job {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	var out []*jobs.Job
 
 	for key := range s.jobs {
-		if j := s.jobs[key]; !j.Stopped && j.Periodic != nil {
+		if j := s.jobs[key]; !j.Stopped && match(&j) {
 			out = append(out, &j)
 		}
 	}
@@ -189,7 +203,7 @@ func (s *Jobs) PeriodicJobs(_ context.Context) ([]*jobs.Job, error) {
 		return cmp.Or(strings.Compare(a.Namespace, b.Namespace), strings.Compare(a.Name, b.Name))
 	})
 
-	return out, nil
+	return out
 }
 
 // Version returns one version of a job, source included.

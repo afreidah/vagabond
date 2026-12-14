@@ -19,20 +19,27 @@
   <strong><a href="https://vagabond.munchbox.cc">Project website</a></strong>
 </p>
 
-Vagabond is a compute broker for short-lived, stateless jobs. Jobs are written
-in Nomad-style HCL. For each task, the server rejects backends that fail the
-job's constraints, resources, cost limit or remaining quota, scores the rest,
-runs the task on the selected backend, and stores the result.
+Vagabond runs containers and functions on whichever backend can take them,
+managed cloud platforms or your own hosts, and records what each one used. A
+job is written in HCL, and the server chooses where it runs.
 
-Backends are provider plugins: Google Cloud Run Jobs, Google Cloud Build, IBM
-Code Engine Jobs, AWS Lambda, OCI Functions, and agent nodes, which are hosts
-running `vagabond agent` that execute tasks on the host's containerd, or in
-Firecracker microVMs through the `vagabond-firecracker` daemon the agent
-starts.
+It runs two kinds of work:
 
-Usage is recorded for every run and checked against quotas set per backend,
-optionally split per namespace. `job plan` prints every backend with its score
-or the reason it was rejected.
+- **Batch jobs** run to completion. For each task, the server rules out the
+  backends that cannot run it, by constraints, resources, cost limit or quota
+  left, ranks the rest, and runs the task on the first.
+- **Services** answer HTTP. A service is deployed to every backend that can
+  host it, and the server's proxy sends each request to the highest ranked
+  backend with quota left.
+
+Every run and request is charged to quota pools set per backend, such as a
+platform's free allowance. Unless a job allows a cost, a backend whose pools
+are spent takes none of its work until they reset. `job plan` shows each
+backend with its score, or the reason it was ruled out.
+
+The backends are Google Cloud Run, Google Cloud Build, IBM Code Engine, AWS
+Lambda, OCI Functions, and hosts running `vagabond agent`, which run work in
+containerd or in Firecracker microVMs.
 
 The CLI, job format and server/agent layout follow HashiCorp Nomad. Vagabond
 does not use or require Nomad.
@@ -40,7 +47,7 @@ does not use or require Nomad.
 ## Features
 
 - Nomad-style HCL job files, validated with line-and-column diagnostics.
-- Admission: 16 checks across policy, availability, capability and quota.
+- Admission: 17 checks across policy, availability, capability and quota.
   `max_cost_usd` defaults to 0; a job must raise it to run on a backend that
   bills.
 - Ranking: admitted providers are scored and one is selected. Tiers are
@@ -49,8 +56,8 @@ does not use or require Nomad.
 - Dispatch: submit, watch, collect output, release what the execution left on
   the provider. Reroutes when a provider stops responding. A 401 or 403 makes
   the provider reload its credentials and retry once.
-- Quota ledger: budget pools per provider, in executions, GB-seconds,
-  CPU-seconds or seconds, reset daily or monthly, with optional per-namespace
+- Quota ledger: budget pools per provider, in executions, requests,
+  GB-seconds, CPU-seconds or seconds, reset daily or monthly, with optional per-namespace
   shares. Reservations are atomic across processes. Settlement uses the
   platform's billed usage when it reports one.
 - Registered jobs: versioned on change, dispatched by name, parameterized with
@@ -68,6 +75,16 @@ does not use or require Nomad.
   one of its crons matches, in a time zone of its choosing, once across every
   server sharing the store, optionally skipping a launch while the last one
   runs.
+- Services: a job of `type = "service"` runs one container that answers
+  HTTP. Registering it deploys it to every provider that can host it, and a
+  new version replaces the old one on each provider once it is ready. The
+  server's proxy matches each request to a service by hostname, checks the
+  caller's API token unless the service is public, and sends it to the best
+  ranked provider with quota left, trying the next when one fails before
+  answering a request with no body. Instance time and requests are charged to
+  the provider's pools. On agent nodes an instance starts when a request
+  needs one, up to `max_instances`, and stops once idle. Agent pools are the
+  backends that host services today.
 - Namespaces, declared in configuration.
 - Execution history: every dispatch and attempt for 30 days by default, with
   its whole output up to a 16 MiB ceiling that keeps the end, for 7 days.
@@ -118,7 +135,11 @@ The `worker` driver is modeled and admitted; no plugin implements it yet.
 - `job validate` is local, and job files are validated locally before they are
   sent.
 - `vagabond agent` dials the server's agent address (default
-  `127.0.0.1:4748`); the server calls back down that connection.
+  `127.0.0.1:4748`); the server calls back down that connection, and reaches
+  service instances on the node through tunnels on it.
+- With a `proxy` block, `vagabond server` also takes services' requests on a
+  listener of its own (default `0.0.0.0:4750`), plain or TLS, matched by
+  hostname ([services.md](docs/services.md)).
 
 ## Quickstart
 
@@ -152,10 +173,10 @@ See [quickstart.md](docs/quickstart.md). `make install` puts the binary on your
 | `job validate <file>` | Parse and validate |
 | `job plan <file or name>` | Show where each task would run, and why |
 | `job run <file>` | Run a job file without registering it |
-| `job register <file>` | Store a job as a new version when it changed; a periodic job then launches on its schedule |
+| `job register <file>` | Store a job as a new version when it changed; a periodic job then launches on its schedule, and a service is deployed |
 | `job dispatch <name>` | Run a registered job's current version |
-| `job status [name]` | Registered jobs, or one job's versions and recent executions |
-| `job stop <name>` | Stop a registered job from being dispatched |
+| `job status [name]` | Registered jobs, or one job's versions and recent executions, and a service's deployments |
+| `job stop <name>` | Stop a registered job from being dispatched, and remove a service's deployments |
 | `node status` | Connected agent nodes |
 | `node disable <name>`, `node enable <name>` | Stop new work going to an agent node, and let it go there again |
 | `node drain [-deadline 1h] <name>` | Take a node out of service: no new work, and workloads still running at the deadline are stopped so their jobs run elsewhere |
@@ -167,7 +188,7 @@ See [quickstart.md](docs/quickstart.md). `make install` puts the binary on your
 | `execution logs <id>` | One execution's stored output, or with `-f` followed as it is stored |
 | `dispatch status <id>` | One run and every execution it created |
 | `system gc` | Delete output and done dispatches past the server's retention now, rather than at its hourly pass |
-| `server [-dev]` | Serve the [HTTP API](docs/api.md) and accept agents |
+| `server [-dev]` | Serve the [HTTP API](docs/api.md), accept agents, and with a `proxy` block take services' requests |
 
 ## Job file
 
@@ -214,19 +235,24 @@ job "go-test" {
   |                                                |
   |  jobspec   parse, validate, substitute meta.*  |
   |     |                                          |
-  |  admission 15 checkers, 4 tiers                |
+  |  admission 17 checks, 4 tiers                  |
   |     |      --> rejections: reason, detail      |
   |  ranking   scorers in [0,1], score is the mean |
   |     |                                          |
   |  dispatch  reserve, submit, watch, release,    |
   |            settle; reroute on outage           |
+  |                                                |
+  |  deployer  each service onto every provider    |
+  |            that can host it                    |
+  |  proxy     requests by hostname, best ranked   |
+  |            provider with quota left first      |
   +------------------------------------------------+
         |                                     |
         v                                     v
    providers, one per execution option   store: jobs, dispatches,
-     cloud-run      Cloud Run Jobs       executions, quota
-     cloud-build    Cloud Build          (Postgres / CockroachDB)
-     code-engine    Code Engine Jobs
+     cloud-run      Cloud Run Jobs       executions, deployments,
+     cloud-build    Cloud Build          quota
+     code-engine    Code Engine Jobs     (Postgres / CockroachDB)
      lambda         AWS Lambda
      oci-functions  OCI Functions
      containerd     agent node containers
@@ -239,6 +265,9 @@ job "go-test" {
   gathered ahead of time, so a plan works offline and reserves nothing.
 - Provider plugins translate a task to their platform's API and classify its
   failures. Scheduling, retry and accounting stay in the control plane.
+- A provider that hosts services also deploys one under an ID the server
+  chooses and hands the proxy a transport to it. Routing, metering and quota
+  stay in the server.
 - Three architectural boundaries are enforced by `depguard`.
 
 Details: [architecture.md](docs/architecture.md).
@@ -251,6 +280,7 @@ Details: [architecture.md](docs/architecture.md).
 | Architecture and boundaries | [architecture.md](docs/architecture.md) |
 | Interactive diagrams of each part | [vagabond.munchbox.cc/diagrams](https://vagabond.munchbox.cc/diagrams/) |
 | Job file syntax | [job-specification.md](docs/job-specification.md) |
+| Request-driven services: deployments, the proxy, instances, metering | [services.md](docs/services.md) |
 | Commands and flags | [cli.md](docs/cli.md) |
 | HTTP API | [api.md](docs/api.md) |
 | Admission checks, reason codes, ranking | [scheduling.md](docs/scheduling.md) |
@@ -279,7 +309,7 @@ Details: [architecture.md](docs/architecture.md).
 Not implemented yet. Tracked in [issues](https://github.com/afreidah/vagabond/issues).
 
 - Workloads beyond one run to completion: consumers dispatched from an
-  external queue's depth, request-driven services that scale to zero, and
+  external queue's depth, and
   long-running jobs that checkpoint before a run limit or an exhausted pool
   and resume on the next provider, with checkpoint and restore on agent nodes
   for jobs that have no checkpoint code of their own.

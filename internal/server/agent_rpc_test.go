@@ -35,6 +35,7 @@ import (
 	"github.com/afreidah/vagabond/internal/agent/fingerprint"
 	"github.com/afreidah/vagabond/internal/agentrpc"
 	"github.com/afreidah/vagabond/internal/api"
+	"github.com/afreidah/vagabond/internal/deployment"
 	"github.com/afreidah/vagabond/internal/execution"
 	"github.com/afreidah/vagabond/internal/nodes"
 	"github.com/afreidah/vagabond/internal/state"
@@ -103,7 +104,7 @@ func newAgentServer(t *testing.T) *Server {
 
 	reg, led := fixtures(t)
 
-	return New(reg, led, memory.NewExecutions(), memory.NewJobs(), memory.NewDisabled(), nil)
+	return New(reg, led, memoryStores(), nil)
 }
 
 // serveAgents serves srv's agent listener on a free loopback port, over TLS
@@ -369,11 +370,93 @@ func TestAnswer_CancelsWhatADrainOverran(t *testing.T) {
 	}
 }
 
+// A service's instance is kept while it runs for a deployment in the store
+// that is not being removed, and cancelled while it runs for any other or
+// past its node's drain deadline. One that has stopped is released, since no
+// request starts it again.
+func TestAnswer_InstancesFollowTheirDeployment(t *testing.T) {
+	h := &agentHarness{srv: newAgentServer(t)}
+
+	deployments := make(map[deployment.State]string)
+
+	for i, st := range []deployment.State{deployment.Deploying, deployment.Removing} {
+		id, err := execution.NewID()
+		if err != nil {
+			t.Fatalf("NewID() = %v", err)
+		}
+
+		r := &deployment.Record{ID: id, Namespace: "default", Job: "web", Version: int64(i), Provider: "box"}
+		if _, err := h.srv.deployments.CreateDeployment(t.Context(), r); err != nil {
+			t.Fatalf("CreateDeployment() = %v", err)
+		}
+
+		change := &deployment.Change{From: deployment.Deploying, To: st}
+		if err := h.srv.deployments.ChangeDeployment(t.Context(), id, change); err != nil {
+			t.Fatalf("ChangeDeployment() = %v", err)
+		}
+
+		deployments[st] = id.String()
+	}
+
+	report := &agentrpc.NodeRegisterRequest{Name: "box1", Held: []*agentrpc.Held{
+		{ExecutionId: "serving", DeploymentId: deployments[deployment.Deploying], Running: true},
+		{ExecutionId: "stopped", DeploymentId: deployments[deployment.Deploying]},
+		{ExecutionId: "removing", DeploymentId: deployments[deployment.Removing], Running: true},
+		{ExecutionId: "forgotten", DeploymentId: "gone", Running: true},
+	}}
+
+	got := h.srv.answer(t.Context(), report)
+	if !slices.Equal(got.GetCancel(), []string{"removing", "forgotten"}) || !slices.Equal(got.GetRelease(), []string{"stopped"}) {
+		t.Errorf("answer = %v, want removing and forgotten cancelled, stopped released", got)
+	}
+
+	// Past a drain deadline, even a live deployment's instance is cancelled
+	h.srv.registry.SetDisabled(map[state.Ref]state.Disabled{
+		{Kind: state.KindNode, Name: "box1"}: {Deadline: time.Unix(1, 0)},
+	})
+
+	if got := h.srv.answer(t.Context(), report); !slices.Contains(got.GetCancel(), "serving") {
+		t.Errorf("answer past the deadline = %v, want serving cancelled", got)
+	}
+}
+
+// An instance whose deployments the store cannot list is neither released nor
+// cancelled.
+func TestAnswer_LeavesInstancesTheStoreCannotList(t *testing.T) {
+	reg, led := fixtures(t)
+	stores := memoryStores()
+	stores.Deployments = downDeployments{}
+
+	srv := New(reg, led, stores, nil)
+
+	report := &agentrpc.NodeRegisterRequest{Name: "box1", Held: []*agentrpc.Held{
+		{ExecutionId: "serving", DeploymentId: "dep", Running: true},
+		{ExecutionId: "stopped", DeploymentId: "dep"},
+	}}
+
+	if got := srv.answer(t.Context(), report); len(got.GetRelease())+len(got.GetCancel()) != 0 {
+		t.Errorf("answer = %v, want nothing released or cancelled", got)
+	}
+}
+
+// downDeployments is a deployment store that cannot be read.
+type downDeployments struct {
+	serverDeployments
+}
+
+// Deployments fails, as a store that is down does.
+func (downDeployments) Deployments(context.Context) ([]*deployment.Record, error) {
+	return nil, errors.New("store down")
+}
+
 // A workload whose execution the store cannot read is neither released nor
 // cancelled, even past a drain deadline, since the store may yet say it runs.
 func TestAnswer_LeavesWhatTheStoreCannotRead(t *testing.T) {
 	reg, led := fixtures(t)
-	srv := New(reg, led, downStore{memory.NewExecutions()}, memory.NewJobs(), memory.NewDisabled(), nil)
+	stores := memoryStores()
+	stores.Executions = downStore{memory.NewExecutions()}
+
+	srv := New(reg, led, stores, nil)
 
 	id, err := execution.NewID()
 	if err != nil {
@@ -455,7 +538,10 @@ func TestNodes_SwitchingRefusals(t *testing.T) {
 // With the store unreachable, turning a connected node off or on answers 503.
 func TestNodes_StoreUnreachable(t *testing.T) {
 	reg, led := fixtures(t)
-	h := serveAgents(t, New(reg, led, memory.NewExecutions(), memory.NewJobs(), downDisabled{}, nil), nil)
+	stores := memoryStores()
+	stores.Disabled = downDisabled{}
+
+	h := serveAgents(t, New(reg, led, stores, nil), nil)
 	h.connect(t, "box1", finishing())
 	h.node(t, "box1")
 

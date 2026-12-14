@@ -5,7 +5,8 @@
 //
 // Stores a job on the server so it can be dispatched by name. Nothing runs
 // now; a periodic job launches on its schedule, and its next launch is
-// printed. A new version is made only when the job changed.
+// printed, and a service is deployed. A new version is made only when the job
+// changed.
 //
 // Validated in full before sending, with each declared ${meta.key} standing as
 // its own text: the values arrive at dispatch, and a reference to an undeclared
@@ -44,6 +45,10 @@ Usage: vagabond job register [options] <path>
   A job with a periodic block launches on its schedule from then on, and the
   time of its next launch is printed. Its first launch is the first time a
   cron matches after it is registered, never one that has already passed.
+
+  A service is deployed to every provider job plan lists for it, and each
+  newer version replaces the last. vagabond job status shows its deployments.
+  It answers at its hostnames once a deployment is ready.
 
   A new version is made only when the job changed. Registering a stopped job
   makes a new version and makes it dispatchable again.

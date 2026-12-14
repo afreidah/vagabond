@@ -72,10 +72,12 @@ func (s *SchedulingBlock) TierMode() job.TierMode {
 
 // Where the server listens for API clients and for agents when nothing says
 // otherwise: localhost only, since without a CA to verify clients against the
-// API accepts anyone who can reach it.
+// API accepts anyone who can reach it. The proxy listens everywhere, since
+// it serves requests from anywhere, and a token service checks its callers.
 const (
 	DefaultBind      = "127.0.0.1:4747"
 	DefaultAgentBind = "127.0.0.1:4748"
+	DefaultProxyBind = "0.0.0.0:4750"
 )
 
 // ServerBlock configures vagabond server. Absent means the defaults. TLS
@@ -83,7 +85,8 @@ const (
 // is how much of an execution's output is kept, the end of it, LogRetention
 // how long it is kept after the execution ends, and ExecutionRetention how
 // long a done dispatch and its executions are kept. Vault is where tasks that
-// read secrets log in.
+// read secrets log in. Proxy serves services' requests; without it the server
+// serves none.
 type ServerBlock struct {
 	Bind               *string       `hcl:"bind,optional"`
 	AgentBind          *string       `hcl:"agent_bind,optional"`
@@ -93,6 +96,26 @@ type ServerBlock struct {
 	TLS                *TLSBlock     `hcl:"tls,block"`
 	AgentTLS           *TLSBlock     `hcl:"agent_tls,block"`
 	Vault              *VaultBlock   `hcl:"vault,block"`
+	Proxy              *ProxyBlock   `hcl:"proxy,block"`
+}
+
+// ProxyBlock is where the server takes services' requests. Bind is where it
+// listens, and Domain names every service <job>.<namespace>.<domain>, beside
+// the hostnames it declares. TLS is the certificate it presents; without it
+// the proxy serves plain HTTP, for a load balancer in front to end TLS.
+type ProxyBlock struct {
+	Bind   *string   `hcl:"bind,optional"`
+	Domain string    `hcl:"domain,optional"`
+	TLS    *TLSBlock `hcl:"tls,block"`
+}
+
+// Address returns where the proxy listens. An unset bind is the default.
+func (p *ProxyBlock) Address() string {
+	if p.Bind == nil {
+		return DefaultProxyBind
+	}
+
+	return *p.Bind
 }
 
 // TLSBlock is one listener's TLS: the certificate and key the server presents,
@@ -400,8 +423,9 @@ func (f *File) validate() hcl.Diagnostics {
 }
 
 // validate reports server settings that cannot be applied: an agent listener
-// that could not verify agents, a ceiling that keeps no output, retentions
-// that do not parse or keep nothing, and a vault block it cannot log in with.
+// that could not verify agents, a proxy told to verify callers it never asks
+// for a certificate, a ceiling that keeps no output, retentions that do not
+// parse or keep nothing, and a vault block it cannot log in with.
 func (s *ServerBlock) validate() hcl.Diagnostics {
 	var diags hcl.Diagnostics
 
@@ -413,6 +437,11 @@ func (s *ServerBlock) validate() hcl.Diagnostics {
 		diags = append(diags, hclx.Error("Missing agent CA", "The agent_tls block names no ca. "+
 			"An agent registers under its certificate's common name, so every agent certificate "+
 			"must be verified against a CA."))
+	}
+
+	if s.Proxy != nil && s.Proxy.TLS != nil && s.Proxy.TLS.CA != "" {
+		diags = append(diags, hclx.Error("Unused proxy CA", "The proxy's tls block names a ca, but the "+
+			"proxy asks callers for no certificate: a token service checks a token instead. Remove the ca."))
 	}
 
 	if s.MaxLogMiB != nil && *s.MaxLogMiB < 1 {

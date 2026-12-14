@@ -16,6 +16,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -65,7 +66,7 @@ func build(t *testing.T, src string) *Registry {
 }
 
 // joined builds a registry of providers over a homelab pool that a real agent
-// has joined under each of names, running the fake executor.
+// has joined under each of names, running the fake executor, which serves.
 func joined(t *testing.T, providers []config.Provider, names ...string) *Registry {
 	t.Helper()
 
@@ -81,7 +82,7 @@ func joined(t *testing.T, providers []config.Provider, names ...string) *Registr
 
 	for _, name := range names {
 		agenttest.Run(t, &agent.Config{Server: listener.Addr().String(), Pool: "homelab", Name: name},
-			fingerprint.Node{Architecture: "amd64", CPU: 8000, Memory: 4096}, &executortest.Fake{})
+			fingerprint.Node{Architecture: "amd64", CPU: 8000, Memory: 4096}, &executortest.Fake{Host: "127.0.0.1"})
 
 		testkit.Eventually(t, 5*time.Second, name+" to join", func() bool {
 			_, ok := conns.Get(name)
@@ -158,7 +159,7 @@ func TestFixtureLoadsIntoInputs(t *testing.T) {
 	}
 
 	// The provider's meta has to arrive where a constraint can see it.
-	attrs := container.Attributes(quota.Execution{})
+	attrs := container.Attributes(quota.Usage{})
 	if got := attrs[plugin.MetaPrefix+"region"]; got != "us-south" {
 		t.Errorf("provider.meta.region = %q, want us-south", got)
 	}
@@ -566,6 +567,26 @@ func TestInputsCarryTheVaultOptIn(t *testing.T) {
 	}
 }
 
+// A provider that advertises services without implementing plugin.Service
+// loses the bit, so admission refuses it a service instead of the deployer
+// waiting on it forever.
+func TestInputsDropServicesWithoutTheContract(t *testing.T) {
+	t.Parallel()
+
+	r := build(t, `provider "cloud" { type = "fake-container" }`)
+
+	p, _ := r.Provider("cloud")
+	p.(*plugin.FakeContainerProvider).Caps.Features |= plugin.FeatureServices
+
+	if err := r.Refresh(t.Context()); err != nil {
+		t.Fatalf("refresh failed: %s", err)
+	}
+
+	if got := r.Inputs(job.DefaultNamespace, nil)[0].Capabilities.Features; got.Has(plugin.FeatureServices) {
+		t.Errorf("features = %v, want services cleared", got)
+	}
+}
+
 // A node disabled through the API is marked on its own member of the pool and
 // nowhere else, and a provider of the same name as a node is not taken for it.
 func TestSetDisabledMarksTheNode(t *testing.T) {
@@ -596,6 +617,29 @@ func TestSetDisabledMarksTheNode(t *testing.T) {
 
 	if got := r.NodeDisabled("box1"); got == nil || *got != d || r.NodeDisabled("box2") != nil {
 		t.Errorf("NodeDisabled(box1) = %+v, NodeDisabled(box2) = %+v; want box1 only", got, r.NodeDisabled("box2"))
+	}
+}
+
+// A pool places a service's instance by admission over its members: a node
+// turned off takes none, and the rest come in rank order. A provider not
+// configured places nothing.
+func TestPlacer_AdmitsAndRanksTheMembers(t *testing.T) {
+	t.Parallel()
+
+	r := joined(t, []config.Provider{{Name: "homelab", Type: pool.TypeContainerd}}, "box1", "box2", "box3")
+	r.SetDisabled(map[state.Ref]state.Disabled{{Kind: state.KindNode, Name: "box2"}: {}})
+
+	service := &job.Job{Type: new(job.TypeService), Tasks: []job.Task{{
+		Name: "web", Driver: job.DriverContainer, Service: &job.Service{Port: 80},
+		Config: &job.RawBlock{Body: testkit.Body(t, `image = "busybox:1.36"`)},
+	}}}
+
+	if got := r.placer("homelab")(service); !slices.Equal(got, []string{"box1", "box3"}) {
+		t.Errorf("placer(homelab) = %v, want box1 and box3", got)
+	}
+
+	if got := r.placer("missing")(service); got != nil {
+		t.Errorf("placer(missing) = %v, want nothing", got)
 	}
 }
 

@@ -1,11 +1,11 @@
 ---
 title: "Admission and Ranking"
 linkTitle: "Admission and Ranking"
-description: "Interactive diagram of how one task is admitted against every provider through 16 checks in four tiers, then scored, ordered by tier mode and selected."
+description: "Interactive diagram of how one task is admitted against every provider through 17 checks in four tiers, then scored, ordered by tier mode and selected."
 weight: 3
 ---
 
-How one task is placed: every provider, or each node of a `containerd` or `firecracker` provider, runs 16 checks in four tiers, the candidates that pass every check are scored and ordered by the tier mode, and the first in the ranking is selected. `job plan` and dispatch run the same two steps. **Hover over any component** for implementation details.
+How one task is placed: every provider, or each node of a `containerd` or `firecracker` provider, runs 17 checks in four tiers, the candidates that pass every check are scored and ordered by the tier mode, and the first in the ranking is selected. `job plan` and dispatch run the same two steps, and so do the deployer, the proxy's routes and a pool placing a service's instance. **Hover over any component** for implementation details.
 
 {{< diagram >}}
 
@@ -34,7 +34,8 @@ window.vagabondDiagram = {
     '        CK_IMAGE --> CK_NETWORK["network<br>network-unsupported"]:::check',
     '        CK_NETWORK --> CK_VAULT["vault<br>vault-unsupported"]:::check',
     '        CK_VAULT --> CK_FILES["files<br>files-unsupported"]:::check',
-    '        CK_FILES --> CK_RESOURCES["resources<br>resources-exceeded"]:::check',
+    '        CK_FILES --> CK_SERVICE["service<br>service-unsupported"]:::check',
+    '        CK_SERVICE --> CK_RESOURCES["resources<br>resources-exceeded"]:::check',
     '        CK_RESOURCES --> CK_DURATION["duration<br>duration-exceeded"]:::check',
     '        CK_DURATION --> CK_ATTRIBUTE["attribute<br>attribute-unknown"]:::check',
     '        CK_ATTRIBUTE --> CK_CONSTRAINT["constraint<br>constraint-unmet"]:::check',
@@ -70,7 +71,7 @@ window.vagabondDiagram = {
     TASK: {
       title: 'Task Request',
       badge: 'entry', badgeText: 'entry point',
-      body: '<p><code>scheduler.NewRequest</code> builds one request per task from the task, its job&rsquo;s <code>routing</code> block and the server&rsquo;s tier mode. Everything a checker reads is derived once, before any provider is considered.</p><p>From the job file: <code>driver</code>, the <code>image</code> in the driver config, <code>resources.cpu</code> (millicores), <code>resources.memory</code> (MiB), <code>timeout</code>, <code>network</code>, <code>execution.architecture</code>, whether the task has a <code>vault</code> block, and routing&rsquo;s <code>providers</code>, <code>max_cost_usd</code>, <code>strategy</code>, <code>tiers</code>, constraints and affinities.</p><p>The request also carries the task&rsquo;s <code>quota.Execution</code>, its declared CPU, memory and timeout, so the quota check, <code>provider.free_quota_percent</code> and the dispatch reservation price the same charge. An unparseable timeout counts as none.</p><p><a href="../../docs/job-specification/#routing-block">routing block &rarr;</a></p>'
+      body: '<p><code>scheduler.NewRequest</code> builds one request per task from the task, its job&rsquo;s <code>routing</code> block and the server&rsquo;s tier mode. Everything a checker reads is derived once, before any provider is considered.</p><p>From the job file: <code>driver</code>, the <code>image</code> in the driver config, <code>resources.cpu</code> (millicores), <code>resources.memory</code> (MiB), <code>timeout</code>, <code>network</code>, <code>execution.architecture</code>, whether the task has a <code>vault</code> block, and routing&rsquo;s <code>providers</code>, <code>max_cost_usd</code>, <code>strategy</code>, <code>tiers</code>, constraints and affinities.</p><p>The request also carries the task&rsquo;s <code>quota.Usage</code>, its declared CPU, memory and timeout, so the quota check, <code>provider.free_quota_percent</code> and the dispatch reservation price the same charge. An unparseable timeout counts as none. A service&rsquo;s task is priced as one block the proxy reserves before a provider takes its requests (<code>plugin.ServiceBlock</code>): a minute of each of its <code>max_instances</code> at the declared CPU and memory, and <code>concurrency</code> &times; <code>max_instances</code> requests.</p><p><a href="../../docs/job-specification/#routing-block">routing block &rarr;</a></p>'
     },
     INPUTS: {
       title: 'Provider Inputs',
@@ -80,12 +81,12 @@ window.vagabondDiagram = {
     ADMIT: {
       title: 'Admit',
       badge: 'process', badgeText: 'pure function',
-      body: '<p><code>scheduler.Admit</code> runs all 16 checkers against every provider, in a fixed order, without stopping at the first rejection. The first failure sets the rejection&rsquo;s reason and detail; each later failure is recorded as a code alone in <code>Also</code>.</p><p>It calls no provider, reads no clock and reserves nothing. <code>job plan</code>, <code>POST /v1/jobs/plan</code> and dispatch call the same function.</p><p>A <code>containerd</code> or <code>firecracker</code> provider with connected nodes is judged node by node. Every other provider, including a <code>containerd</code> or <code>firecracker</code> provider with no nodes, is judged once.</p><p><a href="../../docs/scheduling/#checkers">Checkers &rarr;</a></p>'
+      body: '<p><code>scheduler.Admit</code> runs all 17 checkers against every provider, in a fixed order, without stopping at the first rejection. The first failure sets the rejection&rsquo;s reason and detail; each later failure is recorded as a code alone in <code>Also</code>.</p><p>It calls no provider, reads no clock and reserves nothing. <code>job plan</code>, <code>POST /v1/jobs/plan</code> and dispatch call the same function, as do the deploy pass, the proxy&rsquo;s routes refresh and a pool placing a service&rsquo;s instance.</p><p>A <code>containerd</code> or <code>firecracker</code> provider with connected nodes is judged node by node. Every other provider, including a <code>containerd</code> or <code>firecracker</code> provider with no nodes, is judged once.</p><p><a href="../../docs/scheduling/#checkers">Checkers &rarr;</a></p>'
     },
     MEMBER: {
       title: 'Agent Node',
       badge: 'process', badgeText: 'per node',
-      body: '<p>Each connected node of a <code>containerd</code> or <code>firecracker</code> provider runs all 16 checks as if it were the whole provider: its own capability snapshot, <code>node.label.*</code> attributes and operator state, with the provider&rsquo;s allowlist, <code>enabled</code>, health, tags and quota. A node&rsquo;s maximums are its free room, so a busy node fails <code>resources</code> for a task that fits it idle.</p><p>Every node that passes is a candidate of its own (<code>scheduler.Candidate.Node</code>), ranked with its own labels, so a <code>node.label.*</code> affinity can put one node ahead of another. A plan lists each as <code>&lt;provider&gt;/&lt;node&gt;</code>.</p><p>When no node passes, the provider takes the rejection of the node with the fewest failed checks, the first on a tie, its detail prefixed <code>closest node &lt;name&gt;: </code>.</p><p><a href="../agents/">Agents and pools diagram &rarr;</a></p>'
+      body: '<p>Each connected node of a <code>containerd</code> or <code>firecracker</code> provider runs all 17 checks as if it were the whole provider: its own capability snapshot, <code>node.label.*</code> attributes and operator state, with the provider&rsquo;s allowlist, <code>enabled</code>, health, tags and quota. A node&rsquo;s maximums are its free room, so a busy node fails <code>resources</code> for a task that fits it idle.</p><p>Every node that passes is a candidate of its own (<code>scheduler.Candidate.Node</code>), ranked with its own labels, so a <code>node.label.*</code> affinity can put one node ahead of another. A plan lists each as <code>&lt;provider&gt;/&lt;node&gt;</code>.</p><p>When no node passes, the provider takes the rejection of the node with the fewest failed checks, the first on a tie, its detail prefixed <code>closest node &lt;name&gt;: </code>.</p><p><a href="../agents/">Agents and pools diagram &rarr;</a></p>'
     },
     CK_ALLOW: {
       title: 'allowlist',
@@ -125,7 +126,7 @@ window.vagabondDiagram = {
     CK_IMAGE: {
       title: 'image',
       badge: 'check', badgeText: 'mismatch, check 8',
-      body: '<p>Rejects with <code>image-unsupported</code> when the task names an image and the provider lacks <code>plugin.FeatureArbitraryImages</code>. A task with no image passes everywhere.</p><p>Separate from <code>driver</code>: a provider can offer the task&rsquo;s driver and still run only its own images. One shared check, <code>lacks</code>, runs this, <code>network</code>, <code>vault</code> and <code>files</code>, each over its own feature bits.</p><p>Detail: <code>The task runs &lt;image&gt; and this provider runs only its own images.</code></p>'
+      body: '<p>Rejects with <code>image-unsupported</code> when the task names an image and the provider lacks <code>plugin.FeatureArbitraryImages</code>. A task with no image passes everywhere.</p><p>Separate from <code>driver</code>: a provider can offer the task&rsquo;s driver and still run only its own images. One shared check, <code>lacks</code>, runs this, <code>network</code>, <code>vault</code>, <code>files</code> and <code>service</code>, each over its own feature bits.</p><p>Detail: <code>The task runs &lt;image&gt; and this provider runs only its own images.</code></p>'
     },
     CK_NETWORK: {
       title: 'network',
@@ -142,45 +143,50 @@ window.vagabondDiagram = {
       badge: 'check', badgeText: 'mismatch, check 11',
       body: '<p>Rejects with <code>files-unsupported</code> when a template sets <code>destination</code> and the provider lacks <code>plugin.FeatureFiles</code>. A task whose templates write no file passes everywhere.</p><p>The pool sets the bit on every node of a <code>containerd</code> or <code>firecracker</code> provider, whose executor writes the files under the task&rsquo;s <code>/local</code> and <code>/secrets</code>. No cloud provider sets it.</p><p>Detail: <code>The task&rsquo;s templates write files, and this provider places none.</code></p>'
     },
+    CK_SERVICE: {
+      title: 'service',
+      badge: 'check', badgeText: 'mismatch, check 12',
+      body: '<p>Rejects with <code>service-unsupported</code> when the task is a service job&rsquo;s, carrying a <code>service</code> block, and the provider lacks <code>plugin.FeatureServices</code>. A batch task passes everywhere. Not transient: the deployer removes a deployment from a provider rejected this way.</p><p>The pool sets the bit on each node of a <code>containerd</code> or <code>firecracker</code> provider whose executor <code>serves</code>: containerd unless its agent runs with <code>-host-network</code>, vagabond-firecracker always. No cloud provider sets it.</p><p>Detail: <code>The task is a service, and this provider hosts none.</code></p><p><a href="../../docs/services/">Services &rarr;</a></p>'
+    },
     CK_RESOURCES: {
       title: 'resources',
-      badge: 'check', badgeText: 'mismatch, check 12',
+      badge: 'check', badgeText: 'mismatch, check 13',
       body: '<p>Rejects with <code>resources-exceeded</code> when <code>resources.cpu</code> or <code>resources.memory</code> exceeds the provider&rsquo;s maximum. CPU is checked first and the detail names the first that fails.</p><p>A task that declares no CPU or memory is checked at the provider&rsquo;s default size where it publishes one (agent nodes, Cloud Run and Code Engine do), otherwise at 0. No advertised maximum admits any size; a maximum of 0 admits nothing.</p><p>Detail: <code>The task asks for &lt;n&gt; millicores and this provider allows &lt;max&gt;.</code>, or <code>declares none and is sized at</code> for a default size.</p>'
     },
     CK_DURATION: {
       title: 'duration',
-      badge: 'check', badgeText: 'mismatch, check 13',
+      badge: 'check', badgeText: 'mismatch, check 14',
       body: '<p>Rejects with <code>duration-exceeded</code> when the task&rsquo;s <code>timeout</code> exceeds the provider&rsquo;s maximum duration, so a provider never kills a task before its own timeout.</p><p>Skipped when the provider publishes no maximum, the task sets no timeout, or the timeout does not parse; job validation reports that.</p><p>Detail: <code>The task\'s 20m0s timeout exceeds the 15m0s this provider allows.</code></p>'
     },
     CK_ATTRIBUTE: {
       title: 'attribute',
-      badge: 'check', badgeText: 'mismatch, check 14',
+      badge: 'check', badgeText: 'mismatch, check 15',
       body: '<p>Rejects with <code>attribute-unknown</code> when a constraint or affinity names an attribute Vagabond does not publish. The verdict is the same on every provider, so a misspelling reads as a job file to fix rather than as a capacity problem.</p><p>Exempt: <code>provider.meta.*</code>, the provider&rsquo;s <code>meta</code> block, and <code>node.label.*</code>, a node&rsquo;s labels from the agent&rsquo;s <code>-label</code> flags.</p><p>Runs before <code>constraint</code>, since an attribute that does not exist cannot fail to match. Job validation already refuses the same names as <code>Unknown constraint attribute</code> or <code>Unknown affinity attribute</code>, so this check is the backstop.</p>'
     },
     CK_CONSTRAINT: {
       title: 'constraint',
-      badge: 'check', badgeText: 'mismatch, check 15',
+      badge: 'check', badgeText: 'mismatch, check 16',
       body: '<p>Rejects with <code>constraint-unmet</code> when a constraint evaluates false against the provider&rsquo;s attributes: the capability snapshot, <code>provider.free_quota_percent</code> for this task, <code>provider.tier</code>, <code>provider.meta.*</code> and, on a node of a <code>containerd</code> or <code>firecracker</code> provider, <code>node.label.*</code>.</p><p>Constraints are evaluated in declaration order and the first that fails is reported. An absent attribute satisfies only <code>!=</code> and <code>is_not_set</code>.</p><p><a href="../../docs/job-specification/#operators">Operators &rarr;</a></p>'
     },
     CK_QUOTA: {
       title: 'quota',
-      badge: 'check', badgeText: 'capacity, check 16',
-      body: '<p>Rejects with <code>quota-exhausted</code> when the task&rsquo;s charge does not fit a pool it charges, <code>used + charge &gt; limit</code>: the provider&rsquo;s pools first, then the namespace&rsquo;s share. Transient: a period reset can admit the same job.</p><p>Applies only when <code>max_cost_usd</code> is unset or 0; a job that will pay passes at any usage. A provider with no pools, or a task that charges none of them, passes.</p><p>Capacity runs last, so a provider that cannot run the task at all reports why rather than its remaining allowance.</p><p><a href="../quotas/">Quota accounting diagram &rarr;</a></p>'
+      badge: 'check', badgeText: 'capacity, check 17',
+      body: '<p>Rejects with <code>quota-exhausted</code> when the task&rsquo;s charge does not fit a pool it charges, <code>used + charge &gt; limit</code>: the provider&rsquo;s pools first, then the namespace&rsquo;s share. Transient: a period reset can admit the same job.</p><p>Applies only when <code>max_cost_usd</code> is unset or 0; a job that will pay passes at any usage. A provider with no pools, or a task that charges none of them, passes. For a service the charge is one block, so a provider without room for another block is rejected here. The deployer still deploys to it, since the rejection is transient, but the proxy sends it no requests until it has room.</p><p>Capacity runs last, so a provider that cannot run the task at all reports why rather than its remaining allowance.</p><p><a href="../quotas/">Quota accounting diagram &rarr;</a></p>'
     },
     CAND: {
       title: 'Candidates',
       badge: 'success', badgeText: 'admitted',
-      body: '<p>Every provider that passed all 16 checks, and every node of a <code>containerd</code> or <code>firecracker</code> provider that did, sorted by provider name, a provider&rsquo;s nodes kept in its <code>placement</code> order, so a plan of the same inputs is byte-identical and can be diffed in CI.</p><p>A candidate embeds the input it was admitted from, with the capability snapshot cloned, so scoring reads the same quota usage, tags, tier and node labels. It carries the estimated cost and, for a node, its name (<code>Candidate.Node</code>).</p>'
+      body: '<p>Every provider that passed all 17 checks, and every node of a <code>containerd</code> or <code>firecracker</code> provider that did, sorted by provider name, a provider&rsquo;s nodes kept in its <code>placement</code> order, so a plan of the same inputs is byte-identical and can be diffed in CI.</p><p>A candidate embeds the input it was admitted from, with the capability snapshot cloned, so scoring reads the same quota usage, tags, tier and node labels. It carries the estimated cost and, for a node, its name (<code>Candidate.Node</code>).</p>'
     },
     REJ: {
       title: 'Rejections',
       badge: 'reject', badgeText: 'rejected',
-      body: '<p>One per provider that failed a check, sorted by provider name: <code>Reason</code>, the first failure&rsquo;s code; <code>Detail</code>, its sentence; and <code>Also</code>, every later code in check order.</p><p><code>quota-exhausted</code>, <code>provider-disabled</code>, <code>node-disabled</code> and <code>provider-unhealthy</code> are transient. When no provider is admitted and at least one provider failed only transient checks, its <code>Reason</code> and every code in <code>Also</code>, the plan is <code>Retryable</code>.</p><p><a href="../../docs/scheduling/#reason-codes">Reason codes &rarr;</a></p>'
+      body: '<p>One per provider that failed a check, sorted by provider name: <code>Reason</code>, the first failure&rsquo;s code; <code>Detail</code>, its sentence; and <code>Also</code>, every later code in check order.</p><p><code>quota-exhausted</code>, <code>provider-disabled</code>, <code>node-disabled</code> and <code>provider-unhealthy</code> are transient. When no provider is admitted and at least one provider failed only transient checks, its <code>Reason</code> and every code in <code>Also</code>, the plan is <code>Retryable</code>.</p><p>A service is deployed to every admitted provider and to every provider rejected only for transient reasons (<code>Plan.Deployable</code>), so a provider turned off or unhealthy for a while keeps its deployment and takes requests again once the reason clears.</p><p><a href="../../docs/scheduling/#reason-codes">Reason codes &rarr;</a></p>'
     },
     HEADROOM: {
       title: 'headroom',
       badge: 'scorer', badgeText: 'scorer, always',
-      body: '<p><code>clamp(free_quota_percent / 100)</code>, the base scorer of <code>free-first</code>, the only strategy.</p><p><code>free_quota_percent</code> is the lowest remaining percentage, floored, among the pools this task charges, across the provider&rsquo;s pools and the namespace&rsquo;s share. A provider with no pools, or none the task charges, scores 1.00.</p><p>Preferring the most allowance left spends widely eligible providers first and keeps the others for work that can run nowhere else.</p><p><a href="../../docs/quotas/#headroom">Headroom &rarr;</a></p>'
+      body: '<p><code>clamp(free_quota_percent / 100)</code>, the base scorer of <code>free-first</code>, the only strategy.</p><p><code>free_quota_percent</code> is the lowest remaining percentage, floored, among the pools this task charges, across the provider&rsquo;s pools and the namespace&rsquo;s share. A provider with no pools, or none the task charges, scores 1.00. For a service it is the room left for one more block.</p><p>Preferring the most allowance left spends widely eligible providers first and keeps the others for work that can run nowhere else.</p><p><a href="../../docs/quotas/#headroom">Headroom &rarr;</a></p>'
     },
     AFFINITY: {
       title: 'affinity',
@@ -220,7 +226,7 @@ window.vagabondDiagram = {
     PLANOUT: {
       title: 'job plan Output',
       badge: 'process', badgeText: 'cli',
-      body: '<p>Per task, a header <code>&lt;job&gt;.&lt;task&gt; (&lt;driver&gt;)</code>, candidates in ranked order (<code>admitted</code>, <code>tier &lt;n&gt;</code>, <code>score &lt;n&gt;</code>, <code>observed &lt;time&gt;</code>), a node as <code>&lt;provider&gt;/&lt;node&gt;</code>, then rejections by name (<code>rejected</code>, reason, detail).</p><p>Then <code>Tiers: &lt;mode&gt;</code>, <code>Selected: &lt;provider&gt;</code> and <code>Estimated cost: free</code>; or <code>No provider can run this task.</code>, followed by <code>At least one provider was rejected only for reasons that may clear, so this may be admitted later.</code> when the plan is retryable.</p><p>Nothing is reserved. Exit status is 0 when every task has a selection and 1 otherwise. <code>-verbose</code> adds each scorer and each rejection&rsquo;s other codes.</p><p><a href="../../docs/scheduling/#job-plan-output">job plan output &rarr;</a></p>'
+      body: '<p>Per task, a header <code>&lt;job&gt;.&lt;task&gt; (&lt;driver&gt;)</code>, candidates in ranked order (<code>admitted</code>, <code>tier &lt;n&gt;</code>, <code>score &lt;n&gt;</code>, <code>observed &lt;time&gt;</code>), a node as <code>&lt;provider&gt;/&lt;node&gt;</code>, then rejections by name (<code>rejected</code>, reason, detail).</p><p>Then <code>Tiers: &lt;mode&gt;</code>, <code>Selected: &lt;provider&gt;</code> and <code>Estimated cost: free</code>; for a service, <code>Deploys to: &lt;providers&gt;</code> and <code>Requests go first to: &lt;provider&gt;</code> in place of the last two; or <code>No provider can run this task.</code>, followed by <code>At least one provider was rejected only for reasons that may clear, so this may be admitted later.</code> when the plan is retryable.</p><p>Nothing is reserved. Exit status is 0 when every task has a selection and 1 otherwise. <code>-verbose</code> adds each scorer and each rejection&rsquo;s other codes.</p><p><a href="../../docs/scheduling/#job-plan-output">job plan output &rarr;</a></p>'
     },
     DISPATCH: {
       title: 'Dispatch',

@@ -57,10 +57,10 @@ elsewhere with `-address` or `$VAGABOND_ADDR`.
 
 | Provider | Type | Driver | Pools | Enabled |
 |---|---|---|---|---|
-| `aws-lambda` | `fake-function` | `function` | `requests`, `compute` | yes |
+| `aws-lambda` | `fake-function` | `function` | `invocations`, `compute` | yes |
 | `cloudflare-workers` | `fake-worker` | `worker` | none | no |
 | `gcp-cloud-run` | `fake-container` | `container` | `cpu`, `compute` | yes |
-| `ibm-code-engine` | `fake-container` | `container` | `requests`, `cpu`, `compute` | yes |
+| `ibm-code-engine` | `fake-container` | `container` | `invocations`, `cpu`, `compute` | yes |
 
 Fake provider behaviour:
 

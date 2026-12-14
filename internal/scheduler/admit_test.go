@@ -178,6 +178,13 @@ var reasonCases = map[string]reasonCase{
 		input: func(in *Input) { in.Capabilities.Features &^= plugin.FeatureFiles },
 		want:  ReasonFilesUnsupported,
 	},
+	"a service on a provider hosting none": {
+		request: func(r *Request) {
+			r.Task.Service = &job.Service{Port: 8080}
+		},
+		input: func(in *Input) { in.Capabilities.Features &^= plugin.FeatureServices },
+		want:  ReasonServiceUnsupported,
+	},
 	"more memory than the provider allows": {
 		request: func(r *Request) {
 			r.Task.Resources = &job.Resources{Memory: new(4096)}

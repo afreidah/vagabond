@@ -12,7 +12,9 @@ package panics
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"runtime/debug"
 
 	"google.golang.org/grpc"
@@ -25,11 +27,17 @@ import (
 // Catch, deferred in a goroutine or call, turns a panic there into an error
 // for handle, after logging it at ERROR with its stack through tel and
 // counting it, or nowhere when tel is nil. Without a panic it returns at once,
-// and handle may be nil when logging is all there is to do.
+// and handle may be nil when logging is all there is to do. An HTTP handler
+// aborting its response on purpose is no fault, and its panic goes on to the
+// HTTP server unlogged.
 func Catch(ctx context.Context, tel *telemetry.Telemetry, what string, handle func(error)) {
 	r := recover()
 	if r == nil {
 		return
+	}
+
+	if err, ok := r.(error); ok && errors.Is(err, http.ErrAbortHandler) {
+		panic(r)
 	}
 
 	if tel == nil {

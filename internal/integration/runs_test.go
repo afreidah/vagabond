@@ -35,12 +35,12 @@ import (
 // FIXTURES
 // -------------------------------------------------------------------------
 
-// functionProvider has a request pool and a compute pool, as Lambda does.
+// functionProvider has an invocation pool and a compute pool, as Lambda does.
 const functionProvider = `
 provider "fn" {
   type = "fake-function"
 
-  pool "requests" {
+  pool "invocations" {
     meter  = "executions"
     limit  = 1000
     period = "monthly"
@@ -119,9 +119,9 @@ func TestRun_EndToEnd(t *testing.T) {
 	// Settled at the one second the fake reports, not the reserved worst case.
 	h.done(match[1])
 
-	settled := h.registry.Budgets().Total("fn").Deltas(quota.Execution{Memory: 1024, Duration: time.Second})["compute"]
-	if got := h.used("fn", "compute"); got != settled || h.used("fn", "requests") != 1 {
-		t.Errorf("compute = %d, requests = %d; want %d and 1", got, h.used("fn", "requests"), settled)
+	settled := h.registry.Budgets().Total("fn").Deltas(quota.Usage{Memory: 1024, Duration: time.Second})["compute"]
+	if got := h.used("fn", "compute"); got != settled || h.used("fn", "invocations") != 1 {
+		t.Errorf("compute = %d, invocations = %d; want %d and 1", got, h.used("fn", "invocations"), settled)
 	}
 }
 

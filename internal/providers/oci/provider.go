@@ -144,7 +144,7 @@ func (p *Provider) Submit(
 	}
 
 	sub := plugin.Replied(id, cmp.Or(requestID, function.Name), reply, time.Since(started))
-	sub.Result.Billed = &quota.Execution{Memory: fn.MemoryInMBs, Duration: sub.Result.Duration}
+	sub.Result.Billed = &quota.Usage{Memory: fn.MemoryInMBs, Duration: sub.Result.Duration}
 
 	return sub, nil
 }

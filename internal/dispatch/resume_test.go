@@ -27,7 +27,7 @@ import (
 // -------------------------------------------------------------------------
 
 // declared is the shape every abandoned execution here reserved.
-var declared = quota.Execution{CPU: 1000, Memory: 512, Duration: 5 * time.Minute}
+var declared = quota.Usage{CPU: 1000, Memory: 512, Duration: 5 * time.Minute}
 
 // abandon records a dispatch of tasks tasks whose owner died, with one
 // execution per state given, each reserved on provider a. Returns the
@@ -110,7 +110,7 @@ func TestResume_FollowsTheExecutionInFlight(t *testing.T) {
 		t.Errorf("execution = %s with result %v, want succeeded with its result", r.State, r.Result)
 	}
 
-	want := quota.FixtureContainer().Deltas(quota.Execution{CPU: 1000, Memory: 512, Duration: time.Second})
+	want := quota.FixtureContainer().Deltas(quota.Usage{CPU: 1000, Memory: 512, Duration: time.Second})
 	if got := usageOf(reg, "a")["cpu"]; got != want["cpu"] {
 		t.Errorf("cpu = %d, want the settled %d", got, want["cpu"])
 	}

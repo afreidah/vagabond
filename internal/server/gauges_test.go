@@ -22,7 +22,6 @@ import (
 	"github.com/afreidah/vagabond/internal/quota"
 	"github.com/afreidah/vagabond/internal/registry"
 	"github.com/afreidah/vagabond/internal/scheduler"
-	"github.com/afreidah/vagabond/internal/state/memory"
 	"github.com/afreidah/vagabond/internal/telemetry"
 	"github.com/afreidah/vagabond/internal/testkit"
 )
@@ -57,7 +56,7 @@ func TestGauges_Nodes(t *testing.T) {
 	tel := telemetry.Of(slog.New(slog.DiscardHandler), nil)
 
 	reg, led := configured(t, `provider "homelab" { type = "containerd" }`, registry.WithNodes(conns))
-	srv := New(reg, led, memory.NewExecutions(), memory.NewJobs(), memory.NewDisabled(), tel, WithNodes(conns))
+	srv := New(reg, led, memoryStores(), tel, WithNodes(conns))
 
 	agents := serveOn(t, srv, testkit.Loopback(t))
 	agents.connect(t, "box1", finishing())

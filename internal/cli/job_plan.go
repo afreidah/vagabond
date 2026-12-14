@@ -62,6 +62,10 @@ Usage: vagabond job plan [options] <path or name>
   For a file with a periodic block, the plan also says when the job would
   first launch if it were registered now.
 
+  For a service, the plan lists every provider it would be deployed to: those
+  admitted, and those rejected only for reasons that may clear. Requests go
+  first to the best-ranked one.
+
   No provider is contacted. The server plans from capability snapshots
   gathered earlier, so a plan is only as current as its data and can be wrong
   by the age of it. Each provider's observation time is shown.
@@ -185,6 +189,13 @@ func (c *JobPlanCommand) renderTask(t *api.TaskPlan, verbose bool) bool {
 	c.Ui.Output(fmt.Sprintf("%s.%s (%s)", t.Job, t.Task, t.Driver))
 	c.Ui.Output(table(t, verbose))
 
+	// A service deploys even where it is only held back for now
+	if len(t.Deploys) > 0 {
+		c.renderService(t)
+
+		return true
+	}
+
 	if t.Selected == "" {
 		c.Ui.Output("No provider can run this task.")
 
@@ -200,6 +211,21 @@ func (c *JobPlanCommand) renderTask(t *api.TaskPlan, verbose bool) bool {
 	c.Ui.Output(fmt.Sprintf("Estimated cost: %s", cost(t.EstimatedCost)))
 
 	return true
+}
+
+// renderService prints where a service is deployed and where its requests go
+// first, or that no provider can take them until a rejection clears.
+func (c *JobPlanCommand) renderService(t *api.TaskPlan) {
+	c.Ui.Output(fmt.Sprintf("Tiers: %s", t.Tiers))
+	c.Ui.Output(fmt.Sprintf("Deploys to: %s", strings.Join(t.Deploys, ", ")))
+
+	if t.Selected == "" {
+		c.Ui.Output("No provider can take requests now; the proxy answers 503 until a rejection clears.")
+
+		return
+	}
+
+	c.Ui.Output(fmt.Sprintf("Requests go first to: %s", t.Selected))
 }
 
 // table renders ranked candidates first, so the answer is at the top, then

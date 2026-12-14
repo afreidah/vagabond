@@ -154,7 +154,7 @@ func New(ctx context.Context, budgets quota.Budgets, store Store) (*Ledger, erro
 // pays is charged the same way but never refused, so later jobs see the pools
 // spent.
 func (l *Ledger) Reserve(
-	ctx context.Context, id execution.ID, namespace, provider string, e quota.Execution, pays bool,
+	ctx context.Context, id execution.ID, namespace, provider string, e quota.Usage, pays bool,
 ) error {
 	total, share := l.budgets.Total(provider), l.budgets.Share(namespace, provider)
 	if total.Unlimited() && share.Unlimited() {
@@ -186,7 +186,7 @@ func (l *Ledger) Reserve(
 // that could not be written leaves the reservation as it stood. A provider
 // whose pools went since the reservation clears it, charging nothing.
 func (l *Ledger) Settle(
-	ctx context.Context, id execution.ID, namespace, provider string, actual quota.Execution,
+	ctx context.Context, id execution.ID, namespace, provider string, actual quota.Usage,
 ) error {
 	if err := l.store.Settle(ctx, id, l.deltas(namespace, provider, actual)); err != nil {
 		return fmt.Errorf("settling quota: %w", err)
@@ -224,7 +224,7 @@ func (l *Ledger) Reap(ctx context.Context, orphaned Orphaned) (int, error) {
 }
 
 // deltas prices e against both layers.
-func (l *Ledger) deltas(namespace, provider string, e quota.Execution) map[PoolRef]int64 {
+func (l *Ledger) deltas(namespace, provider string, e quota.Usage) map[PoolRef]int64 {
 	out := make(map[PoolRef]int64)
 
 	for pool, amount := range l.budgets.Total(provider).Deltas(e) {
@@ -243,7 +243,7 @@ func (l *Ledger) deltas(namespace, provider string, e quota.Execution) map[PoolR
 // refusal names the pool e did not fit, the provider's own first. The store
 // refused against usage, so a pool with room there means the two disagree
 // about the check.
-func (l *Ledger) refusal(namespace, provider string, usage Usage, e quota.Execution, now time.Time) error {
+func (l *Ledger) refusal(namespace, provider string, usage Usage, e quota.Usage, now time.Time) error {
 	standing := l.standing(usage, namespace, provider, now)
 
 	if short := standing.Exceeded(e); short != nil {
@@ -346,7 +346,7 @@ func (l *Ledger) periods() []string {
 // -------------------------------------------------------------------------
 
 // charges prices e against one layer's pools, zero amounts included.
-func charges(namespace string, limits quota.Limits, e quota.Execution, now time.Time, pays bool) []Charge {
+func charges(namespace string, limits quota.Limits, e quota.Usage, now time.Time, pays bool) []Charge {
 	deltas := limits.Deltas(e)
 	pools := limits.Pools()
 	out := make([]Charge, 0, len(pools))

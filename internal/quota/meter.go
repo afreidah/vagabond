@@ -27,6 +27,7 @@ type Meter string
 // The meters a pool can count.
 const (
 	MeterExecutions Meter = "executions"  // one per execution
+	MeterRequests   Meter = "requests"    // one per request sent to a service
 	MeterGBSeconds  Meter = "gb_seconds"  // declared memory times declared duration
 	MeterCPUSeconds Meter = "cpu_seconds" // declared CPU times declared duration
 	MeterSeconds    Meter = "seconds"     // declared duration alone
@@ -43,13 +44,13 @@ const (
 // Meters returns every meter, for diagnostics that list what an operator could
 // have written instead.
 func Meters() []Meter {
-	return []Meter{MeterExecutions, MeterGBSeconds, MeterCPUSeconds, MeterSeconds}
+	return []Meter{MeterExecutions, MeterRequests, MeterGBSeconds, MeterCPUSeconds, MeterSeconds}
 }
 
 // Valid reports whether the meter is one this package can charge.
 func (m Meter) Valid() bool {
 	switch m {
-	case MeterExecutions, MeterGBSeconds, MeterCPUSeconds, MeterSeconds:
+	case MeterExecutions, MeterRequests, MeterGBSeconds, MeterCPUSeconds, MeterSeconds:
 		return true
 	default:
 		return false
@@ -62,6 +63,8 @@ func (m Meter) Unit() string {
 	switch m {
 	case MeterExecutions:
 		return "executions"
+	case MeterRequests:
+		return "requests"
 	case MeterGBSeconds:
 		return "GB-seconds"
 	case MeterCPUSeconds:
@@ -94,7 +97,7 @@ func (m Meter) Amount(base int64) string {
 // counters accumulate in. Zero for an unknown meter, which NewLimits rejects.
 func (m Meter) scale() int64 {
 	switch m {
-	case MeterExecutions:
+	case MeterExecutions, MeterRequests:
 		return 1
 	case MeterGBSeconds:
 		return mebibytesPerGibibyte * millisPerSecond // MiB-milliseconds
@@ -162,19 +165,30 @@ func (p Period) Key(t time.Time) string {
 // CHARGING
 // -------------------------------------------------------------------------
 
-// Execution is what charging reads: what a task declared, not what it used.
-type Execution struct {
+// Usage is what charging reads: one execution, sized as its task declared, or
+// with Service set, a stretch of a service's instance time and the requests
+// sent to it, those that failed included. An executions pool never counts a
+// service, and a run has no requests, so a requests pool never refuses one.
+type Usage struct {
 	CPU      int // millicores, matching job.Resources
 	Memory   int // MiB, matching job.Resources
 	Duration time.Duration
+	Requests int64
+	Service  bool
 }
 
 // charge reports what e costs this meter, in base units. An execution with no
 // declared duration still costs one on MeterExecutions.
-func (m Meter) charge(e Execution) int64 {
+func (m Meter) charge(e Usage) int64 {
 	switch m {
 	case MeterExecutions:
+		if e.Service {
+			return 0
+		}
+
 		return 1
+	case MeterRequests:
+		return max(e.Requests, 0)
 	case MeterGBSeconds:
 		return int64(max(e.Memory, 0)) * e.millis()
 	case MeterCPUSeconds:
@@ -188,7 +202,7 @@ func (m Meter) charge(e Execution) int64 {
 
 // millis is the declared duration in whole milliseconds, rounded up. Up,
 // because over-counting wastes free capacity and under-counting spends money.
-func (e Execution) millis() int64 {
+func (e Usage) millis() int64 {
 	if e.Duration <= 0 {
 		return 0
 	}

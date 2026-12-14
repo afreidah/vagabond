@@ -2,7 +2,7 @@
 title: "Firecracker MicroVMs"
 linkTitle: "Firecracker MicroVMs"
 description: "Interactive diagram of vagabond-firecracker running an agent's workload in a microVM: the request check, the jail, cgroup and tap, the boot, the guest, timeouts and cancellation, restarts and release."
-weight: 6
+weight: 7
 ---
 
 How vagabond-firecracker runs a workload the agent hands it: the checks on a `Submit`, the jail, cgroup and tap it builds, the boot and the guest inside, the supervisor and timeout that follow the workload, what a restarted daemon takes back, and what `Release` removes. **Hover over any component** for implementation details.

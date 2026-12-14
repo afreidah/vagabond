@@ -22,7 +22,7 @@ window.vagabondDiagram = {
     '    BEGIN -->|dispatch ID returned| TASK{Next task}:::decision',
     '',
     '    TASK -->|lease taken| LEASELOST[ErrLeaseLost<br>no ending written]:::reject',
-    '    TASK -->|in declaration order| ADMIT[Admission<br>16 checks]:::filter',
+    '    TASK -->|in declaration order| ADMIT[Admission<br>17 checks]:::filter',
     '    ADMIT -->|no candidates| NOCAND[ErrNoCandidates]:::reject',
     '    ADMIT -->|candidates| RANK[Ranking<br>tier and score]:::process',
     '    RANK --> CAND{Next ranked<br>candidate?}:::decision',
@@ -109,7 +109,7 @@ window.vagabondDiagram = {
     ADMIT: {
       title: 'Admission',
       badge: 'filter', badgeText: 'scheduler',
-      body: '<p><code>RunTask</code> builds the request, evaluating the driver config&rsquo;s image against the metadata, re-reads quota usage from the store, then calls <code>scheduler.Admit</code>: 16 checks in 4 tiers (policy, availability, mismatch, capacity) against every configured provider. A failed usage read keeps the last snapshot; the reservation is what enforces the limit.</p><p>It is the same <code>Admit</code> and <code>Rank</code> that <code>job plan</code> calls, so a plan and a run cannot drift apart. Each task is admitted when it runs, against what earlier tasks charged.</p><p><a href="../admission/">Admission and ranking diagram &rarr;</a></p>'
+      body: '<p><code>RunTask</code> builds the request, evaluating the driver config&rsquo;s image against the metadata, re-reads quota usage from the store, then calls <code>scheduler.Admit</code>: 17 checks in 4 tiers (policy, availability, mismatch, capacity) against every configured provider. A failed usage read keeps the last snapshot; the reservation is what enforces the limit.</p><p>It is the same <code>Admit</code> and <code>Rank</code> that <code>job plan</code> calls, so a plan and a run cannot drift apart. Each task is admitted when it runs, against what earlier tasks charged.</p><p><a href="../admission/">Admission and ranking diagram &rarr;</a></p>'
     },
     NOCAND: {
       title: 'ErrNoCandidates',

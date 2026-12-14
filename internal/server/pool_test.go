@@ -17,7 +17,6 @@ import (
 	"github.com/afreidah/vagabond/internal/execution"
 	"github.com/afreidah/vagabond/internal/nodes"
 	"github.com/afreidah/vagabond/internal/registry"
-	"github.com/afreidah/vagabond/internal/state/memory"
 	"github.com/afreidah/vagabond/internal/testkit"
 )
 
@@ -47,7 +46,7 @@ func TestPool_RunsAJobOnANode(t *testing.T) {
 	conns := nodes.New(nil)
 
 	reg, led := configured(t, `provider "homelab" { type = "containerd" }`, registry.WithNodes(conns))
-	srv := New(reg, led, memory.NewExecutions(), memory.NewJobs(), memory.NewDisabled(), nil, WithNodes(conns))
+	srv := New(reg, led, memoryStores(), nil, WithNodes(conns))
 
 	agents := serveOn(t, srv, testkit.Loopback(t))
 	agents.connect(t, "box1", finishing())

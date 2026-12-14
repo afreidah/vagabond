@@ -36,7 +36,7 @@ provider "aws-lambda" {
     exec = ["aws", "configure", "export-credentials", "--format", "process"]
   }
 
-  pool "requests" {
+  pool "invocations" {
     meter  = "executions"
     limit  = 1000000
     period = "monthly"
@@ -329,7 +329,7 @@ provider "aws-lambda" {
     region = "us-east-1"
   }
 
-  pool "requests" {
+  pool "invocations" {
     meter  = "executions"
     limit  = 1000000
     period = "monthly"

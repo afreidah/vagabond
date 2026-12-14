@@ -5,9 +5,9 @@
 //
 // One agent connection, multiplexed. Each side serves gRPC on the streams its
 // peer opens and calls the peer on streams it opens, so an agent that can only
-// dial out is still called by the server. The connection closing is the only
-// liveness signal either side needs. A call carries its caller's trace both
-// ways.
+// dial out is still called by the server, and reached through tunnels. The
+// connection closing is the only liveness signal either side needs. A call
+// carries its caller's trace both ways.
 // -------------------------------------------------------------------------------
 
 package agentrpc
@@ -145,9 +145,11 @@ func NewServer(tel *telemetry.Telemetry) *grpc.Server {
 	)
 }
 
-// Serve runs srv on the streams the peer opens until the session closes.
-func (s *Session) Serve(srv *grpc.Server) error {
-	return srv.Serve(s.mux)
+// Serve runs srv on the gRPC streams the peer opens, and connects each tunnel
+// it opens through tunnel, until the session closes. A side that takes no
+// tunnels passes nil, and each is refused.
+func (s *Session) Serve(srv *grpc.Server, tunnel TunnelHandler) error {
+	return srv.Serve(newStreams(s.mux, tunnel))
 }
 
 // Peer is a connection for calling the other side's services.

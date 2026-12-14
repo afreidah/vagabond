@@ -32,8 +32,8 @@ import (
 // -------------------------------------------------------------------------
 
 // fixturePath is the job using every block the specification defines but
-// periodic, kept out of examples/ so coverage can grow without changing what a
-// reader is shown.
+// periodic and service, which a batch job of this shape cannot carry, kept out
+// of examples/ so coverage can grow without changing what a reader is shown.
 var fixturePath = filepath.Join("testdata", "complete.vagabond.hcl")
 
 // examplesDir holds the files a reader is pointed at, every one of which must
@@ -202,9 +202,9 @@ func TestParse_DoesNotEnforceVocabularies(t *testing.T) {
 			want: "oci-job",
 		},
 		{
-			name: "nomad service job type",
-			src:  strings.Replace(minimalJob, `"batch"`, `"service"`, 1),
-			want: "service",
+			name: "nomad system job type",
+			src:  strings.Replace(minimalJob, `"batch"`, `"system"`, 1),
+			want: "system",
 		},
 	}
 
@@ -504,7 +504,8 @@ func TestParse_MatchesTheHandBuiltJob(t *testing.T) {
 	}
 }
 
-// Every file under examples/ parses, given placeholders for what it declares.
+// Every file under examples/ parses and validates, given placeholders for what
+// it declares.
 func TestExamples_AllParse(t *testing.T) {
 	entries, err := os.ReadDir(examplesDir)
 	if err != nil {
@@ -521,22 +522,31 @@ func TestExamples_AllParse(t *testing.T) {
 		found++
 
 		t.Run(entry.Name(), func(t *testing.T) {
-			path := filepath.Join(examplesDir, entry.Name())
-
-			// Examples are parameterized, so supply whatever they declare
-			body, diags := parseFile(t, path, exampleMeta(t, path))
-			if diags.HasErrors() {
-				t.Errorf("example does not parse: %s", diags.Error())
-			}
-
-			if body == nil || len(body.Spec.Jobs) == 0 {
-				t.Error("example decoded to no jobs")
-			}
+			checkExample(t, filepath.Join(examplesDir, entry.Name()))
 		})
 	}
 
 	if found == 0 {
 		t.Errorf("no examples found in %s", examplesDir)
+	}
+}
+
+// checkExample parses and validates the example at path, supplying whatever
+// metadata it declares, since examples are parameterized.
+func checkExample(t *testing.T, path string) {
+	t.Helper()
+
+	body, diags := parseFile(t, path, exampleMeta(t, path))
+	if diags.HasErrors() {
+		t.Errorf("example does not parse: %s", diags.Error())
+	}
+
+	if body == nil || len(body.Spec.Jobs) == 0 {
+		t.Fatal("example decoded to no jobs")
+	}
+
+	if found := Validate(body.Spec); found.HasErrors() {
+		t.Errorf("example does not validate: %s", found.Error())
 	}
 }
 

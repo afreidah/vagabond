@@ -4,8 +4,8 @@
 // Author: Alex Freidah
 //
 // The server's side of its agents: serving their connections, telling each
-// node which of its workloads no execution needs any more and which ran past
-// its drain deadline, GET /v1/nodes, which lists the nodes connected now, and
+// node which of its workloads no execution or deployment needs any more and
+// which ran past its drain deadline, GET /v1/nodes, which lists the nodes connected now, and
 // POST /v1/node/{name}/disable, /enable and /drain, which turn one off and on
 // for every server sharing the store.
 // -------------------------------------------------------------------------------
@@ -18,9 +18,11 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"slices"
 
 	"github.com/afreidah/vagabond/internal/agentrpc"
 	"github.com/afreidah/vagabond/internal/api"
+	"github.com/afreidah/vagabond/internal/deployment"
 	"github.com/afreidah/vagabond/internal/execution"
 	"github.com/afreidah/vagabond/internal/nodes"
 	"github.com/afreidah/vagabond/internal/state"
@@ -37,16 +39,24 @@ func (s *Server) ServeAgents(ctx context.Context, listener net.Listener) error {
 }
 
 // answer tells a node which of the workloads it reports nothing will ask for
-// again, to release, and, once its drain deadline has passed, which have not
-// ended, to cancel.
+// again, to release, and which to cancel: those not ended once its drain
+// deadline has passed, and instances of a service no longer deployed.
 func (s *Server) answer(ctx context.Context, report *agentrpc.NodeRegisterRequest) *agentrpc.NodeRegisterResponse {
 	out := &agentrpc.NodeRegisterResponse{}
 	overdue := s.overdue(report.GetName())
+	live := s.liveDeployments(ctx, report.GetHeld())
 
 	for _, h := range report.GetHeld() {
 		id := h.GetExecutionId()
 
-		switch release, cancel := s.fate(ctx, id, overdue); {
+		var release, cancel bool
+		if h.GetDeploymentId() != "" {
+			release, cancel = instanceFate(h, live, overdue)
+		} else {
+			release, cancel = s.fate(ctx, id, overdue)
+		}
+
+		switch {
 		case release:
 			out.Release = append(out.Release, id)
 		case cancel:
@@ -55,6 +65,41 @@ func (s *Server) answer(ctx context.Context, report *agentrpc.NodeRegisterReques
 	}
 
 	return out
+}
+
+// liveDeployments is the IDs of the deployments that may keep instances, read
+// only when held has an instance; nil when the store cannot say.
+func (s *Server) liveDeployments(ctx context.Context, held []*agentrpc.Held) map[string]bool {
+	if !slices.ContainsFunc(held, func(h *agentrpc.Held) bool { return h.GetDeploymentId() != "" }) {
+		return nil
+	}
+
+	records, err := s.deployments.Deployments(ctx)
+	if err != nil {
+		return nil
+	}
+
+	live := make(map[string]bool, len(records))
+	for _, r := range records {
+		live[r.ID.String()] = r.State != deployment.Removing
+	}
+
+	return live
+}
+
+// instanceFate says what becomes of a service instance: released once it has
+// stopped, since no request starts it again; cancelled while it runs past its
+// node's drain deadline or once its deployment is gone. One the store cannot
+// answer for is left alone.
+func instanceFate(h *agentrpc.Held, live map[string]bool, overdue bool) (release, cancel bool) {
+	switch {
+	case live == nil:
+		return false, false
+	case !h.GetRunning():
+		return true, false
+	default:
+		return false, overdue || !live[h.GetDeploymentId()]
+	}
 }
 
 // overdue reports whether the node named name is drained and its deadline has

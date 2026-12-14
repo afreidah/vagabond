@@ -34,6 +34,7 @@ func jobOf(j *jobs.Job) api.Job {
 		Version:   j.Version,
 		Stopped:   j.Stopped,
 		Updated:   j.Updated.UTC(),
+		Service:   j.Service,
 	}
 
 	if j.Periodic == nil || j.Stopped {
@@ -180,7 +181,8 @@ func executionOf(r *execution.Record) api.Execution {
 // -------------------------------------------------------------------------
 
 // taskPlanOf converts one task's plan: candidates best first, rejections by
-// provider, and the selection when there is one.
+// provider, the selection when there is one, and for a service where it is
+// deployed to.
 func taskPlanOf(jobName string, task *job.Task, plan scheduler.Plan) api.TaskPlan {
 	out := api.TaskPlan{
 		Job:        jobName,
@@ -203,6 +205,10 @@ func taskPlanOf(jobName string, task *job.Task, plan scheduler.Plan) api.TaskPla
 	if selected, ok := plan.Ranking.Selected(); ok {
 		out.Selected = selected.Provider
 		out.EstimatedCost = int64(selected.EstimatedCost)
+	}
+
+	if task.Service != nil {
+		out.Deploys = plan.Deployable()
 	}
 
 	return out
