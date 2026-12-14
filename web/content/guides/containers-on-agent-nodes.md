@@ -291,5 +291,10 @@ Estimated cost: free
 millicores and 3814 MiB. It is not selected because the job's tier 0 clouds
 come first ([Running CI on Free Cloud Quota](ci-on-free-quota.md)).
 
+The pool hosts [services](../docs/services.md) as well as batch tasks: a
+service routed to it starts an instance on one of its nodes at the first
+request, and the agent carries the requests to it over its connection to the
+server. [Writing a Service](writing-jobs/services.md) deploys one.
+
 Startup errors and their causes are in
 [Agent troubleshooting](../docs/agent.md#troubleshooting).

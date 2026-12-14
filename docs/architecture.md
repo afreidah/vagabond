@@ -14,7 +14,7 @@ and the server's proxy sends each of its requests to the best ranked one.
 
 ## Components
 
-![The vagabond CLI calls the server's HTTP API. The server admits, ranks, dispatches and accounts for each task, keeps its records in Postgres or CockroachDB, and runs work on Google Cloud Run Jobs, Google Cloud Build, IBM Code Engine Jobs, AWS Lambda, OCI Functions, containerd on agent nodes, or Firecracker microVMs on agent nodes.](assets/architecture.svg)
+![The vagabond CLI calls the server's HTTP API, and HTTP clients send requests to services through the server's proxy. The server admits, ranks, dispatches and accounts for each task, deploys services and routes their requests, keeps its records in Postgres or CockroachDB, and runs work on Google Cloud Run Jobs, Google Cloud Build, IBM Code Engine Jobs, AWS Lambda, OCI Functions, containerd on agent nodes, or Firecracker microVMs on agent nodes.](assets/architecture.svg)
 
 Interactive version, with notes on each component:
 [System architecture](https://vagabond.munchbox.cc/diagrams/architecture/).

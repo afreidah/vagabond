@@ -76,16 +76,16 @@ job "drained" {
 }
 `
 
-// newNodeHarness is a harness whose servers serve agents on a port of their
-// own, into the one node set the provider is made of, and the server option
-// sharing that set.
-func newNodeHarness(t *testing.T) (*harness, server.Option) {
+// newNodeHarness is a harness on the pools cfg declares, whose servers serve
+// agents on a port of their own, into the one node set the pools are made of,
+// and the server option sharing that set.
+func newNodeHarness(t *testing.T, cfg string) (*harness, server.Option) {
 	t.Helper()
 
 	conns := nodes.New(nil)
 	h := &harness{
 		t:        t,
-		registry: providers(t, nodeProvider, registry.WithNodes(conns)),
+		registry: providers(t, cfg, registry.WithNodes(conns)),
 		store:    pgtest.Open(t, pgtest.Postgres()),
 		agents:   testkit.Loopback(t),
 	}
@@ -93,12 +93,12 @@ func newNodeHarness(t *testing.T) (*harness, server.Option) {
 	return h, server.WithNodes(conns)
 }
 
-// join runs an agent named name in pool homelab against the harness's agent
-// port, over exec, until the test ends.
-func (h *harness) join(name string, exec *executortest.Fake) {
+// join runs an agent named name in pool against the harness's agent port,
+// over exec, until the test ends.
+func (h *harness) join(pool, name string, exec *executortest.Fake) {
 	h.t.Helper()
 
-	agenttest.Run(h.t, &agent.Config{Server: h.agents.Addr().String(), Pool: "homelab", Name: name},
+	agenttest.Run(h.t, &agent.Config{Server: h.agents.Addr().String(), Pool: pool, Name: name},
 		fingerprint.Node{Architecture: "amd64", CPU: 4000, Memory: 8192}, exec)
 }
 
@@ -111,7 +111,7 @@ func (h *harness) join(name string, exec *executortest.Fake) {
 // stays away; once the node returns it finishes, is settled at what it ran,
 // and is released from the node.
 func TestNodes_LostWhileAwayResolvesOnReturn(t *testing.T) {
-	h, withNodes := newNodeHarness(t)
+	h, withNodes := newNodeHarness(t, nodeProvider)
 
 	id := testkit.NewID(t)
 	exec := &executortest.Fake{Finish: true, Output: "done\n"}
@@ -131,7 +131,7 @@ func TestNodes_LostWhileAwayResolvesOnReturn(t *testing.T) {
 			rec, h.used("homelab", "runtime"), reserved)
 	}
 
-	h.join("box1", exec)
+	h.join("homelab", "box1", exec)
 
 	// The dispatch answered lost; the execution resolves in the background
 	testkit.Eventually(t, runTimeout, "the execution to finish and be released", func() bool {
@@ -152,7 +152,7 @@ func TestNodes_LostWhileAwayResolvesOnReturn(t *testing.T) {
 // one no execution was ever recorded for, is told to release both, and keeps
 // the workload of a live one.
 func TestNodes_ReturningNodeReleasesWhatNothingNeeds(t *testing.T) {
-	h, withNodes := newNodeHarness(t)
+	h, withNodes := newNodeHarness(t, nodeProvider)
 
 	live, released, unrecorded := testkit.NewID(t), testkit.NewID(t), testkit.NewID(t)
 
@@ -176,7 +176,7 @@ func TestNodes_ReturningNodeReleasesWhatNothingNeeds(t *testing.T) {
 	}
 
 	h.serve(withNodes)
-	h.join("box1", exec)
+	h.join("homelab", "box1", exec)
 
 	testkit.Eventually(t, runTimeout, "the unneeded workloads to be released", func() bool {
 		return exec.Workload(released.String()) == nil && exec.Workload(unrecorded.String()) == nil
@@ -192,12 +192,12 @@ func TestNodes_ReturningNodeReleasesWhatNothingNeeds(t *testing.T) {
 // pool, where it finishes.
 func TestNodes_DrainMovesWorkElsewhere(t *testing.T) {
 	ctx := context.Background()
-	h, withNodes := newNodeHarness(t)
+	h, withNodes := newNodeHarness(t, nodeProvider)
 	client := h.serve(withNodes)
 
 	// Tied on room, the nodes rank by name, so box1, whose workloads run until stopped, goes first
-	h.join("box1", &executortest.Fake{})
-	h.join("box2", &executortest.Fake{Finish: true})
+	h.join("homelab", "box1", &executortest.Fake{})
+	h.join("homelab", "box2", &executortest.Fake{Finish: true})
 
 	testkit.Eventually(t, runTimeout, "both nodes to join", func() bool {
 		listed, err := client.Nodes(ctx)

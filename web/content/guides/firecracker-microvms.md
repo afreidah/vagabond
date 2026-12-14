@@ -394,6 +394,11 @@ model name      : Intel(R) Xeon(R) Processor
 hello from a microVM
 ```
 
+The pool hosts [services](../docs/services.md) as well as batch tasks: each
+instance is a microVM, started at a service's first request, and the agent
+carries the requests to the guest's address over its connection to the
+server. [Writing a Service](writing-jobs/services.md) deploys one.
+
 ## Troubleshooting
 
 Errors at each step, and what fixes them, are in the references:

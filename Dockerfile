@@ -111,6 +111,6 @@ COPY --from=cni /out/ /
 
 USER appuser
 
-EXPOSE 4747 4748
+EXPOSE 4747 4748 4750
 
 ENTRYPOINT ["vagabond"]

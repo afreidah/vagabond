@@ -461,6 +461,9 @@ every mode. See [Database](database.md) for what the store holds.
   and `server` blocks
 - [Job specification](job-specification.md): every block and attribute of a job
   file
+- [Services](services.md): jobs that answer HTTP through the server's proxy,
+  deployed to every backend that can host them, walked through step by step in
+  [Writing a Service](https://vagabond.munchbox.cc/guides/writing-jobs/services/)
 - [Agent](agent.md): run work on your own nodes, in containers through a
   [`containerd`](containerd.md) provider or in microVMs through a
   [`firecracker`](firecracker.md) one

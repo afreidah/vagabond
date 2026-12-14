@@ -717,21 +717,20 @@ A [service](services.md) shows a `Deployments` section in place of
 provider, by version, oldest first, then by provider name.
 
 ```shell
-$ vagabond job status thumbnailer
-Name      = thumbnailer
+$ vagabond job status hello-web
+Name      = hello-web
 Namespace = default
-Version   = 2
+Version   = 1
 Status    = registered
 
 Versions
 VERSION  REGISTERED
-2        2026-12-14 09:30:12Z
-1        2026-12-13 17:02:45Z
+1        2026-12-14 18:02:47Z
 
 Deployments
 PROVIDER    VERSION  STATE  INSTANCES  UPDATED               DETAIL
-homelab     2        ready  1          2026-12-14 09:30:13Z
-homelab-vm  2        ready  0          2026-12-14 09:30:13Z
+homelab     1        ready  1          2026-12-14 18:02:47Z
+homelab-vm  1        ready  0          2026-12-14 18:02:47Z
 ```
 
 | Column | Meaning |
@@ -740,9 +739,9 @@ homelab-vm  2        ready  0          2026-12-14 09:30:13Z
 | `INSTANCES` | Instances running for the deployment on the agent nodes connected to the server that answered. `0` on a provider not made of nodes, and on a pool until a request starts one or once its agent has stopped every instance as idle |
 | `DETAIL` | Why a `failed` deployment failed, such as `not ready after 10m0s`; empty otherwise. A failed deployment is tried again 5 minutes after it failed |
 
-A service with no deployment yet, because the server has not run its next
-deploy pass or no provider can host it, reads `No deployments yet.` under
-`Deployments`.
+A service with no deployment, because it is stopped, the server has not run
+its next deploy pass, or no provider can host it, reads `No deployments.`
+under `Deployments`.
 
 ```shell
 $ vagabond job status unknown

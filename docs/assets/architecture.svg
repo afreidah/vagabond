@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 560" role="img" aria-labelledby="title desc">
   <title id="title">Vagabond architecture</title>
-  <desc id="desc">The vagabond CLI calls the server's HTTP API. The server admits, ranks, dispatches and accounts for each task, keeps its records in Postgres or CockroachDB, and runs work on Google Cloud Run Jobs, Google Cloud Build, IBM Code Engine Jobs, AWS Lambda, OCI Functions, containerd on agent nodes, or Firecracker microVMs on agent nodes.</desc>
+  <desc id="desc">The vagabond CLI calls the server's HTTP API, and HTTP clients send requests to services through the server's proxy. The server admits, ranks, dispatches and accounts for each task, deploys services and routes their requests, keeps its records in Postgres or CockroachDB, and runs work on Google Cloud Run Jobs, Google Cloud Build, IBM Code Engine Jobs, AWS Lambda, OCI Functions, containerd on agent nodes, or Firecracker microVMs on agent nodes.</desc>
   <defs>
     <style>
       .t{font-family:Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}.label{font-size:21px;font-weight:700;fill:#f8fafc}.small{font-size:15px;font-weight:600;fill:#c9ccd3}.micro{font-size:14px;font-weight:700;fill:#ff8a2b;letter-spacing:.08em}.line{fill:none;stroke:#fd7300;stroke-width:3;stroke-linecap:round}.card{fill:#15171c;stroke:#fd7300;stroke-width:2}.core{fill:#3a1c05;stroke:#fd7300;stroke-width:3}.icon{fill:none;stroke:#ff8a2b;stroke-width:3;stroke-linecap:round;stroke-linejoin:round}
@@ -9,8 +9,10 @@
   </defs>
   <g class="t">
     <!-- Connections -->
-    <path class="line" marker-end="url(#arrow)" d="M260 240H420"/>
-    <text x="340" y="226" text-anchor="middle" class="small">HTTP /v1</text>
+    <path class="line" marker-end="url(#arrow)" d="M260 170H420"/>
+    <text x="340" y="156" text-anchor="middle" class="small">HTTP /v1</text>
+    <path class="line" marker-end="url(#arrow)" d="M260 350H420"/>
+    <text x="340" y="336" text-anchor="middle" class="small">HTTPS</text>
     <path class="line" d="M780 240H830M830 54V510"/>
     <path class="line" marker-end="url(#arrow)" d="M830 54H880"/>
     <path class="line" marker-end="url(#arrow)" d="M830 130H880"/>
@@ -22,10 +24,16 @@
     <path class="line" marker-end="url(#arrow)" d="M600 390V440"/>
 
     <!-- CLI -->
-    <rect x="40" y="160" width="220" height="160" rx="26" class="card"/>
-    <g class="icon"><rect x="120" y="186" width="60" height="44" rx="7"/><path d="M132 200l10 8-10 8M150 218h16"/></g>
-    <text x="150" y="268" text-anchor="middle" class="label">vagabond CLI</text>
-    <text x="150" y="294" text-anchor="middle" class="small">plan, run, dispatch</text>
+    <rect x="40" y="90" width="220" height="160" rx="26" class="card"/>
+    <g class="icon"><rect x="120" y="116" width="60" height="44" rx="7"/><path d="M132 130l10 8-10 8M150 148h16"/></g>
+    <text x="150" y="198" text-anchor="middle" class="label">vagabond CLI</text>
+    <text x="150" y="224" text-anchor="middle" class="small">plan, run, dispatch</text>
+
+    <!-- HTTP clients -->
+    <rect x="40" y="290" width="220" height="160" rx="26" class="card"/>
+    <g class="icon"><circle cx="150" cy="338" r="22"/><path d="M128 338h44M150 316c-10 12-10 32 0 44M150 316c10 12 10 32 0 44"/></g>
+    <text x="150" y="398" text-anchor="middle" class="label">HTTP clients</text>
+    <text x="150" y="424" text-anchor="middle" class="small">service requests</text>
 
     <!-- Server -->
     <rect x="420" y="90" width="360" height="300" rx="36" class="core"/>
@@ -33,8 +41,9 @@
     <text x="600" y="214" text-anchor="middle" class="label" style="font-size:27px">vagabond server</text>
     <text x="600" y="244" text-anchor="middle" class="micro">CONTROL PLANE</text>
     <g class="small" text-anchor="middle" style="fill:#f8fafc">
-      <text x="520" y="298">admission</text><text x="680" y="298">ranking</text>
-      <text x="520" y="336">dispatch</text><text x="680" y="336">quotas</text>
+      <text x="520" y="290">admission</text><text x="680" y="290">ranking</text>
+      <text x="520" y="324">dispatch</text><text x="680" y="324">quotas</text>
+      <text x="520" y="358">proxy</text><text x="680" y="358">deploys</text>
     </g>
 
     <!-- Store -->

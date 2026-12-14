@@ -44,6 +44,9 @@ const second = 1000
 // runTimeout bounds waiting for a run to end.
 const runTimeout = 30 * time.Second
 
+// proxyDomain is what the proxy names services under.
+const proxyDomain = "svc.test"
+
 // -------------------------------------------------------------------------
 // SUITE
 // -------------------------------------------------------------------------
@@ -58,12 +61,14 @@ func TestMain(m *testing.M) {
 // -------------------------------------------------------------------------
 
 // harness is the providers a test configured and the store they charge. Servers
-// started from it share both, and serve agents on agents when it is set.
+// started from it share both, serve agents on agents when it is set, and
+// services through the proxy on proxy when that is.
 type harness struct {
 	t        *testing.T
 	registry *registry.Registry
 	store    *postgres.Store
 	agents   net.Listener
+	proxy    net.Listener
 }
 
 // newHarness builds the providers cfg declares, refreshed, and an empty store.
@@ -119,9 +124,20 @@ func (h *harness) serve(opts ...server.Option) *api.Client {
 		go func() { _ = srv.ServeAgents(ctx, h.agents) }()
 	}
 
+	proxied := make(chan struct{})
+
+	go func() {
+		defer close(proxied)
+
+		if h.proxy != nil {
+			_ = srv.ServeProxy(ctx, h.proxy, proxyDomain, nil)
+		}
+	}()
+
 	h.t.Cleanup(func() {
 		cancel()
 		<-done
+		<-proxied
 	})
 
 	address := "http://" + listener.Addr().String()

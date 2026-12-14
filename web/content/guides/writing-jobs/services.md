@@ -109,18 +109,49 @@ listens on.
 
 ```shell
 $ vagabond job plan hello-web.vagabond.hcl
-$ vagabond job register hello-web.vagabond.hcl
+hello-web.web (container)
+homelab/oraclearm1          admitted  tier 1               score 100  observed 2026-12-14 17:56:57Z
+homelab/oraclearm2          admitted  tier 1               score 100  observed 2026-12-14 17:56:57Z
+homelab/nomad-client-04     admitted  tier 1               score 100  observed 2026-12-14 17:56:57Z
+homelab-vm/nomad-client-04  admitted  tier 1               score 100  observed 2026-12-14 17:56:57Z
+gcp-cloud-build             rejected  service-unsupported  The task is a service, and this provider hosts none.
+gcp-cloud-run               rejected  service-unsupported  The task is a service, and this provider hosts none.
+ibm-code-engine             rejected  service-unsupported  The task is a service, and this provider hosts none.
+oci-functions               rejected  driver-unsupported   The task uses the container driver and this provider offers function.
+Tiers: strict
+Deploys to: homelab, homelab-vm
+Requests go first to: homelab
 ```
 
 A service's plan has no `Selected` line. It lists the providers the service
 is deployed to under `Deploys to`, and the one each request tries first under
-`Requests go first to`. Cloud providers are rejected with
-`service-unsupported`.
+`Requests go first to`. Agent pools are listed once per node, as for a batch
+task. Container providers that host no services are rejected with
+`service-unsupported`; a function provider is rejected for the driver first.
+
+```shell
+$ vagabond job register hello-web.vagabond.hcl
+Job "hello-web" registered as version 1 in namespace "default".
+$ vagabond job status hello-web
+Name      = hello-web
+Namespace = default
+Version   = 1
+Status    = registered
+
+Versions
+VERSION  REGISTERED
+1        2026-12-14 18:02:47Z
+
+Deployments
+PROVIDER    VERSION  STATE  INSTANCES  UPDATED               DETAIL
+homelab     1        ready  0          2026-12-14 18:02:47Z
+homelab-vm  1        ready  0          2026-12-14 18:02:47Z
+```
 
 Registering stores the service and deploys it. There is no run to start or
 wait for, so `job run` and `job dispatch` refuse a service. On an agent pool a
-deployment is `ready` at once, since instances start only when requests
-arrive.
+deployment is `ready` at once, with no instances, since instances start only
+when requests arrive.
 
 ## Step 4: Send It a Request
 
@@ -130,23 +161,56 @@ domain. The default `token` access needs a server API token with read on the
 namespace, in the `X-Vagabond-Token` header:
 
 ```shell
-$ curl -H "X-Vagabond-Token: $VAGABOND_TOKEN" https://hello-web.default.svc.example.com/
+$ curl -s -w '%{http_code} %{time_total}s\n' -H "X-Vagabond-Token: $VAGABOND_TOKEN" https://hello-web.default.svc.example.com/
+hello from vagabond
+200 2.032053s
+$ curl -s -w '%{http_code} %{time_total}s\n' -H "X-Vagabond-Token: $VAGABOND_TOKEN" https://hello-web.default.svc.example.com/
+hello from vagabond
+200 0.121685s
 ```
 
 The first request waits while an agent node starts an instance and its port
-starts accepting connections. Later requests go to the running instance. The
-proxy removes the token header before the request reaches the instance.
+starts accepting connections: 2 seconds here. Later requests go to the
+running instance. The proxy removes the token header before the request
+reaches the instance. Without a token the proxy answers 401:
+
+```shell
+$ curl -s -o /dev/null -w '%{http_code}\n' https://hello-web.default.svc.example.com/
+401
+```
 
 ## Step 5: Read Its Status
 
 ```shell
 $ vagabond job status hello-web
+Name      = hello-web
+Namespace = default
+Version   = 1
+Status    = registered
+
+Versions
+VERSION  REGISTERED
+1        2026-12-14 18:02:47Z
+
+Deployments
+PROVIDER    VERSION  STATE  INSTANCES  UPDATED               DETAIL
+homelab     1        ready  1          2026-12-14 18:02:47Z
+homelab-vm  1        ready  0          2026-12-14 18:02:47Z
 ```
 
 A service's status shows its deployments in place of dispatches: each
-provider's version, its state, and the instances running for it. An instance
-that has had no request for the pool's `idle` time, 5 minutes by default, is
-stopped, and the count drops to 0 until the next request.
+provider's version, its state, and the instances running for it. The requests
+went to `homelab`, the first provider in the plan, which started one instance.
+An instance that has had no request for the pool's `idle` time, 5 minutes by
+default, is stopped, and the count drops to 0 until the next request. Six
+minutes later the same command shows:
+
+```text
+Deployments
+PROVIDER    VERSION  STATE  INSTANCES  UPDATED               DETAIL
+homelab     1        ready  0          2026-12-14 18:02:47Z
+homelab-vm  1        ready  0          2026-12-14 18:02:47Z
+```
 
 ## Step 6: Change and Stop It
 
@@ -155,10 +219,24 @@ version keeps answering until the new one is ready there, then it is removed.
 
 ```shell
 $ vagabond job stop hello-web
+Job "hello-web" stopped in namespace "default".
+$ vagabond job status hello-web
+Name      = hello-web
+Namespace = default
+Version   = 1
+Status    = stopped
+
+Versions
+VERSION  REGISTERED
+1        2026-12-14 18:02:47Z
+
+Deployments
+No deployments.
 ```
 
 Stopping deregisters the service: its hostname stops answering within 2
-seconds, and its running instances are cancelled.
+seconds, its running instances are cancelled, and its deployments are
+removed.
 
 [Services](../../docs/services.md) covers hostnames of a service's own, public
 access, the proxy's responses, how each request is charged to quota, and
