@@ -111,7 +111,8 @@ func (c *Conns) handle(ctx context.Context, conn net.Conn, e *endpoint) {
 	srv := agentrpc.NewServer(c.tel)
 	agentrpc.RegisterNodeServer(srv, e)
 
-	go func() { _ = session.Serve(srv) }()
+	// The server opens tunnels to its agents and takes none from them
+	go func() { _ = session.Serve(srv, nil) }()
 
 	<-session.Done()
 	srv.Stop()

@@ -4,8 +4,9 @@ description: "Write a job with one container task, check it with job validate an
 weight: 10
 ---
 
-This page writes a job with one container task, checks it, runs it, and reads
-its output back. It runs on whatever providers the server has.
+This page writes the smallest useful job, one container task, then checks it,
+runs it, and reads its output back. It sets nothing but what to run, so it may
+run on any provider the server has.
 
 ## Step 1: Write the Job
 
@@ -33,7 +34,7 @@ job "hello" {
 | `config` | The image, and the command and arguments that replace its entrypoint. `command` is one executable; each `args` element is one argument, so a shell pipeline goes through `sh -c` |
 
 With no `routing` block every provider is a candidate, and with no `resources`
-or `timeout` each provider uses its own defaults.
+or `timeout` each provider uses its own defaults. The later pages add both.
 
 ## Step 2: Validate It
 
@@ -96,6 +97,10 @@ Estimated cost: free
 | `Selected: gcp-cloud-run` | Where a run now would go |
 | `Estimated cost: free` | Within the selected provider's free quota |
 
+Every provider scores 100 because the task declares no size or time, so it
+charges no quota. [Resources and Timeouts](resources-and-timeouts.md) shows
+what changes when it does.
+
 ## Step 4: Run It
 
 `job run` sends the file to the server and follows the run to its end:
@@ -128,3 +133,5 @@ Container called exit(0).
 ```
 
 [Following and Finding Runs](../following-runs.md) covers reading runs in full.
+[Parameters and Metadata](parameters-and-metadata.md) turns a job like this
+into one that takes values at each run.

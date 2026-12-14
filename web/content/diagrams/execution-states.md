@@ -2,7 +2,7 @@
 title: "Execution States"
 linkTitle: "Execution States"
 description: "Interactive state machine of an execution record and its dispatch: every legal transition, what causes it, and which component writes it."
-weight: 8
+weight: 9
 ---
 
 The execution state machine as `execution.State` allows it, and the four states of the dispatch record above it. The machine is acyclic: a retry is a new execution record starting at `pending`, never a transition back, and a transition the table refuses is not written. After `prepare` creates a record, every write to it is its execution runner's, checked against the dispatch's lease. **Hover over any state** for what moves a record into it and which component writes it.

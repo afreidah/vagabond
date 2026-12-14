@@ -220,10 +220,9 @@ func loggedHarness(t *testing.T, tel *telemetry.Telemetry, opts ...Option) *harn
 	t.Helper()
 
 	reg, led := fixtures(t)
-	jobStore := memory.NewJobs()
-	executions := memory.NewExecutions()
+	stores := memoryStores()
 
-	s := New(reg, led, executions, jobStore, memory.NewDisabled(), tel, opts...)
+	s := New(reg, led, stores, tel, opts...)
 	s.followPoll = 10 * time.Millisecond
 
 	srv := httptest.NewServer(s.Handler())
@@ -232,8 +231,17 @@ func loggedHarness(t *testing.T, tel *telemetry.Telemetry, opts ...Option) *harn
 	box, _ := reg.Provider("box")
 
 	return &harness{
-		url: srv.URL, jobs: jobStore, executions: executions,
+		url: srv.URL, jobs: stores.Jobs.(*memory.Jobs), executions: stores.Executions.(*memory.Executions),
 		box: box.(*plugin.FakeContainerProvider),
+	}
+}
+
+// memoryStores is a fresh in-memory store for each of a server's stores, for
+// a test to replace the one it fakes.
+func memoryStores() Stores {
+	return Stores{
+		Executions: memory.NewExecutions(), Jobs: memory.NewJobs(),
+		Disabled: memory.NewDisabled(), Deployments: memory.NewDeployments(),
 	}
 }
 
@@ -560,7 +568,10 @@ func TestCancel_UnrecordableRequestFails(t *testing.T) {
 		t.Fatalf("Create() = %v", err)
 	}
 
-	srv := httptest.NewServer(New(reg, led, executions, memory.NewJobs(), memory.NewDisabled(), nil).Handler())
+	stores := memoryStores()
+	stores.Executions = executions
+
+	srv := httptest.NewServer(New(reg, led, stores, nil).Handler())
 	t.Cleanup(srv.Close)
 
 	h := &harness{url: srv.URL}
@@ -607,7 +618,10 @@ func TestCancelDispatch_AsksItsHolder(t *testing.T) {
 		t.Fatalf("CreateDispatch() = %v", err)
 	}
 
-	srv := httptest.NewServer(New(reg, led, executions, memory.NewJobs(), memory.NewDisabled(), nil).Handler())
+	stores := memoryStores()
+	stores.Executions = executions
+
+	srv := httptest.NewServer(New(reg, led, stores, nil).Handler())
 	t.Cleanup(srv.Close)
 
 	h := &harness{url: srv.URL}
@@ -934,8 +948,10 @@ func (downStore) Ping(context.Context) error {
 // 503, health says so, and a plan still answers from the snapshot.
 func TestStoreOutage_RefusesNewWork(t *testing.T) {
 	reg, led := fixtures(t)
-	srv := httptest.NewServer(New(reg, led, downStore{memory.NewExecutions()}, memory.NewJobs(),
-		memory.NewDisabled(), nil).Handler())
+	stores := memoryStores()
+	stores.Executions = downStore{memory.NewExecutions()}
+
+	srv := httptest.NewServer(New(reg, led, stores, nil).Handler())
 	t.Cleanup(srv.Close)
 
 	h := &harness{url: srv.URL}
@@ -1007,8 +1023,11 @@ func TestServeListener_ResumesAnAbandonedDispatch(t *testing.T) {
 		t.Fatalf("Create() = %v", err)
 	}
 
+	stores := memoryStores()
+	stores.Executions = executions
+
 	listener := testkit.Loopback(t)
-	srv := New(reg, led, executions, memory.NewJobs(), memory.NewDisabled(), nil)
+	srv := New(reg, led, stores, nil)
 
 	serveCtx, stop := context.WithCancel(ctx)
 	defer stop()
@@ -1044,7 +1063,10 @@ func TestServeListener_StopsOnCancel(t *testing.T) {
 		t.Fatalf("Disable() = %v", err)
 	}
 
-	srv := New(reg, led, memory.NewExecutions(), memory.NewJobs(), disabled, nil)
+	stores := memoryStores()
+	stores.Disabled = disabled
+
+	srv := New(reg, led, stores, nil)
 
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)

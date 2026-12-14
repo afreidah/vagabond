@@ -113,13 +113,15 @@ impl Record {
     }
 
     // status is the execution's status as Status reports it. The provider's ID
-    // is the execution's own, the microVM having no other.
+    // is the execution's own, the microVM having no other, and the address is
+    // the guest's on its /30, where the agent reaches a workload that serves.
     pub fn status(&self) -> ExecutionStatus {
         ExecutionStatus {
             state: self.state().into(),
             provider_id: self.execution_id.clone(),
             started_at: MessageField::from_option(self.started.map(Timestamp::from)),
             ended_at: MessageField::from_option(self.ended.map(Timestamp::from)),
+            address: self.slot.guest().to_string(),
             ..Default::default()
         }
     }
@@ -232,9 +234,9 @@ mod tests {
         assert_eq!(record.state(), "cancelled");
     }
 
-    // A finished execution reports its times with itself as the provider's ID,
-    // its exit code and how long it ran, and, held, what it declared and that
-    // it no longer runs.
+    // A finished execution reports its times with itself as the provider's ID
+    // and the guest's address, its exit code and how long it ran, and, held,
+    // what it declared and that it no longer runs.
     #[test]
     fn a_finished_execution_reports_how_it_went() {
         assert!(Record::sample().held(&Resources::default()).running);
@@ -249,6 +251,7 @@ mod tests {
         assert_eq!(status.provider_id, "exec-1");
         assert_eq!(status.started_at.seconds, 1_000);
         assert_eq!(status.ended_at.seconds, 1_090);
+        assert_eq!(status.address, "172.16.0.2");
 
         let result = record.result();
         assert_eq!(result.exit_code, Some(3));

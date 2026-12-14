@@ -7,13 +7,14 @@ weight: 440
 
 The server keeps its view of providers, quota and dispatches current, its
 stored output and run history within their retention, its periodic jobs
-launching and, with a
-`vault` block, its signing keys rotated, with seven upkeep loops, eight with a
-`vault` block. It runs each dispatch, execution, lease, agent session and
+launching, its services deployed and, with a
+`vault` block, its signing keys rotated, with eight upkeep loops, nine with a
+`vault` block. With a `proxy` block it also serves services' requests and
+refreshes their routes. It runs each dispatch, execution, lease, agent session and
 followed log stream in its own goroutine. The agent holds one connection to the server and reports its
-workloads on a timer, cuts its containers' logs back to the cap, and removes
-images unused past its retention. Both read their TLS certificates again on
-`SIGHUP`.
+workloads on a timer, stops idle service instances, cuts its containers' logs
+back to the cap, and removes images unused past its retention. Both read their
+TLS certificates again on `SIGHUP`.
 None of the loops apply jitter, and none take a lock
 across servers: where two servers could collide, the store statement itself
 decides (see [Multiple servers](#multiple-servers)).
@@ -34,14 +35,17 @@ Interactive version, with notes on each loop:
 | [Dispatch claim](#dispatch-claim) | 30s | Yes, before serving | Store: dispatches not done with a lapsed lease | Warn, retried next tick |
 | [Garbage collection](#garbage-collection) | 1h, and on `POST /v1/system/gc` | No | Store: output of executions that ended over `log_retention` ago; dispatches done over `execution_retention` ago, with their executions | Warn, retried next tick |
 | [Periodic launches](#periodic-launches) | Until the next launch is due, 1m at most | Yes, without holding up serving | Store: periodic jobs and their last launch; one dispatch per launch | Warn, retried within 1m |
+| [Deployer](#deployer) | 5s, and on `job register` or `job stop` | Yes, without holding up serving | Store: service jobs and `deployments`; each provider's `Service` calls | Warn, retried next tick; a failed deployment deployed again after 5m |
 | [Signing key refresh](#signing-key-refresh) | 10m, with a `vault` block | Yes, before serving | Store: `signing_keys` | Last keys kept, warn |
-| [Certificate reload](#certificate-reload) | On `SIGHUP`, with a `tls` or `agent_tls` block | No | The `tls` and `agent_tls` certificate and key files | Pair before kept, warn |
+| [Certificate reload](#certificate-reload) | On `SIGHUP`, with a `tls`, `agent_tls` or proxy `tls` block | No | Those blocks' certificate and key files | Pair before kept, warn |
 | [Dispatch runner](#dispatch-runner) | Per dispatch | | Store, ledger | Dispatch ends `unanswered` |
 | [Execution runner](#execution-runner) | Per execution, polling 2s to 15s | | Provider, store, ledger | Write retried, warn; refused write stops it |
 | [Lease renewal](#lease-renewal) | 20s per open dispatch | | Store: the dispatch's lease | Ignored; stale lease stops every runner |
 | [Output capture](#output-capture) | Per running execution, storing every 1s | | Provider `CaptureLogs`, store: the execution's output | Warn, called again; past the end, output marked truncated |
 | [Output follow](#output-follow) | 1s re-read, per followed request | | Store: one execution and its output | Response ends, warn |
 | [Agent listener](#agent-listener) | Long-running | Yes | Agent connections | Session dropped, node forgotten |
+| [Proxy listener](#proxy-listener) | Long-running, with a `proxy` block | Yes | Services' requests, each provider's transport | `502` or `503` to the caller, warn |
+| [Service routes](#service-routes) | 2s, with a `proxy` block | Yes, before the proxy serves | Store: service jobs and `deployments`; ledger: the proxy's quota blocks | Last routes kept, warn |
 | [Store health](#store-health) | Per request | | Store ping | 503 from `GET /v1/health` |
 
 **Agent:**
@@ -51,6 +55,8 @@ Interactive version, with notes on each loop:
 | [Server connection](#server-connection) | Reconnect backoff 1s to 30s | Server's agent address | Warn, dial again |
 | [Certificate reload](#certificate-reload-agent) | On `SIGHUP`, with TLS | `-tls-cert` and `-tls-key` | Pair before kept, warn |
 | [Workload report](#workload-report) | 10s, and on every change | containerd, vagabond-firecracker; server `Register` | Warn, next report carries everything |
+| [Idle instance stop](#idle-instance-stop) | 10s, before each timed report | Service instances held in memory; their executor | Warn, not tried again |
+| [Tunnels](#tunnels) | Per tunnel the server opens | A service instance's address and port | Tunnel refused with the reason |
 | [Log stream](#log-stream) | 250ms, per captured workload | Log file or `ReadLogs`; containerd task | Stream ends with an error |
 | [Timeout watcher](#timeout-watcher) | Per container | containerd task | Workload left running |
 | [Log trim](#log-trim) | 10s | `<data-dir>/logs` | Warn, log grows until the next pass |
@@ -65,7 +71,7 @@ not swept ([Node reservations](#node-reservations)).
 
 ## Server
 
-The upkeep loops, seven and with a `vault` block eight, start when the server
+The upkeep loops, eight and with a `vault` block nine, start when the server
 begins serving and stop when it shuts down. Each tick runs synchronously; a
 run longer than its interval is followed immediately by the next, and ticks do
 not pile up. The first tick is one interval after startup. Capability
@@ -73,8 +79,10 @@ refresh, usage refresh, the disabled provider read, the signing key refresh,
 the reaper and the claim each ran once before serving, the disabled provider
 read and the signing key refresh before the claim so resumed dispatches
 already avoid those providers and sign with those keys; garbage collection
-has no startup pass, so its first pass is 1h in. Periodic launches are the exception: the first pass runs at once,
-beside serving, and each pass sets when the next one runs.
+has no startup pass, so its first pass is 1h in. Periodic launches and the
+deployer are the exceptions: the first pass runs at once, beside serving, and
+each pass sets when the next one runs. The service route refresh belongs to
+the proxy listener rather than to upkeep, but runs and logs as the loops do.
 A failure is logged at warn as `upkeep task failed`, with the loop named in
 `task` and the `error`, and waits for the next tick; one loop failing never
 stops another. A panic in a tick is logged at error as `recovered a panic`,
@@ -180,13 +188,14 @@ signing keys`.
 ### Certificate reload
 
 Reads the [`tls`](configuration.md#tls-block) and
-[`agent_tls`](configuration.md#agent_tls-block) certificates and keys again
+[`agent_tls`](configuration.md#agent_tls-block) certificates and keys again,
+and the `proxy` block's `tls` pair
 ([Reloading](configuration.md#reloading)). It is an upkeep task run on
 `SIGHUP` rather than on a timer, so it is logged and counted as the loops are.
 
 | | |
 |---|---|
-| Trigger | `SIGHUP`, with a `tls` or `agent_tls` block |
+| Trigger | `SIGHUP`, with a `tls`, `agent_tls` or proxy `tls` block |
 | At startup | No; the pairs are read before serving |
 | Touches | The `cert` and `key` files |
 
@@ -230,6 +239,10 @@ and settlement.
   ([Transactions](database.md#transactions)).
 - No provider is called.
 - Only providers with quota pools reserve anything.
+- The quota blocks the [proxy](#service-routes) holds for services have no
+  execution record. A running server settles or replaces each within about 5
+  minutes, so only the blocks of a server that died reach the hour, and they
+  are dropped, charging nothing for what they covered.
 
 **Logs:** info `resolved abandoned quota reservations` with `count` when any
 were dropped; warn `upkeep task failed` with `task=resolving abandoned quota
@@ -334,6 +347,56 @@ crons matches.
 `dispatch_id`; info `periodic launch skipped` with `reason` when overlap is
 prohibited; warn `upkeep task failed` with `task=launching periodic jobs` and
 every failing job's error joined.
+
+### Deployer
+
+Brings each registered [service](services.md)'s deployments in line with its
+current version and the providers that may host it, through each provider's
+[`Service`](writing-a-provider.md#the-service-interface) calls.
+
+| | |
+|---|---|
+| Interval | 5s |
+| At startup | At once, without holding up serving |
+| Also | Straight after a `job register` or `job stop` on this server |
+| Selects | Every service job, in any namespace, that is not stopped, and every deployment |
+| Touches | Store: `jobs`, `job_versions` and `deployments` ([Database](database.md)); the providers' `Deploy`, `Deployment` and `Undeploy` |
+
+Each pass plans the current version's task as `job plan` does, and records a
+deployment, state `deploying`, for each provider in the plan's `Deploys`: the
+admitted ones, then those rejected only for reasons that may clear. Then it
+moves every deployment on:
+
+| Deployment | Step |
+|---|---|
+| Its provider no longer configured | Record deleted; what it deployed is left on the platform |
+| `removing` | `Undeploy`, then the record deleted |
+| Wanted, `deploying` | `Deployment`; when the platform holds nothing under its ID, `Deploy`. `ready` or `failed` is recorded; still `deploying` 10m after it was recorded or last changed, it fails with `not ready after 10m0s` |
+| Wanted, `failed` 5m ago or more | Back to `deploying`, and `Deploy` at once |
+| Wanted, `ready`, or `failed` less than 5m ago | Left as it is |
+| An older version, `ready`, while the current version is not yet `ready` on the same provider | Left serving |
+| Any other | Marked `removing`, `Undeploy`, then the record deleted |
+
+- Every change is conditional on the state the pass read, and a record is
+  created only where none exists for the same version and provider, so
+  servers running the pass at once neither duplicate a deployment nor need a
+  lease. A change another server made first is no error; the next pass reads
+  it.
+- A deploy the provider refuses fails the deployment, its error the detail.
+  An error asking after one, or undeploying one, is logged and tried again on
+  the next pass.
+- One service or deployment failing does not hold up the others.
+- The 5s interval is how soon a service registered through another server is
+  deployed.
+
+**Logs:** info `deploying service` with `deployment_id`, `namespace`, `job`,
+`job_version` and `provider`; info `service deployment ready` with
+`deployment_id`, `provider` and `endpoint`; warn `service deployment failed`
+with `deployment_id`, `provider` and `detail`; info `removed service
+deployment`; warn `deleting a deployment on a provider no longer configured;
+anything it deployed is left on the platform`; warn `upkeep task failed` with
+`task=deploying services` and every failing service's and deployment's error
+joined.
 
 ### Dispatch runner
 
@@ -474,7 +537,11 @@ session ([agent](agent.md)).
   node is removed; its executions are `lost` until it returns.
 - Every registration is answered with the held workloads whose execution is
   released or was never recorded, one execution record read per workload,
-  which the agent releases ([agent](agent.md#releasing-what-nothing-needs)).
+  which the agent releases ([agent](agent.md#releasing-what-nothing-needs)),
+  and those it cancels: running past the node's drain deadline, or a service
+  instance whose deployment is gone or `removing`. A report holding any
+  instance also lists every deployment once; when that read fails, its
+  instances are left alone ([Service instances](agent.md#service-instances)).
 - An agent reconnecting under the same name replaces its old session.
 - A failed accept, such as one out of file descriptors, is retried, waiting
   5ms doubling to 1s while accepts keep failing.
@@ -489,6 +556,64 @@ and `held`, only when the node was not already connected; warn `node
 disconnected` with `node`; warn `agent connection failed` with `remote_addr`
 and `error` when a session cannot be opened; warn `accepting agent
 connections failed, retrying` with `error` for each failed accept.
+
+### Proxy listener
+
+Takes requests for [services](services.md) on the `proxy` block's `bind`
+address, default `0.0.0.0:4750`, one goroutine per request
+([Service proxy](api.md#service-proxy)). Without a `proxy` block there is no
+listener, and no route refresh.
+
+- Each request is matched to a service by its host, its caller checked, and
+  sent through each provider in route order until one answers. The answer is
+  the service's own, or the proxy's 404, 401, 403, 502 or 503.
+- Before a provider takes a request, the proxy holds a quota block for its
+  deployment, reserving one when it holds none or the one it holds is 80%
+  spent. A provider whose pools refuse the block is left out for 15s.
+- A response streams through as it comes, and an upgraded connection is
+  carried both ways for as long as it lasts.
+- On a `containerd` or `firecracker` provider, a request may wait up to 2m
+  for an instance to start and pass its check ([Tunnels](#tunnels)).
+- The listener closing while the server runs stops the server, with
+  `serving services: ...`.
+- On shutdown the listener stops taking requests and gives those in flight
+  10s, then the route refresh stops and every block held is settled with what
+  it covered.
+
+**Logs:** info `serving` with `listen_addr` and `tls`, and info `stopped`, as
+the API listener logs them; warn `a provider failed to answer for a service`
+with `namespace`, `service`, `provider` and `error`. Requests are counted and
+traced, not logged ([Telemetry](telemetry.md)).
+
+### Service routes
+
+Rebuilds which hostname answers for which service, and through which
+deployments, from the store, and keeps the proxy's quota blocks settled.
+
+| | |
+|---|---|
+| Interval | 2s, with a `proxy` block |
+| At startup | Once, before the proxy serves |
+| Touches | Store: service jobs, their versions and `deployments`; the ledger, for the blocks it settles or replaces; each newly routed deployment's provider `Transport` |
+
+- Each service is routed to the newest `ready` deployment on each provider,
+  the providers ranked as admission ranks them for one block of the
+  service's usage. A provider admission rejects, its pools unable to hold one
+  more block included, is left out until it would admit again.
+- A deployment's transport and meter are built the first time it is routed,
+  and kept while it stays routed. One whose transport cannot be built is left
+  out, and its service still routes through its other providers.
+- A block whose deployment has gone cold, with no request in flight and the
+  platform's linger passed, is settled. One held 5m while its deployment is
+  busy is replaced, the old one settled. A block whose deployment is routed
+  no more is settled, and requests still under way on it finish.
+- A failed read keeps the routes last built, so the proxy keeps answering
+  through a store outage, but no new block can be reserved.
+- The 2s interval is how soon a service registered or stopped, or a
+  deployment become `ready` or removed, through any server, is routed.
+
+**Logs:** warn `upkeep task failed` with `task=refreshing service routes`;
+the same task names a failure to settle blocks at shutdown.
 
 ### Store health
 
@@ -568,10 +693,58 @@ reports.
 - A failed report is not fatal; the next one carries everything.
 - The server's answer lists workloads to release; each is released as the
   server's `Release` would be, which signals another report.
+- It also lists workloads to cancel, past the node's drain deadline or
+  service instances no longer deployed; each still running is cancelled as
+  the server's `Cancel` would be.
+- Each report marks the held workloads that are service instances with the
+  deployment each serves.
 
 **Logs:** warn `reporting workloads failed` with `error`; info `released a
 workload the server has no use for` with `execution_id`, or warn `releasing a
-workload the server has no use for failed` with `execution_id` and `error`.
+workload the server has no use for failed` with `execution_id` and `error`;
+info `cancelled a workload the server stopped` with `execution_id`, or warn
+`cancelling a workload the server stopped failed` with `execution_id` and
+`error`.
+
+### Idle instance stop
+
+Stops each [service instance](agent.md#service-instances) no request has
+used for the provider's `idle`, so an idle service holds no room.
+
+| | |
+|---|---|
+| Interval | 10s, before each timed report |
+| Selects | Instances with no tunnel open whose last tunnel closed, or which started, at least `idle` ago |
+| Touches | The instance's executor, as `Cancel` |
+
+- The instance list is in the agent's memory only. After a restart the
+  server has the instances released, and the next request starts a new one.
+- An instance whose stop fails is tried again on the next report. One that had
+  already ended is not logged as stopped.
+- A stopped instance stays held until the server's answer to a report
+  releases it.
+
+**Logs:** info `stopped an idle service instance` with `execution_id`; warn
+`stopping an idle service instance failed` with `execution_id` and `error`.
+
+### Tunnels
+
+One goroutine pair per tunnel the server opens on the session, copying bytes
+between it and a service instance's port
+([Tunnels](agent.md#tunnels)).
+
+| | |
+|---|---|
+| Opening | A stream that shows within 10s that it is a tunnel, then names the instance; anything else on the session is gRPC |
+| Connect | The instance's address and port, 5s at most |
+| Ends | When either side closes |
+
+- A tunnel for a workload the agent does not hold as an instance, or one it
+  cannot connect to, is refused with the reason, such as
+  `no instance <id> on this node`.
+- An open tunnel keeps its instance from the idle stop.
+
+**Logs:** none on the agent; the proxy logs a provider failing to answer.
 
 ### Timeout watcher
 
@@ -657,10 +830,12 @@ store keeps them apart:
 |---|---|
 | Dispatch claim | One `UPDATE ... RETURNING` statement: a lapsed dispatch goes to exactly one server, under a new epoch |
 | Periodic launches | One `UPDATE` per launch, guarded by the last launch and version the server read: each launch is made by exactly one server |
+| Deployer | One deployment per version and provider: an `INSERT ... ON CONFLICT` returns the row another server stored first. Each state change is an `UPDATE` guarded by the state the server read. Every provider call can be repeated with the same deployment ID |
+| Service routes | Per-server reads of the same tables: a change made through one server reaches every proxy within 2s. Each server meters only the requests its own proxy sends, in blocks of its own |
 | Execution runners | Every execution and output write is checked against the dispatch's lease, so only the current holder's land; a runner whose write is refused stops |
 | Reservation reaper | Row locks with `SKIP LOCKED`: each stale reservation is resolved by one server |
 | Garbage collection | Deleting what another server already deleted deletes nothing |
 | Disabled provider read | Per-server reads of one table; a change made through one server reaches the rest within 5s |
 | Signing key refresh | A rotation inserts only while no recent key exists, so one key is stored; a key signs only once every server has had 10 minutes to read it; deleting a key another server deleted is not an error |
 | Usage refresh, capability refresh | Per-server reads; nothing to coordinate |
-| Agent sessions | Per server. An agent connects to one server, and its pools exist only there |
+| Agent sessions | Per server. An agent connects to one server, and its pools exist only there, so only that server's proxy starts and reaches service instances on it |

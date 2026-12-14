@@ -19,7 +19,6 @@ import (
 	"testing"
 
 	"github.com/afreidah/vagabond/internal/api"
-	"github.com/afreidah/vagabond/internal/state/memory"
 	"github.com/afreidah/vagabond/internal/testkit"
 	"github.com/afreidah/vagabond/internal/tlsconfig"
 	"github.com/afreidah/vagabond/internal/tlsconfig/tlstest"
@@ -50,7 +49,7 @@ func serveTLS(t *testing.T, ca, clientCA *tlstest.CA) string {
 	listener := testkit.Loopback(t)
 
 	reg, led := fixtures(t)
-	srv := New(reg, led, memory.NewExecutions(), memory.NewJobs(), memory.NewDisabled(), nil)
+	srv := New(reg, led, memoryStores(), nil)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)

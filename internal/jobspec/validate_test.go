@@ -83,8 +83,9 @@ func periodic(body string) string {
 // THE VALID CASE
 // -------------------------------------------------------------------------
 
-// The fixture uses every block the specification defines but periodic, so it is
-// the strongest statement that the rules do not fire on a correct job.
+// The fixture uses every block the specification defines but periodic and
+// service, so it is the strongest statement that the rules do not fire on a
+// correct job.
 func TestValidate_FixtureIsClean(t *testing.T) {
 	file, diags := parseFile(t, fixturePath, map[string]string{"version": "abc123"})
 	if diags.HasErrors() {
@@ -121,9 +122,9 @@ func TestValidate_ClosedVocabularies(t *testing.T) {
 			fragments: []string{"oci-job", "container, function, worker"},
 		},
 		{
-			name:      "nomad service job type",
-			src:       strings.Replace(minimalJob, `type = "batch"`, `type = "service"`, 1),
-			fragments: []string{"service", "batch"},
+			name:      "nomad system job type",
+			src:       strings.Replace(minimalJob, `type = "batch"`, `type = "system"`, 1),
+			fragments: []string{"system", "batch, service"},
 		},
 		{
 			name: "unknown architecture",
@@ -611,7 +612,7 @@ func TestValidate_PeriodicJobIsNotParameterized(t *testing.T) {
 func TestValidate_ReportsEveryProblem(t *testing.T) {
 	messages := validate(t, `
 job "broken" {
-  type = "service"
+  type = "system"
 
   routing {
     strategy = "cheapest"

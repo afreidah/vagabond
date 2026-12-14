@@ -14,6 +14,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -81,6 +82,25 @@ func TestCatch_QuietWithoutAPanic(t *testing.T) {
 
 	if out := buf.String(); strings.Count(out, "recovered a panic") != 1 {
 		t.Errorf("logged %q, want the one panic", out)
+	}
+}
+
+// An HTTP handler's deliberate abort passes on to the HTTP server, neither
+// handled, logged nor counted.
+func TestCatch_PassesAnAbortOn(t *testing.T) {
+	tel, buf := logged()
+
+	var passed error
+
+	func() {
+		defer func() { passed, _ = recover().(error) }()
+		defer Catch(t.Context(), tel, "a response", func(error) { t.Error("handler called for an abort") })
+
+		panic(http.ErrAbortHandler)
+	}()
+
+	if !errors.Is(passed, http.ErrAbortHandler) || buf.Len() != 0 || testutil.ToFloat64(tel.Metrics.Panics) != 0 {
+		t.Errorf("passed %v, logged %q; want the abort passed on and nothing logged", passed, buf.String())
 	}
 }
 

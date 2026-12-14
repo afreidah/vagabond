@@ -44,7 +44,7 @@ provider "ibm-code-engine" {
   # What Vagabond may spend here, in the units the provider meters. Pools are
   # additive: a task must fit every pool it charges. A provider with no pools
   # enforces nothing. These follow Code Engine's free tier.
-  pool "requests" {
+  pool "invocations" {
     meter  = "executions"
     limit  = 100000
     period = "monthly"
@@ -86,7 +86,7 @@ provider "gcp-cloud-run" {
 provider "aws-lambda" {
   type = "fake-function"
 
-  pool "requests" {
+  pool "invocations" {
     meter  = "executions"
     limit  = 1000000
     period = "monthly"

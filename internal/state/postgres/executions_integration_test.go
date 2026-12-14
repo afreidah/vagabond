@@ -114,7 +114,7 @@ func TestExecutions_RoundTrip(t *testing.T) {
 			ID:       r.ID,
 			ExitCode: new(137),
 			Duration: 12 * time.Second,
-			Billed:   &quota.Execution{Memory: 512, Duration: 13 * time.Second},
+			Billed:   &quota.Usage{Memory: 512, Duration: 13 * time.Second},
 			Reason:   "OOMKilled",
 		}
 

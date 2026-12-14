@@ -1,11 +1,11 @@
 ---
 title: "Agents and Pools"
 linkTitle: "Agents and Pools"
-description: "Interactive diagram of an agent node from startup to running workloads, as containers or in microVMs, and the containerd and firecracker providers that admit, place and track work on it."
+description: "Interactive diagram of an agent node from startup to running workloads, as containers or in microVMs, the containerd and firecracker providers that admit, place and track work on it, and the service instances it serves through tunnels."
 weight: 5
 ---
 
-How an agent node joins a pool and runs workloads: startup and capacity, the connection to the server, live pool membership and per-node admission, ranking and the room reserved on a node, the `AgentExecutions` calls down to the executor holding each workload, containerd or vagabond-firecracker, what happens when a node drops, and the workloads the server tells a node to release. **Hover over any component** for implementation details.
+How an agent node joins a pool and runs workloads: startup and capacity, the connection to the server, live pool membership and per-node admission, ranking and the room reserved on a node, the `AgentExecutions` calls down to the executor holding each workload, containerd or vagabond-firecracker, what happens when a node drops, and the workloads the server tells a node to release or cancel. A service's instances start the same way when a request finds none with room, are reached through tunnels on the session, and are stopped by the agent once idle. **Hover over any component** for implementation details.
 
 {{< diagram >}}
 
@@ -20,7 +20,7 @@ window.vagabondDiagram = {
     '        CGROUP -->|yes| CTRD',
     '        DELEGATE --> CTRD[containerd: log dir,<br>Recover timeouts]:::process',
     '        CTRD --> FCSTART["-firecracker: start<br>vagabond-firecracker"]:::process',
-    '        FCSTART --> INFO[Each executor Info:<br>name, overhead]:::process',
+    '        FCSTART --> INFO[Each executor Info:<br>name, overhead, serves]:::process',
     '        INFO --> DIAL[Dial the server:<br>mTLS + yamux]:::process',
     '        DIAL --> REPORT[Node.Register:<br>workload report]:::background',
     '    end',
@@ -46,13 +46,21 @@ window.vagabondDiagram = {
     '        DAEMON --> MICROVM[Workload microVM:<br>jail, cgroup, tap]:::success',
     '        STREAMLOGS --> LOGFILE',
     '        STREAMLOGS -->|ReadLogs| DAEMON',
+    '        EXECEP -->|"Submit with<br>a service"| INSTANCES[(Service instances:<br>deployment, port, idle)]:::storage',
+    '        TUNNELH[Tunnel handler:<br>dial address and port]:::process',
+    '        INSTANCES --> TUNNELH',
+    '        TUNNELH -->|container address| WORKLOAD',
+    '        TUNNELH -->|guest address| MICROVM',
+    '        IDLESTOP[Idle stop:<br>no tunnel for idle]:::background',
+    '        INSTANCES --> IDLESTOP',
+    '        IDLESTOP -->|Cancel| HOLDING',
     '    end',
     '',
     '    subgraph SERVERSIDE [Server]',
     '        LISTEN[Agent listener:<br>agent_bind]:::process --> NODEEP{"Node.Register:<br>name = cert CN?"}:::filter',
     '        NODEEP -->|no| PERMDENIED[PermissionDenied]:::reject',
     '        NODEEP -->|yes| CONNS[(nodes.Conns:<br>nodes and their room)]:::storage',
-    '        NODEEP -->|yes, answer| ANSWER["release[]: workloads nothing needs<br>cancel[]: past a drain deadline"]:::process',
+    '        NODEEP -->|yes, answer| ANSWER["release[]: workloads nothing needs<br>cancel[]: past a drain deadline,<br>instances no deployment wants"]:::process',
     '        CONNS --> NODESTATUS["node status<br>GET /v1/nodes"]:::process',
     '        CONNS --> POOLCAPS[containerd and firecracker<br>providers: a member per node]:::process',
     '        DISPATCH([Dispatch]):::entry --> ADMIT{Admission<br>per node}:::filter',
@@ -69,6 +77,11 @@ window.vagabondDiagram = {
     '        RECORD -->|node| POOLEXEC',
     '        POOLEXEC --> GRACE{Node<br>connected?}:::decision',
     '        GRACE -->|no| LOST[lost until the node<br>returns, or 24 h]:::reject',
+    '        DEPLOYS[(Deployments:<br>store)]:::storage -->|live or removing| ANSWER',
+    '        PROXY([Proxy request]):::entry --> INSTROOM{"Running instance<br>with room?"}:::decision',
+    '        CONNS -->|instances the<br>reports show| INSTROOM',
+    '        INSTROOM -->|"none, below<br>max_instances: place"| ADMIT',
+    '        INSTROOM -->|yes| TUNNEL[Tunnel on the<br>node session]:::process',
     '    end',
     '',
     '    DIAL -->|one TCP connection| LISTEN',
@@ -78,6 +91,8 @@ window.vagabondDiagram = {
     '    RESERVE -->|AgentExecutions.Submit| EXECEP',
     '    REXH -->|"infrastructure:<br>reroute if allowed"| PLACE',
     '    GRACE -->|connected| EXECEP',
+    '    TUNNEL -->|"stream: preface,<br>instance ID"| TUNNELH',
+    '    INSTANCES -->|deployment_id on held| REPORT',
   ].join('\n'),
 
   info: {
@@ -114,22 +129,22 @@ window.vagabondDiagram = {
     INFO: {
       title: 'Each Executor&rsquo;s Info',
       badge: 'process', badgeText: 'executors',
-      body: '<p><code>agent.New</code> asks every executor what it is: containerd answers once it gives its version; the firecracker executor once containerd&rsquo;s introspection shows the devmapper snapshotter loaded, and vagabond-firecracker answers <code>Info</code>. One that does not answer, or two under one name, stop the agent before it registers.</p><p>Each answers with its name and its overhead, what each of its workloads takes of the node beyond what it declared: none for containerd, <code>--vmm-overhead</code> of memory for a microVM. These are the <code>executors</code> the node registers.</p><p><a href="../../docs/agent/#startup-sequence">Startup sequence &rarr;</a></p>'
+      body: '<p><code>agent.New</code> asks every executor what it is: containerd answers once it gives its version; the firecracker executor once containerd&rsquo;s introspection shows the devmapper snapshotter loaded, and vagabond-firecracker answers <code>Info</code>. One that does not answer, or two under one name, stop the agent before it registers.</p><p>Each answers with its name and its overhead, what each of its workloads takes of the node beyond what it declared: none for containerd, <code>--vmm-overhead</code> of memory for a microVM. These are the <code>executors</code> the node registers.</p><p>Each also says whether it <code>serves</code>, its workloads having an address of their own that a service&rsquo;s instance can be reached at: containerd unless the agent runs with <code>-host-network</code>, where instances would contend for the node&rsquo;s ports; vagabond-firecracker always. A node whose executor does not serve takes no service instances.</p><p><a href="../../docs/agent/#startup-sequence">Startup sequence &rarr;</a></p>'
     },
     DIAL: {
       title: 'Dial the Server',
       badge: 'process', badgeText: 'connection',
-      body: '<p><code>agentrpc.Dial</code> opens one TCP connection to <code>-server</code>, completes the TLS handshake up front (a certificate problem is a failed dial), and runs yamux over it. Each side serves gRPC on the streams the other opens, so the server calls the agent without the agent listening on anything. The agent verifies the server against <code>-tls-ca</code> for <code>-tls-server-name</code>, else the host of <code>-server</code>.</p><p><code>Agent.Run</code> dials again whenever the session drops or cannot be made: 1 s, doubling to 30 s, reset to 1 s after a session that registered and later dropped. Logs <code>connecting to the server</code> with <code>retry</code>, or <code>lost the server</code>.</p><p>The connection closing is the only liveness signal; yamux keepalives (30 s) detect a dead peer.</p><p><a href="../background-services/">Background services diagram &rarr;</a></p>'
+      body: '<p><code>agentrpc.Dial</code> opens one TCP connection to <code>-server</code>, completes the TLS handshake up front (a certificate problem is a failed dial), and runs yamux over it. Each side serves gRPC on the streams the other opens, so the server calls the agent without the agent listening on anything. The agent verifies the server against <code>-tls-ca</code> for <code>-tls-server-name</code>, else the host of <code>-server</code>.</p><p><code>Agent.Run</code> dials again whenever the session drops or cannot be made: 1 s, doubling to 30 s, reset to 1 s after a session that registered and later dropped. Logs <code>connecting to the server failed</code> with <code>retry_in</code>, or <code>lost the server</code>.</p><p>The same session carries the server&rsquo;s tunnels to service instances, raw streams the agent tells from gRPC by their first bytes. The connection closing is the only liveness signal; yamux keepalives (30 s) detect a dead peer.</p><p><a href="../background-services/">Background services diagram &rarr;</a></p>'
     },
     REPORT: {
       title: 'Node.Register: Workload Report',
       badge: 'background', badgeText: 'agent loop',
-      body: '<p>Sends <code>name</code>, <code>pool</code>, <code>labels</code>, <code>architecture</code>, <code>capacity</code>, <code>version</code>, <code>executors[]</code>, each with its overhead, and <code>held[]</code>: every workload its executors hold, with what it takes, its declared CPU and memory plus its executor&rsquo;s overhead, and whether it still runs. A microVM counts as running until its Firecracker has exited.</p><p>Sent on connecting, after a <code>Submit</code> starts a workload, after every <code>Cancel</code> or <code>Release</code>, and every 10 s, which catches a workload finishing on its own. One pending signal covers any number of changes. A failed first registration ends the session; a failed later one logs <code>reporting workloads</code> and the next report carries everything.</p><p>Each report is answered with <code>release[]</code>, the held workloads the server has no use for. The agent releases each through its own <code>Release</code> and logs <code>released a workload the server has no use for</code>; a failed one warns <code>releasing a workload the server has no use for</code> and is answered again on the next report.</p><p>The first report after an agent or server restart lists every workload still held, so the node&rsquo;s room counts them at once.</p><p><a href="../background-services/">Background services diagram &rarr;</a></p>'
+      body: '<p>Sends <code>name</code>, <code>pool</code>, <code>labels</code>, <code>architecture</code>, <code>capacity</code>, <code>version</code>, <code>executors[]</code>, each with its overhead, and <code>held[]</code>: every workload its executors hold, with what it takes, its declared CPU and memory plus its executor&rsquo;s overhead, whether it still runs, and for a service&rsquo;s instance the <code>deployment_id</code> it serves. A microVM counts as running until its Firecracker has exited.</p><p>Sent on connecting, after a <code>Submit</code> starts a workload, after every <code>Cancel</code> or <code>Release</code>, and every 10 s, which catches a workload finishing on its own. One pending signal covers any number of changes. Every report after the first is preceded by the idle stop. A failed first registration ends the session; a failed later one logs <code>reporting workloads failed</code> and the next report carries everything.</p><p>Each report is answered with <code>release[]</code>, the held workloads the server has no use for. The agent releases each through its own <code>Release</code> and logs <code>released a workload the server has no use for</code>; a failed one warns <code>releasing a workload the server has no use for failed</code> and is answered again on the next report.</p><p>The first report after an agent or server restart lists every workload still held, so the node&rsquo;s room counts them at once.</p><p><a href="../background-services/">Background services diagram &rarr;</a></p>'
     },
     EXECEP: {
       title: 'AgentExecutions Endpoint',
       badge: 'process', badgeText: 'agent',
-      body: '<p>Served by the agent on the session it opened (<code>internal/agent/executions_endpoint.go</code>): <code>Submit</code>, <code>Status</code>, <code>Result</code>, <code>Cancel</code>, <code>Release</code> and <code>StreamLogs</code>, each passed to the executor that runs the workload, in the wire messages it came in.</p><p><code>Submit</code> carries the workload the server already decoded: <code>image</code>, <code>command</code>, <code>args</code>, <code>env</code>, <code>working_dir</code>, <code>resources</code>, <code>timeout</code>, and <code>executor</code>, the provider&rsquo;s type. It answers with the state reached and the provider ID.</p><p>An execution no executor holds is <code>NotFound</code>, which the server reads as an unknown execution. An executor the node lacks is <code>FailedPrecondition</code>, and a workload no node could run, such as a bad image reference, <code>InvalidArgument</code>. Any other executor error is <code>Internal</code>, an infrastructure failure on the server.</p><p><a href="../../docs/agent/#rpcs">Agent RPCs &rarr;</a></p>'
+      body: '<p>Served by the agent on the session it opened (<code>internal/agent/executions_endpoint.go</code>): <code>Submit</code>, <code>Status</code>, <code>Result</code>, <code>Cancel</code>, <code>Release</code> and <code>StreamLogs</code>, each passed to the executor that runs the workload, in the wire messages it came in.</p><p><code>Submit</code> carries the workload the server already decoded: <code>image</code>, <code>command</code>, <code>args</code>, <code>env</code>, <code>working_dir</code>, <code>resources</code>, <code>timeout</code>, and <code>executor</code>, the provider&rsquo;s type. For a service&rsquo;s instance it also carries <code>service</code>: the deployment it serves, the port it listens on, and how long it may go idle; the agent then records it as an instance. It answers with the state reached and the provider ID.</p><p>An execution no executor holds is <code>NotFound</code>, which the server reads as an unknown execution. An executor the node lacks is <code>FailedPrecondition</code>, and a workload no node could run, such as a bad image reference, <code>InvalidArgument</code>. Any other executor error is <code>Internal</code>, an infrastructure failure on the server.</p><p><a href="../../docs/agent/#rpcs">Agent RPCs &rarr;</a></p>'
     },
     ROUTER: {
       title: 'Executor the Workload Names?',
@@ -184,7 +199,7 @@ window.vagabondDiagram = {
     WORKLOAD: {
       title: 'Workload Container',
       badge: 'success', badgeText: 'containerd',
-      body: '<p>One container per execution in the <code>vagabond</code> namespace. Its state lives on it as labels, <code>vagabond.started</code>, <code>vagabond.timeout</code>, <code>vagabond.cpu</code>, <code>vagabond.memory</code> and <code>vagabond.cancelled</code>, so it survives the agent.</p><p><code>Status</code>: no task or a created task is <code>accepted</code>; running, paused or other is <code>running</code>; stopped is <code>cancelled</code> when labelled, else <code>succeeded</code> on exit 0 and <code>failed</code> otherwise. <code>Result</code> carries the exit code and the run time from <code>vagabond.started</code>; the output is read through <code>StreamLogs</code>.</p><p>Under systemd, <code>KillMode=process</code> keeps workloads alive when the agent&rsquo;s unit restarts.</p>'
+      body: '<p>One container per execution in the <code>vagabond</code> namespace. Its state lives on it as labels, <code>vagabond.started</code>, <code>vagabond.timeout</code>, <code>vagabond.cpu</code>, <code>vagabond.memory</code>, <code>vagabond.cancelled</code>, <code>vagabond.private</code>, <code>vagabond.address</code> and <code>vagabond.idrange</code>, so it survives the agent. A service&rsquo;s instance is reached at <code>vagabond.address</code>.</p><p><code>Status</code>: no task or a created task is <code>accepted</code>; running, paused or other is <code>running</code>; stopped is <code>cancelled</code> when labelled, else <code>succeeded</code> on exit 0 and <code>failed</code> otherwise. <code>Result</code> carries the exit code and the run time from <code>vagabond.started</code>; the output is read through <code>StreamLogs</code>.</p><p>Under systemd, <code>KillMode=process</code> keeps workloads alive when the agent&rsquo;s unit restarts.</p>'
     },
     LOGFILE: {
       title: 'Log File',
@@ -196,10 +211,25 @@ window.vagabondDiagram = {
       badge: 'process', badgeText: 'output capture',
       body: '<p>Called by the output capture of the server holding the execution&rsquo;s dispatch. Takes <code>execution_id</code> and <code>offset</code>, the bytes the server has stored, and asks each executor in turn; one that does not hold the execution answers so before writing anything. <code>Containerd.Logs</code> opens the log file, seeks to <code>offset</code>, and sends what is there as <code>LogChunk</code>s, reading the workload&rsquo;s state between copies and waiting 250 ms while it runs. The firecracker executor reads <code>ReadLogs</code> from the daemon until it says the output has ended, waiting 250 ms only when a read brought nothing new.</p><p>Once the workload is terminal, or released mid-stream, it sends what is left and ends the stream. A container with no log yet has written nothing.</p><p>The provider&rsquo;s <code>ReadLogs</code> is this stream from offset 0, which ends once the workload has, so the server captures a workload&rsquo;s whole output through it before releasing.</p><p><a href="../live-output/">Live output diagram &rarr;</a></p>'
     },
+    INSTANCES: {
+      title: 'Service Instances',
+      badge: 'storage', badgeText: 'agent memory',
+      body: '<p><code>agent.instances</code> (<code>internal/agent/instances.go</code>): each workload submitted with a service, by execution ID, with the deployment it serves, its port, its idle time, how many tunnels are open to it, and when the last one closed or it started. Added on <code>Submit</code>, removed on <code>Release</code>, and kept across reconnections.</p><p>Every report marks each held instance with its <code>deployment_id</code>, which the server answers by and the proxy finds running instances by.</p><p>Only in the agent&rsquo;s memory: after an agent restart the instances it held report no deployment, have no execution record, and the server has them released.</p><p><a href="../services/">Services diagram &rarr;</a></p>'
+    },
+    TUNNELH: {
+      title: 'Tunnel Handler',
+      badge: 'process', badgeText: 'per tunnel',
+      body: '<p>The session sorts each stream the server opens by its first bytes: a tunnel starts with <code>VGT1</code> and the instance&rsquo;s ID, anything else goes to the gRPC server. A stream that shows neither within 10 s is closed.</p><p><code>instances.connect</code> asks the executor holding the instance for its address, the container&rsquo;s from its <code>vagabond.address</code> label or the guest&rsquo;s on its /30 as vagabond-firecracker reports it, and dials it at the service&rsquo;s port within 5 s. It answers the server whether it could, then copies bytes both ways until either side closes. An ID that is no instance here, or a workload sharing the node&rsquo;s network, is refused with the reason.</p><p>The instance counts as in use while any tunnel to it is open. No port is opened on the node for it; the agent dials it from inside the node.</p><p><a href="../services/">Services diagram &rarr;</a></p>'
+    },
+    IDLESTOP: {
+      title: 'Idle Stop',
+      badge: 'background', badgeText: 'agent loop',
+      body: '<p><code>Agent.stopIdle</code>, before every report but the first: each instance with no tunnel open whose <code>idle</code> has passed since its last tunnel closed, or since it started, is stopped through the executor holding it, as a cancel. The pool&rsquo;s <code>config { idle = "5m" }</code> sets it, 5m by default.</p><p>Each instance is tried once; one that fails to stop is logged and left running. The stop shows on the next report, and the server answers by having the instance released. It runs only while the agent is connected.</p><p class="dg-metric">Logs: info <code>stopped an idle service instance</code>; warn <code>stopping an idle service instance failed</code></p><p><a href="../background-services/">Background services diagram &rarr;</a></p>'
+    },
     LISTEN: {
       title: 'Agent Listener',
       badge: 'process', badgeText: 'server',
-      body: '<p><code>Server.ServeAgents</code> runs <code>nodes.Conns.Serve</code> (<code>internal/nodes/serve.go</code>), which accepts on <code>agent_bind</code> (default <code>127.0.0.1:4748</code>). A bind beyond loopback without an <code>agent_tls</code> block stops the server at start; with one, every agent must present a certificate signed by <code>agent_tls.ca</code>.</p><p>Each connection gets 10 s for the TLS handshake, is wrapped in a yamux session (<code>agentrpc.Accept</code>), takes the peer&rsquo;s identity from its certificate&rsquo;s common name, and is served <code>Node</code> on it. A session that cannot be set up logs <code>agent connection</code>.</p><p>When the session closes, every node registered on it is removed (<code>node disconnected</code>). Shutdown closes the listener and every session.</p><p><a href="../architecture/">Architecture diagram &rarr;</a></p>'
+      body: '<p><code>Server.ServeAgents</code> runs <code>nodes.Conns.Serve</code> (<code>internal/nodes/serve.go</code>), which accepts on <code>agent_bind</code> (default <code>127.0.0.1:4748</code>). A bind beyond loopback without an <code>agent_tls</code> block stops the server at start; with one, every agent must present a certificate signed by <code>agent_tls.ca</code>.</p><p>Each connection gets 10 s for the TLS handshake, is wrapped in a yamux session (<code>agentrpc.Accept</code>), takes the peer&rsquo;s identity from its certificate&rsquo;s common name, and is served <code>Node</code> on it. The server opens tunnels on the session and refuses any the agent opens. A session that cannot be set up logs <code>agent connection failed</code>.</p><p>When the session closes, every node registered on it is removed (<code>node disconnected</code>). Shutdown closes the listener and every session.</p><p><a href="../architecture/">Architecture diagram &rarr;</a></p>'
     },
     NODEEP: {
       title: 'Node.Register: Name Check',
@@ -224,7 +254,7 @@ window.vagabondDiagram = {
     POOLCAPS: {
       title: 'Node Providers: Live Capabilities',
       badge: 'process', badgeText: 'node provider',
-      body: '<p><code>pool.Provider.LiveCapabilities</code>, behind both the <code>containerd</code> and the <code>firecracker</code> type, builds the provider from <code>Conns.InPool</code> on every plan (<code>plugin.Live</code>), not from the periodic refresh: the pool&rsquo;s nodes that run its type&rsquo;s executor. A node is schedulable once it registers and gone once its session closes. The pool is the <code>config</code> block&rsquo;s <code>pool</code>, default the provider&rsquo;s label. No node is an error, <code>no nodes running &lt;type&gt; have joined pool "&lt;pool&gt;"</code>, and the provider is unhealthy.</p><p>Each node is one member with its own snapshot: driver <code>container</code>, its architecture, <code>max_cpu</code> and <code>max_memory</code> as the room <code>Conns.Free</code> says it has left after the executor&rsquo;s overhead (0 when full), internet, private network and arbitrary images, <code>isolation</code> <code>container</code> or <code>vm</code>, a default size of 1000 millicores / 1024 MiB, and its labels as <code>node.label.&lt;key&gt;</code>.</p><p>Members are in <code>placement</code> order: <code>spread</code> (default) puts the most free memory first, <code>pack</code> the least, ties by name. Two providers may draw on one pool; a node&rsquo;s room is counted once.</p><p><a href="../../docs/agent/#node-attributes">Node attributes &rarr;</a></p>'
+      body: '<p><code>pool.Provider.LiveCapabilities</code>, behind both the <code>containerd</code> and the <code>firecracker</code> type, builds the provider from <code>Conns.InPool</code> on every plan (<code>plugin.Live</code>), not from the periodic refresh: the pool&rsquo;s nodes that run its type&rsquo;s executor. A node is schedulable once it registers and gone once its session closes. The pool is the <code>config</code> block&rsquo;s <code>pool</code>, default the provider&rsquo;s label. No node is an error, <code>no nodes running &lt;type&gt; have joined pool "&lt;pool&gt;"</code>, and the provider is unhealthy.</p><p>Each node is one member with its own snapshot: driver <code>container</code>, its architecture, <code>max_cpu</code> and <code>max_memory</code> as the room <code>Conns.Free</code> says it has left after the executor&rsquo;s overhead (0 when full), internet, private network, arbitrary images and files, services when its executor <code>serves</code>, <code>isolation</code> <code>container</code> or <code>vm</code>, a default size of 1000 millicores / 1024 MiB, and its labels as <code>node.label.&lt;key&gt;</code>. The provider bills a service&rsquo;s instance time with a linger of its <code>config</code> block&rsquo;s <code>idle</code> (default 5m), to the millisecond, with no minimum.</p><p>Members are in <code>placement</code> order: <code>spread</code> (default) puts the most free memory first, <code>pack</code> the least, ties by name. Two providers may draw on one pool; a node&rsquo;s room is counted once.</p><p><a href="../../docs/agent/#node-attributes">Node attributes &rarr;</a></p>'
     },
     DISPATCH: {
       title: 'Dispatch',
@@ -234,17 +264,17 @@ window.vagabondDiagram = {
     ADMIT: {
       title: 'Admission per Node',
       badge: 'filter', badgeText: 'admission',
-      body: '<p><code>scheduler.admitProvider</code> runs all 16 checks against each member as if it were the whole provider: its own snapshot, labels and operator state, with the provider&rsquo;s quota, <code>meta</code>, health and the job&rsquo;s allowlist.</p><p>Every node that passes is a candidate of its own (<code>scheduler.Candidate.Node</code>). None passes: the provider is rejected with the closest node&rsquo;s rejection, the one with the fewest failed checks, its detail prefixed <code>closest node &lt;name&gt;: </code>.</p><p>A node&rsquo;s maximums are its free room, so a busy or full node is rejected with <code>resources-exceeded</code>.</p><p><a href="../admission/">Admission diagram &rarr;</a></p>'
+      body: '<p><code>scheduler.admitProvider</code> runs all 17 checks against each member as if it were the whole provider: its own snapshot, labels and operator state, with the provider&rsquo;s quota, <code>meta</code>, health and the job&rsquo;s allowlist.</p><p>Every node that passes is a candidate of its own (<code>scheduler.Candidate.Node</code>). None passes: the provider is rejected with the closest node&rsquo;s rejection, the one with the fewest failed checks, its detail prefixed <code>closest node &lt;name&gt;: </code>.</p><p>A node&rsquo;s maximums are its free room, so a busy or full node is rejected with <code>resources-exceeded</code>, and a node whose executor does not serve with <code>service-unsupported</code> for a service.</p><p>A service&rsquo;s instance is placed by the same admission and ranking over the pool&rsquo;s nodes alone, through the placer the registry gives the provider.</p><p><a href="../admission/">Admission diagram &rarr;</a></p>'
     },
     PLACE: {
       title: 'Ranked Candidates',
       badge: 'process', badgeText: 'ranking',
-      body: '<p>Ranking scores each node with its own <code>node.label.*</code> attributes, so a label affinity puts the nodes carrying the label first; the rest of its score is its provider&rsquo;s. Among equal scores a provider&rsquo;s nodes keep its <code>placement</code> order, ties by name.</p><p><code>job plan</code> lists each node as <code>&lt;provider&gt;/&lt;node&gt;</code>. Dispatch takes the candidates in rank order, each at most once.</p><p><a href="../../docs/agent/#placement">Placement &rarr;</a></p>'
+      body: '<p>Ranking scores each node with its own <code>node.label.*</code> attributes, so a label affinity puts the nodes carrying the label first; the rest of its score is its provider&rsquo;s. Among equal scores a provider&rsquo;s nodes keep its <code>placement</code> order, ties by name.</p><p><code>job plan</code> lists each node as <code>&lt;provider&gt;/&lt;node&gt;</code>. Dispatch takes the candidates in rank order, each at most once. An instance start takes the first node in rank order with room for it.</p><p><a href="../../docs/agent/#placement">Placement &rarr;</a></p>'
     },
     RESERVE: {
       title: 'Room on the Node?',
       badge: 'filter', badgeText: 'node room',
-      body: '<p>After the candidate&rsquo;s quota is reserved, <code>Provider.Reserve</code> calls <code>Conns.Reserve</code>, which checks and holds the task&rsquo;s charge on the node in one locked step: its <code>resources</code>, 1000 millicores and 1024 MiB for unset or zero, plus the overhead the node registered for the provider&rsquo;s executor.</p><p><b>No room, or not connected</b>: <code>plugin.ErrNoRoom</code>, <code>no room on the node: node &lt;name&gt; has &lt;cpu&gt; millicores and &lt;mem&gt; MiB free; the task needs &lt;cpu&gt; and &lt;mem&gt;</code> or <code>no room on the node: node &lt;name&gt; is not connected</code>. A refusal: the quota reservation is dropped, nothing is recorded, no attempt is spent, and dispatch goes on to the next candidate.</p><p><b>Held</b>: the execution is recorded with its node, then <code>Submit</code> is sent to it. The reservation is dropped when the node&rsquo;s report includes the workload, after 2 minutes, when the task does not translate or <code>Submit</code> fails, and on <code>Release</code>.</p><p><a href="../../docs/agent/#reservations">Reservations &rarr;</a></p>'
+      body: '<p>After the candidate&rsquo;s quota is reserved, <code>Provider.Reserve</code> calls <code>Conns.Reserve</code>, which checks and holds the task&rsquo;s charge on the node in one locked step: its <code>resources</code>, 1000 millicores and 1024 MiB for unset or zero, plus the overhead the node registered for the provider&rsquo;s executor.</p><p><b>No room, or not connected</b>: <code>plugin.ErrNoRoom</code>, <code>no room on the node: node &lt;name&gt; has &lt;cpu&gt; millicores and &lt;mem&gt; MiB free; the task needs &lt;cpu&gt; and &lt;mem&gt;</code> or <code>no room on the node: node &lt;name&gt; is not connected</code>. A refusal: the quota reservation is dropped, nothing is recorded, no attempt is spent, and dispatch goes on to the next candidate.</p><p><b>Held</b>: the execution is recorded with its node, then <code>Submit</code> is sent to it. The reservation is dropped when the node&rsquo;s report includes the workload, after 2 minutes, when the task does not translate or <code>Submit</code> fails, and on <code>Release</code>.</p><p>A service&rsquo;s instance takes room the same way under a fresh ID, with no execution record, and is submitted with its service. A node that refuses the <code>Submit</code> ends the start: only a refusal of room moves it to the next node.</p><p><a href="../../docs/agent/#reservations">Reservations &rarr;</a></p>'
     },
     RECORD: {
       title: 'Execution Record: Node',
@@ -254,12 +284,32 @@ window.vagabondDiagram = {
     ANSWER: {
       title: 'Answer: release[] and cancel[]',
       badge: 'process', badgeText: 'cleanup',
-      body: '<p>Every <code>Node.Register</code> is answered by <code>Server.answer</code> with a <code>NodeRegisterResponse</code>. The server reads each held execution&rsquo;s record once, with the store&rsquo;s <code>Get</code>.</p><p><code>release</code>: the held workloads whose execution is released, was never recorded, or whose ID is not an execution ID. <code>cancel</code>: once the node&rsquo;s drain deadline has passed, the rest whose execution has not ended. A record it cannot read is in neither, so a server that cannot reach its store changes nothing.</p><p>The agent releases each through its own <code>Release</code>, on every executor: a container&rsquo;s task killed, and the container, snapshot and log file deleted; a microVM removed with all vagabond-firecracker kept for it. It cancels each one its executor still reports running, so a workload that ended first keeps its outcome, and does not report again at once, so the exit shows on the next report. It logs <code>released a workload the server has no use for</code> and <code>cancelled a workload past its node&rsquo;s drain deadline</code>.</p><p><a href="../../docs/agent/#releasing-what-nothing-needs">Releasing what nothing needs &rarr;</a> &bull; <a href="../../docs/agent/#draining-a-node">Draining a node &rarr;</a></p>'
+      body: '<p>Every <code>Node.Register</code> is answered by <code>Server.answer</code> with a <code>NodeRegisterResponse</code>. The server reads each held execution&rsquo;s record once, with the store&rsquo;s <code>Get</code>.</p><p><code>release</code>: the held workloads whose execution is released, was never recorded, or whose ID is not an execution ID. <code>cancel</code>: once the node&rsquo;s drain deadline has passed, the rest whose execution has not ended. A record it cannot read is in neither, so a server that cannot reach its store changes nothing.</p><p>A held workload with a <code>deployment_id</code> is a service instance, judged by its deployment instead, read once per report from the store&rsquo;s deployments: one that has stopped is released, since no request starts it again; one still running is cancelled once its deployment is gone or <code>removing</code>, or past the drain deadline. When the deployments cannot be read, instances are in neither list. An instance reported without a deployment, as after an agent restart, has no execution record and is released.</p><p>The agent releases each through its own <code>Release</code>, on every executor: a container&rsquo;s task killed, and the container, snapshot and log file deleted; a microVM removed with all vagabond-firecracker kept for it. It cancels each one its executor still reports running, so a workload that ended first keeps its outcome, and does not report again at once, so the exit shows on the next report. It logs info <code>released a workload the server has no use for</code> and <code>cancelled a workload the server stopped</code>, or warn <code>releasing a workload the server has no use for failed</code> and <code>cancelling a workload the server stopped failed</code>.</p><p><a href="../../docs/agent/#releasing-what-nothing-needs">Releasing what nothing needs &rarr;</a> &bull; <a href="../../docs/agent/#draining-a-node">Draining a node &rarr;</a></p>'
     },
     DISABLED: {
       title: 'Disabled Nodes',
       badge: 'storage', badgeText: 'store',
       body: '<p>Rows of the <code>disabled</code> table with <code>kind = node</code>, written by <code>vagabond node disable</code> and <code>node drain</code> and deleted by <code>node enable</code>. Keyed by node name, so they outlive the agent&rsquo;s connection and the server&rsquo;s restart.</p><p>Every server reads the table at startup and every 5 seconds into the registry, which sets <code>Member.Disabled</code> on each matching node. Admission rejects that node as <code>node-disabled</code>, and the answer to its reports cancels what still runs once a drain&rsquo;s deadline has passed.</p><p><a href="../../docs/cli/#node-drain">node drain &rarr;</a></p>'
+    },
+    DEPLOYS: {
+      title: 'Deployments',
+      badge: 'storage', badgeText: 'store',
+      body: '<p>Rows of the <code>deployments</code> table, one per version of a service on one provider, which the deployer creates and deletes. The answer to a report reads them only when the report holds an instance: an instance whose deployment is still there and not <code>removing</code> may keep running.</p><p><a href="../database-schema/">Database schema diagram &rarr;</a></p>'
+    },
+    PROXY: {
+      title: 'Proxy Request',
+      badge: 'entry', badgeText: 'server',
+      body: '<p>A request the proxy sends to a deployment on a <code>containerd</code> or <code>firecracker</code> provider, through the transport the pool built for that deployment (<code>internal/providers/pool/service.go</code>). The deployment itself started nothing: the pool keeps no state for it, and instances start only as requests need them.</p><p><a href="../services/">Services diagram &rarr;</a></p>'
+    },
+    INSTROOM: {
+      title: 'Running Instance with Room?',
+      badge: 'decision', badgeText: 'pool transport',
+      body: '<p>The running instances are those the pool&rsquo;s connected nodes report for the deployment, with any this transport started that no report shows yet. The request takes a place on the least busy one, if it answers fewer of this transport&rsquo;s requests than the service&rsquo;s <code>concurrency</code>, and holds it until the response body closes.</p><p>With none that has room and fewer than <code>max_instances</code> running, one instance starts: placed by admission and ranking over the pool&rsquo;s nodes, its room reserved, submitted, then checked every 250 ms through a tunnel until it passes, for 2 minutes at most. Concurrent requests wait for the same start. One that fails or never answers is cancelled; the request then goes to a busy instance if there is one, or fails.</p><p>At <code>max_instances</code>, requests go to the least busy instance beyond its concurrency.</p><p><a href="../services/">Services diagram &rarr;</a></p>'
+    },
+    TUNNEL: {
+      title: 'Tunnel on the Node Session',
+      badge: 'process', badgeText: 'pool transport',
+      body: '<p><code>Session.Tunnel</code> opens a yamux stream on the session the instance&rsquo;s node dialled, writes the tunnel preface and the instance&rsquo;s ID, and returns once the agent answers that it connected the stream, or with the agent&rsquo;s reason. HTTP then runs over it unchanged.</p><p>Each instance has a connection pool whose connections are tunnels; idle ones close after half the pool&rsquo;s <code>idle</code>, so a kept-alive connection never keeps an instance from stopping. A node not connected to this server cannot be reached, so each server routes only to instances on its own nodes.</p><p><a href="../services/">Services diagram &rarr;</a></p>'
     },
     POOLEXEC: {
       title: 'Node Executions',
@@ -288,7 +338,7 @@ window.vagabondDiagram = {
 | <span class="dg-swatch dg-process"></span> | Processing step |
 | <span class="dg-swatch dg-decision"></span> | Decision / branch |
 | <span class="dg-swatch dg-filter"></span> | Check: identity, room, admission |
-| <span class="dg-swatch dg-storage"></span> | State: connected nodes and their room, execution record, log file |
+| <span class="dg-swatch dg-storage"></span> | State: connected nodes and their room, execution record, deployments, service instances, log file |
 | <span class="dg-swatch dg-success"></span> | Running workload |
 | <span class="dg-swatch dg-background"></span> | Agent loops |
 | <span class="dg-swatch dg-reject"></span> | Refusal / failure |

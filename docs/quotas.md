@@ -1,15 +1,17 @@
 ---
 title: "Quotas"
 seoTitle: "Quotas: Usage Pools, Namespace Shares, Ledger"
-description: "Quota pools, meters and periods, namespace shares, free_quota_percent, and how the ledger reserves, settles and reaps usage."
+description: "Quota pools, meters and periods, namespace shares, free_quota_percent, how the ledger reserves, settles and reaps usage, and how the proxy charges a service's requests and instance time."
 weight: 320
 ---
 
 A quota pool is a usage budget on one provider, counted in a unit the provider
 meters and reset on a calendar period. Admission rejects a task that does not
 fit, ranking prefers the provider with the most allowance left, and dispatch
-reserves the charge in the ledger before submitting. The ledger is Vagabond's
-own account; no provider is asked for its remaining allowance.
+reserves the charge in the ledger before submitting. A service is charged
+by the proxy instead, as its requests arrive ([Services](#services)). The
+ledger is Vagabond's own account; no provider is asked for its remaining
+allowance.
 
 ![An execution in namespace ci on aws-lambda charges the provider's pools and the namespace's share of them. It is admitted only if every pool it touches has room in both layers, unless the job pays (max_cost_usd above 0). Dispatch reserves the charge in one statement and settles it with what the execution used.](assets/quota.svg)
 
@@ -29,7 +31,7 @@ provider "aws-lambda" {
   # ...
 
   # Every pool needs meter, limit and period; there are no defaults.
-  pool "requests" {
+  pool "invocations" {
     meter  = "executions"
     limit  = 1000000
     period = "monthly"
@@ -86,6 +88,7 @@ A charge is computed from what the task declares, not from what it uses, so
 | Meter | Unit | Charge per execution | Counted in |
 |---|---|---|---|
 | `executions` | executions | 1 | executions |
+| `requests` | requests | 0 | requests |
 | `gb_seconds` | GB-seconds | `memory / 1024 * timeout` | MiB-milliseconds |
 | `cpu_seconds` | vCPU-seconds | `cpu / 1000 * timeout` | millicore-milliseconds |
 | `seconds` | seconds | `timeout` | milliseconds |
@@ -100,7 +103,10 @@ A charge is computed from what the task declares, not from what it uses, so
   duration at settlement.
 - A task with no `resources.memory` charges 0 to `gb_seconds`; one with no
   `resources.cpu` charges 0 to `cpu_seconds`.
-- `executions` always charges 1.
+- `executions` charges 1 for every execution, and never anything for a
+  service.
+- `requests` charges nothing for an execution. It counts the requests a
+  service answered ([Services](#services)).
 
 Declare a pool for every quantity the platform meters. A provider with a
 memory pool and no CPU pool keeps admitting work after its CPU allowance is
@@ -158,6 +164,8 @@ free_quota_percent = min(pool free % over every pool the task charges,
 - A provider with no pools, or none the task charges, reports 100.
 - The value is floored: a pool with a sliver left reports 0.
 - `used` includes open reservations.
+- A service's task is charged one [block](#blocks), so its value comes from
+  the pools a block charges, never an `executions` pool.
 
 It is published as an attribute, so a job can constrain or set an affinity on
 it, and it drives the `headroom` scorer, `clamp(free_quota_percent / 100)`,
@@ -185,6 +193,9 @@ Amounts print in the pool's unit, written out in full: one million prints as
   [Usage snapshot](#usage-snapshot).
 - `quota-exhausted` is transient: the plan is marked retryable, since the
   period reset can admit the same job.
+- A service's task is charged one [block](#blocks). A provider rejected for
+  it is still deployed to, since the reason is transient
+  ([Services](#services)).
 
 ## Ledger
 
@@ -286,7 +297,8 @@ Edge cases:
 
 The reaper drops reservations no runner will settle: those whose execution
 was never recorded, because the process died, or the store refused the
-`pending` record, between reserving and recording.
+`pending` record, between reserving and recording, and the
+[blocks](#blocks) a server held for a service when it died.
 
 | Setting | Value |
 |---|---|
@@ -327,6 +339,86 @@ settled lower or been reaped. The reservation is what enforces the limit.
 `GET /v1/health` reports when the snapshot was last read as `UsageRefreshed`;
 it stops advancing while the store is unreachable.
 
+## Services
+
+A [service](job-specification.md#service-block) has no executions to reserve
+for. The proxy in `vagabond server` charges what each deployment of it uses
+while requests arrive, against the pools of the provider hosting the
+deployment and the namespace's share of them. Running a service:
+[Services](services.md).
+
+Admission and ranking charge a service's task one [block](#blocks), what the
+proxy reserves before a provider takes its requests. `free_quota_percent`,
+and so `headroom`, is read from the pools a block charges, so ranking prefers
+the provider with the most room left for one. A provider whose pools cannot
+hold a block is rejected `quota-exhausted`. That reason is transient, so the
+service is still deployed there, and the proxy leaves the provider out of its
+routes until the ledger's [usage snapshot](#usage-snapshot) shows room for a
+block.
+
+### What a service is charged
+
+| Meter | Charge |
+|---|---|
+| `executions` | Nothing |
+| `requests` | 1 for each request the proxy sends to the deployment, one that fails included |
+| `gb_seconds` | `memory / 1024 *` instance time |
+| `cpu_seconds` | `cpu / 1000 *` instance time |
+| `seconds` | Instance time |
+
+CPU and memory are the task's declared `resources`, 0 when omitted.
+
+Instance time is the server's estimate, not a figure the platform reports:
+
+- While requests are in flight, enough instances are counted for them at the
+  service's `concurrency`, never more than `max_instances`: at the default
+  80, one for 1 to 80 requests at once, two for 81 to 160. The count stays at
+  its highest until the deployment goes idle.
+- After the last request ends, the instances stay counted for the platform's
+  linger, then the deployment is idle.
+- Each busy stretch, from its first request to the end of the linger, is
+  rounded up to the platform's billing increment and charged at least the
+  platform's minimum for each instance.
+
+On a `containerd` or `firecracker` provider the linger is the provider's
+[`idle`](configuration.md#containerd-and-firecracker-providers), after which
+the agent stops the instance. The increment is 1 ms, and there is no minimum.
+
+A service declaring `memory = 512`, at the default `concurrency`, on a pool
+with the default `idle` of 5m, takes 60 requests at once that all end 2
+seconds later, then nothing more. One instance is counted for 2s + 5m: 302
+seconds on `seconds`, 151 GB-seconds on `gb_seconds`, and 60 on `requests`.
+
+### Blocks
+
+The proxy does not write each request to the store. For each deployment it
+reserves a block of usage in the ledger, checked against the pools as an
+execution's reservation is, and draws on it. A block is one minute of
+instance time for each of `max_instances`, and `concurrency * max_instances`
+requests, at the declared CPU and memory: with `concurrency = 50`,
+`max_instances = 3` and `memory = 512`, 3 minutes (90 GB-seconds) and 150
+requests. Admission and ranking charge the same block.
+
+| Event | Effect |
+|---|---|
+| A request finds no block, or one with 80% of its instance time or of its requests used | A new block is reserved, and the one it replaces is settled with what it covered |
+| The block turns 5 minutes old while the deployment is busy | The same, checked every 2 seconds |
+| The deployment goes idle | The block is settled, checked every 2 seconds. The next request reserves a new one |
+| The deployment stops being routed, or the server stops | The block is settled |
+| The ledger refuses a reservation, or the store cannot take it | The provider takes no request for 15 seconds, and requests go to the next ranked provider. A block already held stays held |
+| The server dies | Its blocks are never settled. Having no execution record, each is dropped by the [reaper](#reaper) once it is over an hour old, and what it covered is not charged |
+
+- A block is refused at a pool's limit whatever the job's `max_cost_usd`.
+  With `max_cost_usd` above 0, admission does not check the pools, so a
+  spent provider stays in the routes and each refused block leaves it out
+  for 15 seconds.
+- What a block covered can exceed what it reserved. Settlement is not checked
+  against the limit, as for an execution.
+- A provider with no pools in either layer reserves nothing.
+- Each server holds its own block for each deployment it routes and estimates
+  only the requests it handled, so with several servers a pool holds a block
+  from each.
+
 ## Worked example
 
 Configuration as in [Declaring pools](#declaring-pools). A function task in
@@ -347,14 +439,14 @@ task "resize" {
 
 | Pool | Formula | Charge | Base units |
 |---|---|---|---|
-| `requests` | 1 | 1 execution | 1 |
+| `invocations` | 1 | 1 execution | 1 |
 | `compute` (total and share) | 512 / 1024 * 300 s | 150 GB-seconds | 512 * 300000 = 153,600,000 |
 
 **Usage** this month:
 
 | Layer | Pool | Limit | Used | Fits 1 / 150 more | Free % |
 |---|---|---|---|---|---|
-| `aws-lambda` total | `requests` | 1000000 | 42000 | yes | floor(958000 * 100 / 1000000) = 95 |
+| `aws-lambda` total | `invocations` | 1000000 | 42000 | yes | floor(958000 * 100 / 1000000) = 95 |
 | `aws-lambda` total | `compute` | 400000 | 310000 | yes (310150 <= 400000) | floor(90000 * 100 / 400000) = 22 |
 | `ci` share | `compute` | 100000 | 99900 | no (100050 > 100000) | floor(100 * 100 / 100000) = 0 |
 
@@ -368,7 +460,7 @@ aws-lambda  rejected  quota-exhausted  The pool "compute" of namespace "ci" has 
 **In namespace `default`**, which has no share, `free_quota_percent` is
 min(95, 22) = 22, headroom 0.22, and the task is admitted.
 
-**Dispatch** in `default` reserves 1 against `requests` and 150 GB-seconds
+**Dispatch** in `default` reserves 1 against `invocations` and 150 GB-seconds
 against `compute`. Total `compute` usage reads 310150 while the reservation is
 open.
 
@@ -377,7 +469,7 @@ open.
 
 | Pool | Charge |
 |---|---|
-| `requests` | 1 |
+| `invocations` | 1 |
 | `compute` | 1024 / 1024 * 42.3 s = 42.3 GB-seconds |
 
 Total `compute` usage settles at 310042.3. Had the platform reported nothing,

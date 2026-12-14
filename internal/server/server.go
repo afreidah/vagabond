@@ -21,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/afreidah/vagabond/internal/deployment"
 	"github.com/afreidah/vagabond/internal/dispatch"
 	"github.com/afreidah/vagabond/internal/execution"
 	"github.com/afreidah/vagabond/internal/identity"
@@ -84,17 +85,18 @@ type serverExecutions interface {
 }
 
 // serverJobs is where registered jobs live: storing versions and reading them
-// back, listing the jobs that launch on a schedule, and claiming each
-// scheduled launch so only one server makes it.
+// back, listing the jobs that launch on a schedule and the services to deploy,
+// and claiming each scheduled launch so only one server makes it.
 type serverJobs interface {
 	jobs.Reader
 	Register(
-		ctx context.Context, namespace, name string, source []byte, periodic *job.Periodic, now time.Time,
+		ctx context.Context, namespace, name string, source []byte, spec *job.Job, now time.Time,
 	) (int64, bool, error)
 	Jobs(ctx context.Context, namespace string) ([]*jobs.Job, error)
 	Versions(ctx context.Context, namespace, name string) ([]*jobs.Version, error)
 	Stop(ctx context.Context, namespace, name string, now time.Time) error
 	PeriodicJobs(ctx context.Context) ([]*jobs.Job, error)
+	ServiceJobs(ctx context.Context) ([]*jobs.Job, error)
 	ClaimLaunch(ctx context.Context, j *jobs.Job, now time.Time) (bool, error)
 }
 
@@ -107,27 +109,47 @@ type serverDisabled interface {
 	Disabled(ctx context.Context) (map[state.Ref]state.Disabled, error)
 }
 
+// serverDeployments is where deployments of service jobs are recorded, so
+// every server sharing the store works the same ones.
+type serverDeployments interface {
+	CreateDeployment(ctx context.Context, r *deployment.Record) (*deployment.Record, error)
+	ChangeDeployment(ctx context.Context, id execution.ID, c *deployment.Change) error
+	Deployments(ctx context.Context) ([]*deployment.Record, error)
+	DeleteDeployment(ctx context.Context, id execution.ID) error
+}
+
 // -------------------------------------------------------------------------
 // TYPES
 // -------------------------------------------------------------------------
+
+// Stores is where a server keeps its state. One store may fill every field,
+// as the Postgres one does.
+type Stores struct {
+	Executions  serverExecutions
+	Jobs        serverJobs
+	Disabled    serverDisabled
+	Deployments serverDeployments
+}
 
 // Server serves the API over one set of stores. running holds the cancel
 // function of every dispatch this process is running, started or resumed, and
 // nodeConns every client node connected to it, by name.
 type Server struct {
-	registry   serverRegistry
-	ledger     serverLedger
-	executions serverExecutions
-	jobs       serverJobs
-	disabled   serverDisabled
-	dispatcher *dispatch.Dispatcher
-	owner      string        // who this server's dispatches are leased to
-	leaseTTL   time.Duration // how long a claimed lease runs unrenewed
-	leaseRenew time.Duration // how often held leases are renewed
-	claimEvery time.Duration // how often lapsed leases are claimed
-	tel        *telemetry.Telemetry
-	now        func() time.Time
-	tiers      job.TierMode // the deployment's tier mode; empty is the default
+	registry    serverRegistry
+	ledger      serverLedger
+	executions  serverExecutions
+	jobs        serverJobs
+	disabled    serverDisabled
+	deployments serverDeployments
+	dispatcher  *dispatch.Dispatcher
+	owner       string        // who this server's dispatches are leased to
+	leaseTTL    time.Duration // how long a claimed lease runs unrenewed
+	leaseRenew  time.Duration // how often held leases are renewed
+	claimEvery  time.Duration // how often lapsed leases are claimed
+	tel         *telemetry.Telemetry
+	rootTel     *telemetry.Telemetry // unnamed, for the packages the server starts to name their own
+	now         func() time.Time
+	tiers       job.TierMode // the deployment's tier mode; empty is the default
 
 	maxLogBytes int64               // how much of an execution's output is kept
 	retain      execution.Retention // how long output and records are kept once a run is over
@@ -136,9 +158,10 @@ type Server struct {
 	stopping   chan struct{} // closed when shutdown begins, ending every followed output
 	stopOnce   sync.Once
 
-	// A register or stop on this server sends here, so the next scheduled
-	// launch is worked out again at once.
-	wake chan struct{}
+	// A register or stop on this server sends on both, so the next scheduled
+	// launch is worked out again and services are deployed at once.
+	wake     chan struct{}
+	redeploy chan struct{}
 
 	mu      sync.Mutex
 	running map[execution.ID]context.CancelFunc
@@ -218,32 +241,32 @@ func WithRenderer(r dispatch.Renderer) Option {
 	return func(s *Server) { s.renderer = r }
 }
 
-// New builds a server over its stores, with a dispatcher that records to
-// executions and charges ledger. The server, its dispatcher and its agent
+// New builds a server over its stores, with a dispatcher that records to the
+// executions store and charges ledger. The server, its dispatcher and its agent
 // connections each log, trace and count through tel under their own name, or
 // keep nothing when it is nil. What the registry, ledger and nodes hold is
 // read into tel's gauges whenever they are scraped.
-func New(
-	reg serverRegistry, ledger serverLedger, executions serverExecutions, jobStore serverJobs,
-	disabled serverDisabled, tel *telemetry.Telemetry, opts ...Option,
-) *Server {
+func New(reg serverRegistry, ledger serverLedger, stores Stores, tel *telemetry.Telemetry, opts ...Option) *Server {
 	s := &Server{
 		registry:    reg,
 		ledger:      ledger,
-		executions:  executions,
-		jobs:        jobStore,
-		disabled:    disabled,
+		executions:  stores.Executions,
+		jobs:        stores.Jobs,
+		disabled:    stores.Disabled,
+		deployments: stores.Deployments,
 		owner:       dispatch.ProcessOwner("server"),
 		leaseTTL:    dispatch.LeaseTTL,
 		leaseRenew:  dispatch.LeaseRenew,
 		claimEvery:  claimInterval,
 		tel:         tel.Named("server"),
+		rootTel:     tel,
 		now:         time.Now,
 		maxLogBytes: execution.DefaultMaxLogBytes,
 		retain:      execution.DefaultRetention,
 		followPoll:  defaultFollowPoll,
 		stopping:    make(chan struct{}),
 		wake:        make(chan struct{}, 1),
+		redeploy:    make(chan struct{}, 1),
 		running:     make(map[execution.ID]context.CancelFunc),
 	}
 
@@ -255,7 +278,7 @@ func New(
 		s.nodeConns = nodes.New(tel)
 	}
 
-	s.dispatcher = dispatch.New(reg, ledger, executions,
+	s.dispatcher = dispatch.New(reg, ledger, stores.Executions,
 		dispatch.WithOwner(s.owner), dispatch.WithLease(s.leaseTTL, s.leaseRenew), dispatch.WithTierMode(s.tiers),
 		dispatch.WithMaxLogBytes(s.maxLogBytes), dispatch.WithTelemetry(tel), dispatch.WithRenderer(s.renderer))
 
@@ -348,16 +371,26 @@ func (s *Server) ServeListener(ctx context.Context, listener net.Listener, tlsCo
 		routes = requireCertificate(routes)
 	}
 
+	// A live output stream would otherwise hold shutdown open until it timed out
+	return s.serve(ctx, listener, s.observeRequests(s.recoverRequests(routes)), tlsConfig, s.endStreams)
+}
+
+// serve runs handler on listener until ctx is done, then drains its requests,
+// running onShutdown as draining begins. A nil tlsConfig serves plain HTTP.
+func (s *Server) serve(
+	ctx context.Context, listener net.Listener, handler http.Handler, tlsConfig *tls.Config, onShutdown func(),
+) error {
 	// The server's own errors, mostly failed TLS handshakes, go to the log at debug
 	httpServer := &http.Server{
-		Handler:           s.observeRequests(s.recoverRequests(routes)),
+		Handler:           handler,
 		ReadHeaderTimeout: headerTimeout,
 		TLSConfig:         tlsConfig,
 		ErrorLog:          slog.NewLogLogger(s.tel.Handler(), slog.LevelDebug),
 	}
 
-	// A live output stream would otherwise hold shutdown open until it timed out.
-	httpServer.RegisterOnShutdown(s.endStreams)
+	if onShutdown != nil {
+		httpServer.RegisterOnShutdown(onShutdown)
+	}
 
 	errs := make(chan error, 1)
 

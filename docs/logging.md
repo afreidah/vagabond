@@ -64,11 +64,12 @@ Every line carries `component`, the part of Vagabond that wrote it:
 
 | `component` | Writes about | Package |
 |---|---|---|
-| `server` | The API, upkeep tasks, periodic launches, and each dispatch starting, resuming and finishing | `internal/server` |
+| `server` | The API, upkeep tasks, periodic launches, service deployments, and each dispatch starting, resuming and finishing | `internal/server` |
+| `proxy` | Providers that failed to answer a request for a service | `internal/proxy` |
 | `dispatch` | Store writes retried, output capture, provider releases, abandoned dispatches | `internal/dispatch` |
 | `render` | A task's Vault token that could not be revoked after its templates rendered | `internal/render` |
 | `nodes` | Agent connections to the server: serving, registering, disconnecting | `internal/nodes` |
-| `agent` | The agent's node and its connection to the server; every line also carries `node` and `server_addr` | `internal/agent` |
+| `agent` | The agent's node, its connection to the server, and the service instances it stops; every line also carries `node` and `server_addr` | `internal/agent` |
 | `executor` | The containerd and Firecracker executors on a node: trimming logs and removing unused images | `internal/agent/executor` |
 | `telemetry` | The metrics listener, on the server and the agent | `internal/telemetry` |
 
@@ -105,7 +106,10 @@ for the whole run, so request lines pass them themselves.
 | `component` | The part of Vagabond that wrote the line ([Components](#components)) |
 | `dispatch_id` | A dispatch's ID |
 | `execution_id` | An execution's ID |
-| `namespace`, `job`, `job_version` | The job a dispatch runs, and its registered version |
+| `namespace`, `job`, `job_version` | The job a dispatch runs or a deployment serves, and its registered version |
+| `deployment_id` | A service deployment's ID |
+| `service` | A service job's name, on the proxy's lines |
+| `endpoint`, `detail` | Where a deployment's platform serves it, and why it failed |
 | `node`, `pool` | An agent node's name and its pool |
 | `image` | An image on an agent node, by its full reference |
 | `provider` | A provider's name |
@@ -145,16 +149,30 @@ these, which earlier versions wrote:
 | Level | `component=server` | `component=dispatch` | `component=nodes` |
 |---|---|---|---|
 | `debug` | `request` | | |
-| `info` | `serving`, `stopped`, `dispatch started`, `dispatch finished`, `dispatch resumed`, `resumed dispatch finished`, `periodic launch`, `periodic launch skipped`, `resolved abandoned quota reservations`, `collected old executions`, `reloaded the TLS certificates`, `provider disabled`, `provider enabled`, `node disabled`, `node enabled`, `node drained` | | `serving agents`, `node registered` |
-| `warn` | `dispatch finished without an answer`, `resuming the dispatch failed`, `upkeep task failed`, `store unreachable`, `reading stored output ended early` | `store write failed, retrying`, `releasing provider leftovers failed, retrying`, `capturing output failed`, `reading stored output back failed, retrying`, `output left incomplete` | `node disconnected`, `agent connection failed`, `accepting agent connections failed, retrying` |
+| `info` | `serving`, `stopped`, `dispatch started`, `dispatch finished`, `dispatch resumed`, `resumed dispatch finished`, `periodic launch`, `periodic launch skipped`, `resolved abandoned quota reservations`, `collected old executions`, `reloaded the TLS certificates`, `provider disabled`, `provider enabled`, `node disabled`, `node enabled`, `node drained`, `deploying service`, `service deployment ready`, `removed service deployment` | | `serving agents`, `node registered` |
+| `warn` | `dispatch finished without an answer`, `resuming the dispatch failed`, `upkeep task failed`, `store unreachable`, `reading stored output ended early`, `service deployment failed`, `deleting a deployment on a provider no longer configured; anything it deployed is left on the platform` | `store write failed, retrying`, `releasing provider leftovers failed, retrying`, `capturing output failed`, `reading stored output back failed, retrying`, `output left incomplete` | `node disconnected`, `agent connection failed`, `accepting agent connections failed, retrying` |
 | `error` | `request failed`: an API request that answered 500; `recovered a panic` | `abandoning dispatch`, `recovered a panic` | `recovered a panic` |
 
 `upkeep task failed` names its task in `task`: `refreshing provider
 capabilities`, `refreshing quota usage`, `reading disabled providers and nodes`,
 `resolving abandoned quota reservations`, `claiming abandoned dispatches`,
-`collecting old executions`, `launching periodic jobs`, with a `vault` block
-`reading and rotating the signing keys`, or, on `SIGHUP`, `reloading the TLS
+`collecting old executions`, `launching periodic jobs`, `deploying services`,
+with a `vault` block `reading and rotating the signing keys`, with a `proxy`
+block `refreshing service routes`, or, on `SIGHUP`, `reloading the TLS
 certificates` ([Background services](background-services.md)).
+
+The deployment lines carry `deployment_id` and `provider`. `deploying
+service` and `removed service deployment` also carry `namespace`, `job` and
+`job_version`; `service deployment ready` carries `endpoint`, and `service
+deployment failed` carries `detail`. A deployment that failed is deployed
+again 5 minutes later.
+
+`component=proxy` writes one message, at `warn`: `a provider failed to answer
+for a service`, with `namespace`, `service`, `provider` and `error`, when a
+request could not reach the service on that provider before any response.
+A request without a body goes on to the next provider; one with a body is
+answered 502. A request the proxy answers is not logged; it is counted and
+traced ([Telemetry](telemetry.md#proxy)).
 
 `component=render` writes one message, at `warn`: `revoking a task's Vault
 token failed; it lasts until it expires`, with the Vault error in `error` and
@@ -170,9 +188,14 @@ server and the agent alike, when `-telemetry-bind` is set
 
 | Level | `component=agent` | `component=executor` |
 |---|---|---|
-| `info` | `node read`, `connected`, `released a workload the server has no use for`, `cancelled a workload past its node's drain deadline`, `reloaded the certificate` | `removed an unused image` |
-| `warn` | `lost the server`, `connecting to the server failed`, `reporting workloads failed`, `releasing a workload the server has no use for failed`, `cancelling a workload past its node's drain deadline failed`, `reloading the certificate failed` | `trimming a workload's output failed`, `removing unused images failed` |
+| `info` | `node read`, `connected`, `released a workload the server has no use for`, `cancelled a workload the server stopped`, `stopped an idle service instance`, `reloaded the certificate` | `removed an unused image` |
+| `warn` | `lost the server`, `connecting to the server failed`, `reporting workloads failed`, `releasing a workload the server has no use for failed`, `cancelling a workload the server stopped failed`, `stopping an idle service instance failed`, `reloading the certificate failed` | `trimming a workload's output failed`, `removing unused images failed` |
 | `error` | `recovered a panic` | |
+
+`cancelled a workload the server stopped` covers a workload still running
+past its node's drain deadline, and a service instance whose deployment is
+gone or being removed. It and `stopped an idle service instance` carry the
+workload's `execution_id`.
 
 ## Levels
 

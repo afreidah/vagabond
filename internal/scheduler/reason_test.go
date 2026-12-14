@@ -32,6 +32,7 @@ func TestChecks_OrderVocabularyAndTransience(t *testing.T) {
 		{"provider-disabled", true}, {"node-disabled", true}, {"provider-unhealthy", true},
 		{"driver-unsupported", false}, {"arch-unsupported", false}, {"image-unsupported", false},
 		{"network-unsupported", false}, {"vault-unsupported", false}, {"files-unsupported", false},
+		{"service-unsupported", false},
 		{"resources-exceeded", false}, {"duration-exceeded", false},
 		{"attribute-unknown", false}, {"constraint-unmet", false},
 		{"quota-exhausted", true},

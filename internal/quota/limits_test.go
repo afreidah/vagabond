@@ -194,7 +194,7 @@ func TestLimits_ZeroValueEnforcesNothing(t *testing.T) {
 		t.Error("the zero-value Limits claims to enforce something")
 	}
 
-	if !limits.Within(nil, Execution{Memory: 8192, Duration: time.Hour}) {
+	if !limits.Within(nil, Usage{Memory: 8192, Duration: time.Hour}) {
 		t.Error("the zero-value Limits refused an execution")
 	}
 }
@@ -207,7 +207,7 @@ func TestLimits_ZeroValueEnforcesNothing(t *testing.T) {
 func TestLimits_Deltas(t *testing.T) {
 	limits := FixtureFunction()
 
-	deltas := limits.Deltas(Execution{Memory: 1024, Duration: 10 * time.Second})
+	deltas := limits.Deltas(Usage{Memory: 1024, Duration: 10 * time.Second})
 
 	if got := deltas["requests"]; got != 1 {
 		t.Errorf("requests delta = %d, want 1", got)
@@ -223,7 +223,7 @@ func TestLimits_Deltas(t *testing.T) {
 func TestLimits_DeltasOmitsUntouchedPools(t *testing.T) {
 	limits := FixtureFunction()
 
-	deltas := limits.Deltas(Execution{Memory: 1024})
+	deltas := limits.Deltas(Usage{Memory: 1024})
 
 	if _, ok := deltas["compute"]; ok {
 		t.Error("a zero compute charge was reported as a delta")
@@ -238,7 +238,7 @@ func TestLimits_DeltasOmitsUntouchedPools(t *testing.T) {
 // on a limit included.
 func TestLimits_Within(t *testing.T) {
 	limits := FixtureFunction()
-	small := Execution{Memory: 1024, Duration: 10 * time.Second} // 1 request, 10 GB-seconds
+	small := Usage{Memory: 1024, Duration: 10 * time.Second} // 1 request, 10 GB-seconds
 
 	tests := []struct {
 		name  string
@@ -290,7 +290,7 @@ func TestLimits_Within(t *testing.T) {
 // of memory quota" are different things to an operator reading a plan.
 func TestLimits_Exceeded(t *testing.T) {
 	limits := FixtureFunction()
-	task := Execution{Memory: 1024, Duration: 10 * time.Second}
+	task := Usage{Memory: 1024, Duration: 10 * time.Second}
 
 	if p := limits.Exceeded(nil, task); p != nil {
 		t.Errorf("Exceeded() named %q against an empty ledger", p.Name)
@@ -309,7 +309,7 @@ func TestLimits_Exceeded(t *testing.T) {
 // The number the free_quota_percent affinity reads.
 func TestLimits_FreePercent(t *testing.T) {
 	limits := FixtureFunction()
-	task := Execution{Memory: 1024, Duration: 10 * time.Second}
+	task := Usage{Memory: 1024, Duration: 10 * time.Second}
 
 	tests := []struct {
 		name  string
@@ -353,7 +353,7 @@ func TestLimits_FreePercentIgnoresUntouchedPools(t *testing.T) {
 	limits := FixtureFunction()
 	spent := PoolUsage{"compute": 400_000 * gbSeconds, "requests": 500_000}
 
-	if got := limits.FreePercent(spent, Execution{Memory: 1024}); got != 50 {
+	if got := limits.FreePercent(spent, Usage{Memory: 1024}); got != 50 {
 		t.Errorf("FreePercent() = %d, want 50 from the requests pool alone", got)
 	}
 }
@@ -363,7 +363,7 @@ func TestLimits_FreePercentIgnoresUntouchedPools(t *testing.T) {
 func TestLimits_FreePercentOfUnlimitedProvider(t *testing.T) {
 	var limits Limits
 
-	if got := limits.FreePercent(nil, Execution{Memory: 1024, Duration: time.Hour}); got != 100 {
+	if got := limits.FreePercent(nil, Usage{Memory: 1024, Duration: time.Hour}); got != 100 {
 		t.Errorf("FreePercent() = %d, want 100", got)
 	}
 }
@@ -423,7 +423,7 @@ func TestLimits_WithinAdditivePools(t *testing.T) {
 		PoolSpec{Name: "monthly-requests", Meter: MeterExecutions, Limit: 100, Period: PeriodMonthly},
 	)
 
-	one := Execution{Memory: 128, Duration: time.Second}
+	one := Usage{Memory: 128, Duration: time.Second}
 
 	if !limits.Within(PoolUsage{"daily-requests": 9, "monthly-requests": 50}, one) {
 		t.Error("Within() refused an execution both pools had room for")
@@ -445,7 +445,7 @@ func TestLimits_WithinIgnoresUntouchedPools(t *testing.T) {
 
 	spent := PoolUsage{"compute": 400_000 * gbSeconds}
 
-	if !limits.Within(spent, Execution{Memory: 1024}) {
+	if !limits.Within(spent, Usage{Memory: 1024}) {
 		t.Error("an exhausted pool refused an execution that does not charge it")
 	}
 }
@@ -456,7 +456,7 @@ func TestLimits_CPUBudgetBindsBeforeMemory(t *testing.T) {
 	limits := FixtureContainer()
 
 	// One vCPU against 512 MiB, the common default.
-	task := Execution{CPU: 1000, Memory: 512, Duration: 10 * time.Second}
+	task := Usage{CPU: 1000, Memory: 512, Duration: 10 * time.Second}
 
 	// The vCPU budget is spent; a quarter of the GB-seconds budget is not.
 	usage := PoolUsage{"cpu": 100_000 * cpuSeconds, "compute": 50_000 * gbSeconds}
@@ -501,5 +501,30 @@ func TestFixtures_CoverMetersAndPeriods(t *testing.T) {
 		if !periods[p] {
 			t.Errorf("no fixture resets %s", p)
 		}
+	}
+}
+
+// A full requests pool refuses a service's requests but never a run, and a
+// full executions pool never refuses a service, so a provider serving both
+// kinds keeps each allowance to its own work.
+func TestLimits_RequestsAndExecutionsStayApart(t *testing.T) {
+	limits := MustLimits(
+		PoolSpec{Name: "runs", Meter: MeterExecutions, Limit: 1, Period: PeriodMonthly},
+		PoolSpec{Name: "calls", Meter: MeterRequests, Limit: 10, Period: PeriodMonthly},
+	)
+
+	run := Usage{Memory: 512, Duration: time.Second}
+	served := Usage{Memory: 512, Duration: time.Second, Requests: 5, Service: true}
+
+	if !limits.Within(PoolUsage{"calls": 10}, run) {
+		t.Error("a full requests pool refused a run")
+	}
+
+	if !limits.Within(PoolUsage{"runs": 1}, served) {
+		t.Error("a full executions pool refused a service's requests")
+	}
+
+	if limits.Within(PoolUsage{"calls": 6}, served) {
+		t.Error("a requests pool with 4 left admitted 5 requests")
 	}
 }

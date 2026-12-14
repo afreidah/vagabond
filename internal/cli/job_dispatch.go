@@ -36,7 +36,8 @@ Usage: vagabond job dispatch [options] <name>
 
   Runs the current version of a registered job and waits for it, exactly as
   job run does. Every execution records the job version and a dispatch ID
-  shared by the run's tasks.
+  shared by the run's tasks. A service is refused: it has no runs, only its
+  deployments.
 
   A job without a parameterized block takes no metadata. A parameterized job
   refuses keys in neither meta_required nor meta_optional, and requires every

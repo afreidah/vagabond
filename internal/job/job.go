@@ -11,7 +11,11 @@
 
 package job
 
-import "slices"
+import (
+	"slices"
+
+	"github.com/afreidah/vagabond/internal/ptr"
+)
 
 // -------------------------------------------------------------------------
 // CONSTANTS
@@ -71,13 +75,25 @@ func (j *Job) Metadata() map[string]string {
 type Type string
 
 // The job types Vagabond implements. TypeBatch runs each task to completion;
-// long-running types are absent by design, since a service has no completion
-// to report and no exit status to return.
+// TypeService deploys its one task to every admitted provider, where it
+// answers requests through the proxy until the job stops.
 const (
-	TypeBatch Type = "batch"
+	TypeBatch   Type = "batch"
+	TypeService Type = "service"
 )
 
-var typeNames = []Type{TypeBatch}
+var typeNames = []Type{TypeBatch, TypeService}
+
+// Kind is the job's type, batch when the job names none.
+func (j *Job) Kind() Type {
+	return ptr.DerefOr(j.Type, TypeBatch)
+}
+
+// IsService reports whether the job deploys a service rather than running its
+// tasks to completion.
+func (j *Job) IsService() bool {
+	return j.Kind() == TypeService
+}
 
 // Types returns the valid job types in declaration order, as a copy.
 func Types() []Type {

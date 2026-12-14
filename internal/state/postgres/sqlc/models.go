@@ -8,6 +8,19 @@ import (
 	"time"
 )
 
+type Deployment struct {
+	ID        string
+	Namespace string
+	Job       string
+	Version   int64
+	Provider  string
+	State     string
+	Endpoint  string
+	Detail    string
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
 type Disabled struct {
 	Name          string
 	DisabledAt    time.Time
@@ -82,6 +95,7 @@ type Job struct {
 	Crons           []string
 	TimeZone        string
 	ProhibitOverlap bool
+	Service         bool
 }
 
 type JobVersion struct {

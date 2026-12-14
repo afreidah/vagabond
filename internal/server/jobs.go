@@ -10,6 +10,7 @@
 package server
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/afreidah/vagabond/internal/api"
@@ -33,12 +34,12 @@ func (s *Server) registerJob(r *http.Request) (any, error) {
 		return nil, err
 	}
 
-	version, changed, err := s.jobs.Register(r.Context(), ns, j.Name, []byte(req.Source), j.Periodic, s.now())
+	version, changed, err := s.jobs.Register(r.Context(), ns, j.Name, []byte(req.Source), j, s.now())
 	if err != nil {
 		return nil, err
 	}
 
-	s.wakeLaunches()
+	s.jobsChanged()
 
 	resp := api.RegisterResponse{Namespace: ns, Name: j.Name, Version: version, Changed: changed}
 
@@ -76,8 +77,9 @@ func (s *Server) listJobs(r *http.Request) (any, error) {
 	return out, nil
 }
 
-// jobStatus answers with a job, its versions newest first, and its most recent
-// dispatches, without their metadata, and executions.
+// jobStatus answers with a job, its versions newest first, its most recent
+// dispatches, without their metadata, and executions, and a service's
+// deployments.
 func (s *Server) jobStatus(r *http.Request) (any, error) {
 	ns, err := s.namespace(r, nil)
 	if err != nil {
@@ -117,7 +119,45 @@ func (s *Server) jobStatus(r *http.Request) (any, error) {
 		status.Versions = append(status.Versions, versionOf(v))
 	}
 
+	if j.Service {
+		if status.Deployments, err = s.deploymentsOf(r.Context(), ns, name); err != nil {
+			return nil, err
+		}
+	}
+
 	return status, nil
+}
+
+// deploymentsOf is every deployment of the service name in ns, each with the
+// instances the connected nodes report running for it.
+func (s *Server) deploymentsOf(ctx context.Context, ns, name string) ([]api.Deployment, error) {
+	records, err := s.deployments.Deployments(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	instances := make(map[string]int)
+
+	for _, conn := range s.nodeConns.All() {
+		for _, h := range conn.Node.GetHeld() {
+			if h.GetDeploymentId() != "" && h.GetRunning() {
+				instances[h.GetDeploymentId()]++
+			}
+		}
+	}
+
+	out := make([]api.Deployment, 0)
+
+	for _, r := range records {
+		if r.Namespace == ns && r.Job == name {
+			out = append(out, api.Deployment{
+				ID: r.ID.String(), Provider: r.Provider, Version: r.Version, State: string(r.State),
+				Endpoint: r.Endpoint, Detail: r.Detail, Instances: instances[r.ID.String()], Updated: r.Updated.UTC(),
+			})
+		}
+	}
+
+	return out, nil
 }
 
 // stopJob deregisters a job and answers with its standing. Versions are kept,
@@ -134,7 +174,7 @@ func (s *Server) stopJob(r *http.Request) (any, error) {
 		return nil, err
 	}
 
-	s.wakeLaunches()
+	s.jobsChanged()
 
 	j, err := s.jobs.Job(r.Context(), ns, name)
 	if err != nil {

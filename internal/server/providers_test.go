@@ -237,7 +237,10 @@ provider "off" {
 		t.Fatalf("Disable() = %v", err)
 	}
 
-	srv := httptest.NewServer(New(reg, led, memory.NewExecutions(), memory.NewJobs(), disabled, nil).Handler())
+	stores := memoryStores()
+	stores.Disabled = disabled
+
+	srv := httptest.NewServer(New(reg, led, stores, nil).Handler())
 	t.Cleanup(srv.Close)
 
 	var body api.Error
@@ -255,7 +258,10 @@ provider "off" {
 // read keeps the disabled set the registry last had.
 func TestProviders_StoreUnreachable(t *testing.T) {
 	reg, led := fixtures(t)
-	s := New(reg, led, memory.NewExecutions(), memory.NewJobs(), downDisabled{}, nil)
+	stores := memoryStores()
+	stores.Disabled = downDisabled{}
+
+	s := New(reg, led, stores, nil)
 
 	srv := httptest.NewServer(s.Handler())
 	t.Cleanup(srv.Close)

@@ -147,7 +147,11 @@ func TestRunServer_StopsWithEitherPart(t *testing.T) {
 
 			done := make(chan error, 1)
 
-			go func() { done <- runServer(ctx, srv, agents, api, nil) }()
+			beside := map[string]func(context.Context) error{
+				"serving agents": func(ctx context.Context) error { return srv.ServeAgents(ctx, agents) },
+			}
+
+			go func() { done <- runServer(ctx, srv, api, nil, beside) }()
 
 			tt.stop(t, agents, api, cancel)
 

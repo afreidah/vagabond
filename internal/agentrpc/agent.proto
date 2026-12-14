@@ -6,7 +6,8 @@
 // What a server and its agents say to each other. The agent dials the server
 // and both sides run gRPC over streams of that one multiplexed connection:
 // Node is served by the server and called by the agent, AgentExecutions is
-// served by the agent and called by the server.
+// served by the agent and called by the server. Requests to a service's
+// instances travel the same connection as tunnels, outside gRPC.
 // -----------------------------------------------------------------------------
 
 syntax = "proto3";
@@ -48,20 +49,24 @@ message NodeRegisterRequest {
   repeated NodeExecutor executors = 9;
 }
 
-// NodeExecutor is an executor a node runs workloads with, and what each of its
-// workloads takes of the node beyond its declared resources.
+// NodeExecutor is an executor a node runs workloads with, what each of its
+// workloads takes of the node beyond its declared resources, and whether its
+// workloads have an address of their own, so they can serve requests.
 message NodeExecutor {
   string name = 1;
   Resources overhead = 2;
+  bool serves = 3;
 }
 
 // Held is one workload on a node: what it takes of the node, its declared
 // resources with its executor's overhead, and whether it is still running and
-// so still using that much.
+// so still using that much. deployment_id is set on an instance of a service,
+// and names the deployment it serves.
 message Held {
   string execution_id = 1;
   Resources resources = 2;
   bool running = 3;
+  string deployment_id = 4;
 }
 
 // Resources are millicores and MiB, matching job.Resources.
@@ -73,8 +78,9 @@ message Resources {
 // NodeRegisterResponse's release lists the held workloads the server has no
 // unreleased execution for, which the agent deletes. Empty when the server
 // cannot tell, so a server that cannot read its records never empties a node.
-// cancel lists the workloads whose executions had not ended when the node's
-// drain deadline passed, which the agent stops unless they have ended since.
+// cancel lists the workloads the agent stops unless they have ended since:
+// those whose executions had not ended when the node's drain deadline passed,
+// and service instances whose deployment is gone or being removed.
 message NodeRegisterResponse {
   repeated string release = 1;
   repeated string cancel = 2;
@@ -97,7 +103,8 @@ service AgentExecutions {
 // decodes the job, the agent only runs it, with the executor it names.
 // private_network is set when the task asks to reach the node's private
 // networks, which a workload cannot reach otherwise. files are what its
-// templates rendered. Field 8 named a runtime.
+// templates rendered. service is set on an instance of a service. Field 8
+// named a runtime.
 message Workload {
   reserved 8;
   reserved "runtime";
@@ -112,6 +119,16 @@ message Workload {
   string executor = 9;
   bool private_network = 10;
   repeated File files = 11;
+  WorkloadService service = 12;
+}
+
+// WorkloadService is what makes a workload an instance of a service: the
+// deployment it serves, the port it listens on, and how long it may go without
+// a request before the agent stops it.
+message WorkloadService {
+  string deployment_id = 1;
+  int32 port = 2;
+  google.protobuf.Duration idle = 3;
 }
 
 // File is one rendered file: its path under the task directory, local/ or
@@ -139,11 +156,15 @@ message ExecutionRequest {
   string execution_id = 1;
 }
 
+// ExecutionStatus's address is set only by an executor daemon: where the
+// workload is reached on its node, as a microVM's guest address. The agent's
+// own Status leaves it empty.
 message ExecutionStatus {
   string state = 1;
   string provider_id = 2;
   google.protobuf.Timestamp started_at = 3;
   google.protobuf.Timestamp ended_at = 4;
+  string address = 5;
 }
 
 // ExecutionResult's exit_code is unset when the workload never exited. The

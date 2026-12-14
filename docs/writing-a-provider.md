@@ -2,13 +2,16 @@
 title: "Writing a Provider"
 linkTitle: "Writing a provider"
 seoTitle: "Writing a Provider Plugin"
-description: "The provider plugin contract: interfaces, capabilities, submissions, failure classes, registration, configuration, testing and a compiling skeleton."
+description: "The provider plugin contract: interfaces, the service contract, capabilities, submissions, failure classes, registration, configuration, testing and a compiling skeleton."
 weight: 630
 ---
 
 A provider plugin translates a normalized task into one platform's API and
 classifies that platform's failures. Scheduling, retry, rerouting and quota
-accounting stay in the control plane. The contract is declared in
+accounting stay in the control plane. A provider that can host
+[services](services.md) also implements the [`Service`](#the-service-interface)
+contract: it deploys a service's task and carries the proxy's requests to it,
+while routing, metering and charging stay in the server. The contract is declared in
 `internal/plugin`; plugins live in `internal/providers/<name>` and are
 registered in `internal/registry`. Plugins are compiled into the `vagabond`
 binary and selected by the `provider` block's `type`; nothing is loaded at run
@@ -21,7 +24,7 @@ time.
 | Code Engine Jobs | `internal/providers/ibm` | Asynchronous family, a `LogCapturer` that follows one log and reads it whole when the follow did not see the container exit, `Releaser`, a `Recredentialer` whose token refusals are unauthorized, a fixed size table, two APIs behind one token |
 | AWS Lambda | `internal/providers/aws` | Synchronous family, the `NotSupported` embeds, the function contract, `Result.Billed` from the platform's own report, output in `Result.Logs`, `Recredentialer`, a cloud SDK against `httptest` |
 | OCI Functions | `internal/providers/oci` | The function contract on a second platform, a signing transport from the vendor SDK under the shared rest path, a platform error that is the task's answer rather than a failure, `Result.Billed` from the function's configuration |
-| containerd, firecracker | `internal/providers/pool` | One package behind two types, `Live`, `Targeter` and `Reserver`, a `LogCapturer` that places output past what the node dropped, `Releaser`, `Capabilities.Members`, an optional config block |
+| containerd, firecracker | `internal/providers/pool` | One package behind two types, `Live`, `Targeter` and `Reserver`, a `LogCapturer` that places output past what the node dropped, `Releaser`, `Capabilities.Members`, an optional config block; the `Service` contract in `service.go`, with instances started as requests need them and reached through tunnels |
 | Fakes | `internal/plugin/fake.go` | The smallest implementations of both families |
 
 ## Package boundaries
@@ -39,9 +42,9 @@ Consequences for a plugin:
 - Cloud SDK imports go in the plugin's package and nowhere else. No SDK type may
   appear in a signature the plugin exports to the rest of the tree.
 - A plugin normally imports `internal/plugin`, `internal/execution`,
-  `internal/job` and, to report a bill, `internal/quota`; the pool also imports
-  `internal/nodes` and `internal/agentrpc`. `state-boundary` keeps it from the
-  store.
+  `internal/job` and, to report a bill, `internal/quota`; one that hosts
+  services, `internal/deployment`; the pool also imports `internal/nodes` and
+  `internal/agentrpc`. `state-boundary` keeps it from the store.
 - `internal/registry` is the only package that imports every plugin.
 
 ## The `Provider` interface
@@ -175,7 +178,7 @@ result.
 | `ID` | The `id` argument |
 | `ExitCode` | `*int`; nil means the driver has no process to exit |
 | `Duration` | How long the work ran; settles the quota charge when `Billed` is nil |
-| `Billed` | `*quota.Execution` the platform reported charging; nil when it reports nothing |
+| `Billed` | `*quota.Usage` the platform reported charging; nil when it reports nothing |
 | `Logs` | Combined output, for a provider that hands it over with the answer and does not implement `LogCapturer`. Dispatch stores it; a stored result carries none |
 | `LogsTruncated` | `Logs` is not all of the output, as when the platform returns only its tail |
 | `Reason` | Why the platform ended the workload, in its words: an eviction, an OOM kill. Empty when the process exited on its own, or the platform's reason says no more than the exit code |
@@ -248,6 +251,7 @@ is absent.
 | `Live` | `LiveCapabilities() (Capabilities, error)` | Registry | On every plan, in place of the refreshed snapshot |
 | `Targeter` | `Target(node string) Provider` | Dispatch, server | For every call on an execution whose candidate or record names a node |
 | `Reserver` | `Reserve(id execution.ID, task *job.Task) error` | Dispatch | On the provider `Target` returned, after quota is reserved and before the execution is recorded |
+| `Service` | `Deploy`, `Deployment`, `Undeploy`, `Transport` | Deployer, proxy | For a provider that hosts services; see [The `Service` interface](#the-service-interface) |
 
 ### `LogCapturer`
 
@@ -350,6 +354,142 @@ provider.
   attempt is spent. A later `Submit` that fails, or `Release`, gives the room
   back.
 
+## The `Service` interface
+
+```go
+type Service interface {
+    Deploy(ctx context.Context, id execution.ID, service *job.Job) (Deployment, error)
+    Deployment(ctx context.Context, id execution.ID) (Deployment, error)
+    Undeploy(ctx context.Context, id execution.ID) error
+    Transport(d Deployment, service *job.Job) http.RoundTripper
+}
+```
+
+A provider that hosts [services](services.md) implements it beside
+`Provider`, sets `FeatureServices` in its capabilities, and describes how the
+platform bills an instance in `Capabilities.Billing` ([Capabilities](#capabilities)).
+A deployment is one version of a service on one provider. The deployer, which
+runs on every server every 5 seconds ([Deployer](background-services.md#deployer)),
+calls `Deploy`, `Deployment` and `Undeploy`; each server's proxy calls
+`Transport` and sends the service's requests through what it returns.
+
+Rules that apply to every method:
+
+- **The deployment ID is the identity.** `id` is a UUIDv7 the deployer
+  stored before any call, the same on every server. Name the platform's
+  resources after it, so any server finds what another deployed.
+- **Every call may be repeated.** Every server runs the deployer, so two may
+  ask after, deploy or undeploy the same deployment at once, and a server
+  that stopped partway repeats its call on the next pass.
+- **`service` is the job, not a task.** Its one task, `service.Tasks[0]`,
+  holds the `service` block in its `Service` field, a `*job.Service`: `Port`,
+  `PerInstance()`, `InstanceLimit()`, `Caller()`, `Hostnames` and
+  `CheckPath()`, the methods filling in the defaults. `service.Routing` is
+  the job's routing. Do not modify either.
+- **Return promptly.** The deployer calls each deployment in turn, on its
+  pass's context, which has no deadline of its own, so a call that waits on
+  the platform holds up every other deployment on that server. Report
+  `deploying` and let the next pass ask again.
+
+`plugin.Deployment` is what the calls report:
+
+| Field | Meaning |
+|---|---|
+| `ID` | The `id` argument |
+| `State` | `deployment.Deploying`, `deployment.Ready` or `deployment.Failed` |
+| `Endpoint` | Where the platform serves the deployment, which `Transport` reaches. Stored on the record and shown in `GET /v1/job/{name}`. Empty where the provider reaches its instances some other way, as the pool does |
+| `Detail` | Why it failed, shown with a `failed` deployment |
+
+### `Deploy`
+
+Deploys `service` under `id` and reports how it stands.
+
+- Called for a new deployment once `Deployment` reports it not found, as it
+  is for one a server recorded and then stopped before deploying; and again
+  5 minutes after one failed, without asking `Deployment` first.
+- **Idempotent on `id`:** a deployment already there under the ID is
+  reported as it stands, not made twice.
+- `ready` or `failed` moves the record at once. `deploying` leaves it for
+  `Deployment` on the next passes.
+- An error fails the deployment, its text the detail, and it is deployed
+  again 5 minutes later. No class is read: a `*plugin.Error` and a plain error
+  fail it alike.
+
+### `Deployment`
+
+How the deployment stands on the platform now.
+
+- Asked on every pass while the record is `deploying`, and never once it is
+  `ready` or `failed`: a ready deployment that stops answering shows only in
+  the proxy's requests to it.
+- Wrap `deployment.ErrNotFound` when the platform holds nothing under `id`;
+  the deployer then calls `Deploy`. A lookup that merely failed must not wrap
+  it.
+- Any other error is logged with the pass's other failures, and asked again
+  on the next pass.
+- Whatever it reports, a deployment still `deploying` 10 minutes after it was
+  recorded or last changed state is failed by the deployer with
+  `not ready after 10m0s`.
+
+### `Undeploy`
+
+Removes the deployment from the platform.
+
+- Called once the deployment is no longer wanted: its job was stopped, a
+  newer version is `ready` on the same provider, or the provider no longer
+  admits the service. The record is marked `removing` first, and the proxy
+  stops routing to it at its next refresh, within 2 seconds, so a request may
+  still arrive while `Undeploy` runs.
+- One already gone is not an error: return `nil`.
+- An error leaves the record `removing`, and the next pass calls again. Once
+  it returns `nil`, the record is deleted.
+- Not called for a provider the configuration no longer names. Its records
+  are deleted with a warning, and what it deployed is left on the platform.
+
+### `Transport`
+
+Carries one request to the deployment and its response back.
+
+- Built by each server's proxy the first time it routes to a `ready`
+  deployment, and kept while the deployment stays routed. `d` comes from the
+  stored record, so it holds only what `Deploy` or `Deployment` returned, and
+  any server can build it: keep what a transport needs in `Endpoint`, or
+  derive it from `d.ID`.
+- Must not call the platform until a request arrives, and must be safe for
+  concurrent use, as any `http.RoundTripper`.
+- A request arrives with its URL's scheme `http` and its host the deployment
+  ID, and the `Host` header the caller sent. Point a clone of it where the
+  platform serves the deployment; `req.Context()` ends when the caller goes
+  away.
+- Return an error when the platform cannot take the request: no instance
+  could start, the connection failed. The proxy then tries the next provider
+  when the request has no body. A response is the service's answer whatever
+  its status, so a platform failure the next provider should take must be an
+  error, not a response.
+- A transport that holds a place for each request, as an instance's
+  concurrency, wraps the response body with
+  `plugin.BodyDone(resp.Body, done)`: `done` runs once when the proxy closes
+  the body, and an upgraded connection's body, as a WebSocket's, stays
+  writable through it. What it took for a request that returns an error is
+  given back before returning, since there is no body to close.
+- The proxy meters every request on its own, from the deployment's
+  `Billing`; a transport counts nothing for the ledger.
+
+### The pool as reference
+
+`internal/providers/pool/service.go` hosts services on agent nodes, where
+nothing runs until a request needs it:
+
+| Method | The pool |
+|---|---|
+| `Deploy` | Checks that the task translates to a workload and reports `ready` at once. Nothing is started |
+| `Deployment` | Always `deployment.ErrNotFound`, since the pool keeps nothing for a deployment; the deployer then calls `Deploy`, which is cheap to repeat |
+| `Undeploy` | Nothing. Once the deployment is `removing` or gone, the server answers its nodes' reports by having its instances cancelled ([Service instances](agent.md#service-instances)) |
+| `Transport` | Sends each request to the least busy running instance with room. With none, it starts one, up to `max_instances`, on the first node in rank order with room, and waits up to 2 minutes for its check, which concurrent requests wait on too. At the limit the least busy instance takes the request. Each connection is a tunnel on the node's session, and the nodes' reports say which instances run, so any server the nodes report to can route to them |
+
+Its `LiveCapabilities` sets `FeatureServices` on each node whose executor
+serves, and `Billing{Linger: idle, Increment: time.Millisecond}`.
+
 ## Capabilities
 
 `plugin.Capabilities` is everything admission may know about a provider. It
@@ -366,6 +506,7 @@ decides without calling the provider.
 | `Features` | `plugin.Features`, a bit set | One per bit, below | One reason per bit, below | Offers none of them |
 | `Isolation` | `string`, `plugin.IsolationVM` or `plugin.IsolationContainer` | `provider.isolation` | `constraint-unmet`, when a job constrains it | Unstated, and not published |
 | `EstimatedCost` | `job.Cost` | `provider.estimated_cost` | `cost-policy` | Free |
+| `Billing` | `plugin.Billing`: `Linger`, `Minimum`, `Increment` | none | None; the proxy's estimate of a service's instance time reads it | An instance billed only while a request is in flight, unrounded, with no minimum |
 | `ObservedAt` | `time.Time` | none | Shown in plans | Never observed |
 | `Members` | `[]plugin.Member` | none | Each member judged separately, and a candidate of its own | Not a provider made of nodes |
 
@@ -380,6 +521,7 @@ decides without calling the provider.
 | `FeatureArbitraryImages` | `provider.arbitrary_images` | `image-unsupported` for a task naming `image` | Runs only its own images |
 | `FeatureVault` | `provider.vault` | `vault-unsupported` for a task with a `vault` block | Takes no task that reads Vault secrets |
 | `FeatureFiles` | `provider.files` | `files-unsupported` for a task whose templates write files | Takes no task with a file template |
+| `FeatureServices` | `provider.services` | `service-unsupported` for a service's task | Hosts no services |
 
 A plugin never sets `FeatureVault`. The registry adds it to the snapshot, and
 to each member's, when the provider block sets `vault = true`.
@@ -387,6 +529,36 @@ to each member's, when the provider block sets `vault = true`.
 A plugin sets `FeatureFiles` only when it places `plugin.Container.Files` in
 the task's `/local` and `/secrets`, as the pools do. A plugin without it is
 never given a task that has any.
+
+A plugin sets `FeatureServices` only when it implements
+[`Service`](#the-service-interface). The registry clears the bit from a
+provider that does not, so admission rejects it with `service-unsupported`.
+That reason never clears on its own, so a provider rejected for it is not
+deployed to.
+
+**Billing** describes how the platform bills a service's instance time, as
+data, so no plugin meters anything:
+
+| `plugin.Billing` field | Meaning | Pool |
+|---|---|---|
+| `Linger` | How long an instance stays billed after its last request; zero where the platform bills only while a request is in flight | The provider's `idle` |
+| `Minimum` | The least billed for each instance started | `0` |
+| `Increment` | What billed time is rounded up to, once a busy stretch ends | `1ms` |
+
+The proxy reads it when it first routes to a deployment. It estimates
+instance time from the requests in flight: enough instances for them at the
+service's `concurrency`, never more than `max_instances`, billed through the
+linger after the last request. It charges that time and the requests to the
+provider's pools ([Metering](services.md#metering)). It matters only with
+`FeatureServices`.
+
+The charge is reserved in blocks of `plugin.ServiceBlock(task)`: a minute
+(`plugin.BlockTime`) of instance time for each of `max_instances`, and
+`concurrency` x `max_instances` requests, with the task's declared size.
+Admission checks a service's quota, and ranking weighs its headroom, for one
+such block, so a provider whose pools cannot hold one more is rejected
+`quota-exhausted`: still deployed to, since that may clear, but left out of
+the proxy's routes until the ledger shows room.
 
 Reason codes are listed in [Scheduling](scheduling.md#reason-codes).
 
@@ -563,8 +735,9 @@ dispatch call fails with `ErrUnauthorized`.
 ## Quota
 
 A plugin declares no budgets. Operators declare `pool` blocks in the provider
-block, using the closed meter vocabulary (`executions`, `gb_seconds`,
-`cpu_seconds`, `seconds`) in `internal/quota`; see [Quotas](quotas.md).
+block, using the closed meter vocabulary (`executions`, `requests`,
+`gb_seconds`, `cpu_seconds`, `seconds`) in `internal/quota`; see
+[Quotas](quotas.md).
 
 The charge is arithmetic over what the task declared, because `job plan` prices
 a job without dispatching it. What a plugin contributes:
@@ -572,6 +745,9 @@ a job without dispatching it. What a plugin contributes:
 - `Result.Duration` and `Result.Billed`, which settle the reservation.
 - `Status.StartedAt` and `EndedAt`, which price a cancelled run, or a failed
   `Submit` the platform ran anyway.
+- For a service, `Capabilities.Billing`, from which the proxy estimates the
+  instance time it charges, beside the requests it counts on the `requests`
+  meter. A service is never charged on `executions`.
 - A provider page under `docs/providers/` naming the platform's billed
   quantities, the meter each maps to, the published free-tier figures, and any
   quantity no meter expresses.
@@ -610,7 +786,9 @@ var builders = []struct {
 - The table's order is the order the `Unknown provider type` diagnostic lists
   every known type in.
 - `registry.Settings` also carries `Nodes`, the server's connected agents,
-  which only the `containerd` and `firecracker` types use.
+  and `Place`, which ranks a provider's nodes for a service's instance by
+  admission over its members, both used only by the `containerd` and
+  `firecracker` types.
 
 Nothing else is wired by hand. `vagabond server` builds the registry from
 configuration at startup, refreshes it, and hands each provider to admission
@@ -869,6 +1047,16 @@ Cover at least:
 | `CaptureLogs` into a log holding the start of the output | Only the rest added |
 | `CaptureLogs` of a stream cut while the run goes | An error, after what arrived |
 | `CaptureLogs` of output the platform kept only the end of | The `MemoryLog`'s `Start`, where that end begins |
+| `Deploy` twice with one ID | One deployment on the fake, reported as it stands |
+| `Deployment` of an ID the platform does not hold | `errors.Is(err, deployment.ErrNotFound)` |
+| `Undeploy` twice, or of one already gone | `nil` |
+| A request through `Transport` | It reaches the deployment, and what it held is given back once the body closes, and on an error |
+
+`internal/providers/pool/service_test.go` drives the pool's `Transport`
+through real agents and tunnels to a loopback HTTP server: the first request
+starts an instance and later ones reuse it, a busy instance makes room for
+another up to `max_instances`, and a start that cannot place or never answers
+fails the request.
 
 **Compile-time assertions** for every interface the plugin means to satisfy:
 
@@ -879,6 +1067,8 @@ var (
     _ plugin.LogCapturer = (*Provider)(nil)
 )
 ```
+
+A provider that hosts services adds `_ plugin.Service = (*Provider)(nil)`.
 
 An optional interface is found by type assertion, so a method with a slightly
 wrong signature compiles, is silently never called, and only this assertion
@@ -906,7 +1096,8 @@ integration tests (`make integration-test`) and `examples/config.hcl` use.
 `CaptureLogs` writes one fixed line, then waits for `ended`.
 `Advance(id, state)` moves a recorded run as the platform would between polls.
 `FakeSyncProvider` exposes `Caps`, `SubmitErr` and `ExitCode`; a nil `ExitCode`
-succeeds.
+succeeds. No fake hosts services, so a service planned against them is
+rejected `service-unsupported` everywhere.
 
 **Before a PR:** `make check` runs formatting, vet, lint (including depguard),
 the race-enabled tests and govulncheck.

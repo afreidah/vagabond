@@ -16,6 +16,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hashicorp/cli"
+
+	"github.com/afreidah/vagabond/internal/api"
 	"github.com/afreidah/vagabond/internal/testkit"
 )
 
@@ -224,6 +227,38 @@ provider "aws-lambda" {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("plan output is missing %q:\n%s", want, stdout)
 		}
+	}
+}
+
+// A service's plan lists every provider it deploys to and the one requests
+// try first, in place of one selection and the cost of a run.
+func TestJobPlan_ServiceDeploys(t *testing.T) {
+	ui := cli.NewMockUi()
+	c := &JobPlanCommand{Meta: &Meta{Ui: ui}}
+
+	ok := c.renderTask(&api.TaskPlan{
+		Job: "web", Task: "web", Driver: "container", Selected: "homelab", Tiers: "strict",
+		Candidates: []api.Candidate{{Provider: "homelab"}}, Deploys: []string{"homelab", "spare"},
+	}, false)
+
+	out := ui.OutputWriter.String()
+	if !ok || !strings.Contains(out, "Deploys to: homelab, spare\nRequests go first to: homelab") ||
+		strings.Contains(out, "Estimated cost") {
+		t.Errorf("renderTask() = %v:\n%s", ok, out)
+	}
+
+	// Every provider held back for now: still deployed, but nothing takes requests
+	ui = cli.NewMockUi()
+	c = &JobPlanCommand{Meta: &Meta{Ui: ui}}
+
+	ok = c.renderTask(&api.TaskPlan{
+		Job: "web", Task: "web", Driver: "container", Tiers: "strict", Deploys: []string{"spare"},
+	}, false)
+
+	out = ui.OutputWriter.String()
+	if !ok || !strings.Contains(out, "Deploys to: spare\nNo provider can take requests now") ||
+		strings.Contains(out, "No provider can run this task") {
+		t.Errorf("renderTask() held back = %v:\n%s", ok, out)
 	}
 }
 

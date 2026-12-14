@@ -90,7 +90,7 @@ func (q *Queries) CurrentJobVersion(ctx context.Context, arg CurrentJobVersionPa
 
 const getJob = `-- name: GetJob :one
 SELECT j.namespace, j.name, j.version, j.stopped, j.updated_at,
-       j.crons, j.time_zone, j.prohibit_overlap, p.launched_at
+       j.crons, j.time_zone, j.prohibit_overlap, j.service, p.launched_at
 FROM jobs j
 LEFT JOIN periodic_launches p ON p.namespace = j.namespace AND p.name = j.name
 WHERE j.namespace = $1 AND j.name = $2
@@ -110,6 +110,7 @@ type GetJobRow struct {
 	Crons           []string
 	TimeZone        string
 	ProhibitOverlap bool
+	Service         bool
 	LaunchedAt      *time.Time
 }
 
@@ -125,6 +126,7 @@ func (q *Queries) GetJob(ctx context.Context, arg GetJobParams) (GetJobRow, erro
 		&i.Crons,
 		&i.TimeZone,
 		&i.ProhibitOverlap,
+		&i.Service,
 		&i.LaunchedAt,
 	)
 	return i, err
@@ -231,7 +233,7 @@ func (q *Queries) ListJobVersions(ctx context.Context, arg ListJobVersionsParams
 
 const listJobs = `-- name: ListJobs :many
 SELECT j.namespace, j.name, j.version, j.stopped, j.updated_at,
-       j.crons, j.time_zone, j.prohibit_overlap, p.launched_at
+       j.crons, j.time_zone, j.prohibit_overlap, j.service, p.launched_at
 FROM jobs j
 LEFT JOIN periodic_launches p ON p.namespace = j.namespace AND p.name = j.name
 WHERE j.namespace = $1
@@ -247,6 +249,7 @@ type ListJobsRow struct {
 	Crons           []string
 	TimeZone        string
 	ProhibitOverlap bool
+	Service         bool
 	LaunchedAt      *time.Time
 }
 
@@ -268,6 +271,7 @@ func (q *Queries) ListJobs(ctx context.Context, namespace string) ([]ListJobsRow
 			&i.Crons,
 			&i.TimeZone,
 			&i.ProhibitOverlap,
+			&i.Service,
 			&i.LaunchedAt,
 		); err != nil {
 			return nil, err
@@ -282,7 +286,7 @@ func (q *Queries) ListJobs(ctx context.Context, namespace string) ([]ListJobsRow
 
 const listPeriodicJobs = `-- name: ListPeriodicJobs :many
 SELECT j.namespace, j.name, j.version, j.stopped, j.updated_at,
-       j.crons, j.time_zone, j.prohibit_overlap, p.launched_at
+       j.crons, j.time_zone, j.prohibit_overlap, j.service, p.launched_at
 FROM jobs j
 LEFT JOIN periodic_launches p ON p.namespace = j.namespace AND p.name = j.name
 WHERE NOT j.stopped AND j.crons <> '{}'
@@ -298,6 +302,7 @@ type ListPeriodicJobsRow struct {
 	Crons           []string
 	TimeZone        string
 	ProhibitOverlap bool
+	Service         bool
 	LaunchedAt      *time.Time
 }
 
@@ -320,6 +325,61 @@ func (q *Queries) ListPeriodicJobs(ctx context.Context) ([]ListPeriodicJobsRow, 
 			&i.Crons,
 			&i.TimeZone,
 			&i.ProhibitOverlap,
+			&i.Service,
+			&i.LaunchedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listServiceJobs = `-- name: ListServiceJobs :many
+SELECT j.namespace, j.name, j.version, j.stopped, j.updated_at,
+       j.crons, j.time_zone, j.prohibit_overlap, j.service, p.launched_at
+FROM jobs j
+LEFT JOIN periodic_launches p ON p.namespace = j.namespace AND p.name = j.name
+WHERE NOT j.stopped AND j.service
+ORDER BY j.namespace, j.name
+`
+
+type ListServiceJobsRow struct {
+	Namespace       string
+	Name            string
+	Version         int64
+	Stopped         bool
+	UpdatedAt       time.Time
+	Crons           []string
+	TimeZone        string
+	ProhibitOverlap bool
+	Service         bool
+	LaunchedAt      *time.Time
+}
+
+// Every service job in any namespace that is not stopped.
+func (q *Queries) ListServiceJobs(ctx context.Context) ([]ListServiceJobsRow, error) {
+	rows, err := q.db.Query(ctx, listServiceJobs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListServiceJobsRow{}
+	for rows.Next() {
+		var i ListServiceJobsRow
+		if err := rows.Scan(
+			&i.Namespace,
+			&i.Name,
+			&i.Version,
+			&i.Stopped,
+			&i.UpdatedAt,
+			&i.Crons,
+			&i.TimeZone,
+			&i.ProhibitOverlap,
+			&i.Service,
 			&i.LaunchedAt,
 		); err != nil {
 			return nil, err
@@ -333,15 +393,16 @@ func (q *Queries) ListPeriodicJobs(ctx context.Context) ([]ListPeriodicJobsRow, 
 }
 
 const pointJobAt = `-- name: PointJobAt :exec
-INSERT INTO jobs (namespace, name, version, stopped, updated_at, crons, time_zone, prohibit_overlap)
-VALUES ($1, $2, $3, FALSE, $4, $5, $6, $7)
+INSERT INTO jobs (namespace, name, version, stopped, updated_at, crons, time_zone, prohibit_overlap, service)
+VALUES ($1, $2, $3, FALSE, $4, $5, $6, $7, $8)
 ON CONFLICT (namespace, name) DO UPDATE SET
     version          = EXCLUDED.version,
     stopped          = FALSE,
     updated_at       = EXCLUDED.updated_at,
     crons            = EXCLUDED.crons,
     time_zone        = EXCLUDED.time_zone,
-    prohibit_overlap = EXCLUDED.prohibit_overlap
+    prohibit_overlap = EXCLUDED.prohibit_overlap,
+    service          = EXCLUDED.service
 `
 
 type PointJobAtParams struct {
@@ -352,9 +413,11 @@ type PointJobAtParams struct {
 	Crons           []string
 	TimeZone        string
 	ProhibitOverlap bool
+	Service         bool
 }
 
-// Makes version current with its schedule, and the job dispatchable again.
+// Makes version current with its schedule and type, and the job dispatchable
+// again.
 func (q *Queries) PointJobAt(ctx context.Context, arg PointJobAtParams) error {
 	_, err := q.db.Exec(ctx, pointJobAt,
 		arg.Namespace,
@@ -364,6 +427,7 @@ func (q *Queries) PointJobAt(ctx context.Context, arg PointJobAtParams) error {
 		arg.Crons,
 		arg.TimeZone,
 		arg.ProhibitOverlap,
+		arg.Service,
 	)
 	return err
 }

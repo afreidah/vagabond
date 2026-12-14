@@ -109,7 +109,8 @@ func (h *harness) serve(opts ...server.Option) *api.Client {
 	}
 
 	listener := testkit.Loopback(h.t)
-	srv := server.New(h.registry, led, h.store, h.store, h.store, nil, opts...)
+	stores := server.Stores{Executions: h.store, Jobs: h.store, Disabled: h.store, Deployments: h.store}
+	srv := server.New(h.registry, led, stores, nil, opts...)
 	done := make(chan error, 1)
 
 	go func() { done <- srv.ServeListener(ctx, listener, nil) }()

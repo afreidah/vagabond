@@ -30,14 +30,14 @@ import (
 // -------------------------------------------------------------------------
 
 // Register stores source as the job's next version when it differs from the
-// current one, with the schedule its periodic block gives, and reports the
-// job's version afterwards and whether it changed. Registering a stopped job
-// always makes a new version.
+// current one, with the schedule and type spec declares, and reports the job's
+// version afterwards and whether it changed. Registering a stopped job always
+// makes a new version.
 func (s *Store) Register(
-	ctx context.Context, namespace, name string, source []byte, periodic *job.Periodic, now time.Time,
+	ctx context.Context, namespace, name string, source []byte, spec *job.Job, now time.Time,
 ) (int64, bool, error) {
 	fingerprint := jobs.Fingerprint(source)
-	schedule := jobs.Schedule(periodic)
+	schedule := jobs.Schedule(spec.Periodic)
 
 	var (
 		version int64
@@ -72,7 +72,10 @@ func (s *Store) Register(
 			return fmt.Errorf("insert job %s version %d: %w", name, version, err)
 		}
 
-		point := db.PointJobAtParams{Namespace: namespace, Name: name, Version: version, UpdatedAt: now, Crons: []string{}}
+		point := db.PointJobAtParams{
+			Namespace: namespace, Name: name, Version: version, UpdatedAt: now, Crons: []string{},
+			Service: spec.IsService(),
+		}
 		if schedule != nil {
 			point.Crons, point.TimeZone, point.ProhibitOverlap = schedule.Crons, *schedule.TimeZone, *schedule.ProhibitOverlap
 		}
@@ -104,6 +107,16 @@ func (s *Store) PeriodicJobs(ctx context.Context) ([]*jobs.Job, error) {
 	rows, err := s.queries.ListPeriodicJobs(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list periodic jobs: %w", err)
+	}
+
+	return mapRows(rows, jobOf)
+}
+
+// ServiceJobs returns every service job in any namespace that is not stopped.
+func (s *Store) ServiceJobs(ctx context.Context) ([]*jobs.Job, error) {
+	rows, err := s.queries.ListServiceJobs(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list service jobs: %w", err)
 	}
 
 	return mapRows(rows, jobOf)
@@ -199,7 +212,7 @@ func (s *Store) Stop(ctx context.Context, namespace, name string, now time.Time)
 
 // jobRow is any row a job read selects, which all carry the same columns.
 type jobRow interface {
-	db.GetJobRow | db.ListJobsRow | db.ListPeriodicJobsRow
+	db.GetJobRow | db.ListJobsRow | db.ListPeriodicJobsRow | db.ListServiceJobsRow
 }
 
 // jobOf maps a job's row. Only a job with crons has a schedule, and only a
@@ -213,6 +226,7 @@ func jobOf[R jobRow](r *R) (*jobs.Job, error) {
 		Version:   row.Version,
 		Stopped:   row.Stopped,
 		Updated:   row.UpdatedAt,
+		Service:   row.Service,
 	}
 
 	if len(row.Crons) > 0 {

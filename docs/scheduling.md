@@ -1,16 +1,18 @@
 ---
 title: "Scheduling"
 seoTitle: "Scheduling: Admission Checks and Ranking"
-description: "How admission decides which providers can run a task, how ranking orders them by tier and score, and every reason code."
+description: "How admission decides which providers can run a task, how ranking orders them by tier and score, which providers a service is deployed to, and every reason code."
 weight: 310
 ---
 
-Scheduling places one task at a time in two steps. Admission runs 16 checks
+Scheduling places one task at a time in two steps. Admission runs 17 checks
 against every configured provider and splits them into candidates and
 rejections. Ranking scores the candidates, orders them by provider tier and
 score, and selects the first. `job plan`,
 `POST /v1/jobs/plan` and dispatch all run the same two steps; plan stops before
-reserving anything.
+reserving anything. A service is deployed to every candidate, and to the
+providers that may admit it later, rather than to the first alone
+([Services](#services)).
 
 ## Admission
 
@@ -38,7 +40,8 @@ seconds.
 **Task requirements** are read from the job file: `driver`, the `image` in the
 driver config, `resources.cpu` (millicores), `resources.memory` (MiB),
 `timeout`, `network`, `execution.architecture`, whether the task has a `vault`
-block, whether a template writes a file, and the job's `routing` block.
+block, whether a template writes a file, whether the task is a service, and
+the job's `routing` block.
 
 ### Checkers
 
@@ -57,11 +60,12 @@ Every checker runs against every provider, in this order.
 | 9 | network | mismatch | `network-unsupported` | `internet = true` without egress, or `private = true` without private networking |
 | 10 | vault | mismatch | `vault-unsupported` | The task has a `vault` block and the provider does not set `vault = true` |
 | 11 | files | mismatch | `files-unsupported` | A template sets `destination` and the provider places no files |
-| 12 | resources | mismatch | `resources-exceeded` | CPU or memory exceeds the provider's maximum |
-| 13 | duration | mismatch | `duration-exceeded` | `timeout` exceeds the provider's maximum duration |
-| 14 | attribute | mismatch | `attribute-unknown` | A constraint or affinity names an attribute Vagabond does not publish |
-| 15 | constraint | mismatch | `constraint-unmet` | A constraint evaluates false |
-| 16 | quota | capacity | `quota-exhausted` | The task does not fit a quota pool and the job will not pay |
+| 12 | service | mismatch | `service-unsupported` | The task is a service and the provider hosts none |
+| 13 | resources | mismatch | `resources-exceeded` | CPU or memory exceeds the provider's maximum |
+| 14 | duration | mismatch | `duration-exceeded` | `timeout` exceeds the provider's maximum duration |
+| 15 | attribute | mismatch | `attribute-unknown` | A constraint or affinity names an attribute Vagabond does not publish |
+| 16 | constraint | mismatch | `constraint-unmet` | A constraint evaluates false |
+| 17 | quota | capacity | `quota-exhausted` | The task does not fit a quota pool and the job will not pay |
 
 The first failing check sets the rejection's reason and detail. Later failures
 are recorded as codes only (`Also` in the API) and printed by
@@ -80,11 +84,12 @@ Per-check behavior:
   its snapshot is empty. A `containerd` or `firecracker` provider with no
   connected nodes running its executor is unhealthy.
 - **arch**: a task with no `architecture` passes everywhere.
-- **image**, **network**, **vault** and **files** are one check over
-  different features. Each compares what the task needs with what the
+- **image**, **network**, **vault**, **files** and **service** are one check
+  over different features. Each compares what the task needs with what the
   provider offers: `provider.arbitrary_images`; `provider.internet` and
-  `provider.private_network`; `provider.vault`; `provider.files`. The detail
-  names the first feature missing, internet before private networking.
+  `provider.private_network`; `provider.vault`; `provider.files`;
+  `provider.services`. The detail names the first feature missing, internet
+  before private networking.
 - **image**: a task with no image passes everywhere.
 - **network**: only an explicit `true` is a requirement. An absent value or
   `false` passes everywhere.
@@ -95,6 +100,10 @@ Per-check behavior:
 - **files**: a task whose templates set no `destination` passes everywhere.
   Only the `containerd` and `firecracker` pools place
   [files](job-specification.md#template-block).
+- **service**: a batch task passes everywhere. Only `containerd` and
+  `firecracker` nodes host a [service](job-specification.md#service-block):
+  every `firecracker` node, and a `containerd` node whose agent runs without
+  `-host-network`.
 - **resources**: a provider with no advertised maximum admits any size; a
   maximum of 0 admits nothing. A task that declares no CPU or memory is checked
   at the provider's default size where it publishes one (pools do), otherwise
@@ -124,6 +133,7 @@ placeholders filled from the task and the provider:
 | `network-unsupported` | `The task requires internet egress and this provider offers none.` or `The task requires private networking and this provider offers none.` |
 | `vault-unsupported` | `The task reads secrets from Vault, and this provider is not set to take them.` |
 | `files-unsupported` | `The task's templates write files, and this provider places none.` |
+| `service-unsupported` | `The task is a service, and this provider hosts none.` |
 | `resources-exceeded` | `The task asks for <n> millicores and this provider allows <max>.` or `The task asks for <n> MiB and this provider allows <max>.` A size taken from the provider's default reads `The task declares none and is sized at <n> ...` |
 | `duration-exceeded` | `The task's <timeout> timeout exceeds the <max> this provider allows.` |
 | `attribute-unknown` | `Nothing publishes "<attribute>". Provider attributes are <every published attribute>, and an operator's own meta lives under provider.meta.` |
@@ -169,7 +179,7 @@ it would not admit the job.
 ### Pools
 
 A [`containerd` or `firecracker`](agent.md#pools) provider is judged node by node. Each
-connected node in its pool runs all 16 checks as if it were the whole
+connected node in its pool runs all 17 checks as if it were the whole
 provider, with its own capability snapshot, `node.label.*` attributes and
 operator state, and the provider's allowlist, `enabled`, health, meta and
 quota.
@@ -223,6 +233,11 @@ unset or 0.
   it. Its usage still counts. See [Quotas](quotas.md).
 - A provider with no pools, or a task that charges none of its pools, always
   passes.
+- A service's task is charged one [block](quotas.md#blocks): a minute of
+  instance time for each of its `max_instances`, and
+  `concurrency * max_instances` requests. A provider without room for one is
+  rejected `quota-exhausted`, and the service is still deployed there
+  ([Services](#services)).
 
 ### Output ordering
 
@@ -348,6 +363,31 @@ rank the same.
 - The estimated cost is the selected provider's `estimated_cost`, which is 0
   for every provider and prints as `free`.
 
+### Services
+
+A [service](job-specification.md#service-block) job's task is admitted and
+ranked like any other, but no one provider is selected to run it. It is
+deployed to each of these providers once, in this order:
+
+1. Every candidate, in ranked order. A pool whose nodes rank one by one is
+   listed once, at its best node.
+2. Every provider rejected only for [transient reasons](#transient-reasons),
+   its first reason and every one in `Also`, in provider name order. These
+   take requests once their reasons clear.
+
+A provider in neither group has its deployment removed. Every server works
+this out every 5 seconds, and at once after a register or stop on that
+server.
+
+The proxy ranks the providers holding a ready deployment the same way, every
+2 seconds, and tries them in that order for each request. A provider rejected
+at that moment takes no requests: a disabled one, for example, or one whose
+pools have no room for a block until the usage snapshot shows room again.
+`headroom` is read for one block, so the provider with the most allowance
+left is tried first. A provider whose block the ledger refuses at the moment
+of a request is skipped for 15 seconds
+([Quotas: Services](quotas.md#services)).
+
 ## `job plan` output
 
 ```shell
@@ -371,8 +411,12 @@ After the table:
 - A selection: `Tiers: <mode>`, the tier mode the candidates were ordered
   under, then `Selected: <provider>` and `Estimated cost: free` (or the cost as
   a bare integer).
+- A service with a candidate: `Tiers: <mode>`, then `Deploys to: <providers,
+  comma-separated>` and `Requests go first to: <provider>`, in place of
+  `Selected` and `Estimated cost` ([Services](#services)).
 - No candidates: `No provider can run this task.`, plus the retryable line when
-  a rejection is transient.
+  a rejection is transient. A service is still deployed to the providers
+  rejected only for transient reasons.
 
 Exit status is 0 when every task has a selection and 1 otherwise. Full flag
 reference: [CLI](cli.md).
@@ -418,7 +462,7 @@ Assume this month's usage in the ledger is:
 
 | Provider | Pool | Limit | Used | Free |
 |---|---|---|---|---|
-| `ibm-code-engine` | `requests` | 100000 executions | 12000 | 88% |
+| `ibm-code-engine` | `invocations` | 100000 executions | 12000 | 88% |
 | `ibm-code-engine` | `cpu` | 100000 vCPU-seconds | 30000 | 70% |
 | `ibm-code-engine` | `compute` | 200000 GB-seconds | 140000 | 30% |
 | `gcp-cloud-run` | `cpu` | 180000 vCPU-seconds | 36000 | 80% |
@@ -489,6 +533,7 @@ despite its score of 15. Under `weighted` tiers `gcp-cloud-run` scores
 | `network-unsupported` | mismatch | no | The provider cannot satisfy the `network` block |
 | `vault-unsupported` | mismatch | no | The task has a `vault` block; the provider does not set `vault = true` |
 | `files-unsupported` | mismatch | no | A template writes a file; the provider places none |
+| `service-unsupported` | mismatch | no | The task is a service; the provider hosts none |
 | `resources-exceeded` | mismatch | no | The task asks for more CPU or memory than the provider offers |
 | `duration-exceeded` | mismatch | no | The task's `timeout` exceeds the provider's maximum |
 | `attribute-unknown` | mismatch | no | A constraint or affinity names an attribute Vagabond does not publish |

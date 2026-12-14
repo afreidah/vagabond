@@ -4,11 +4,17 @@ description: "Require a provider attribute with a constraint, which rejects the 
 weight: 50
 ---
 
+A `providers` list chooses providers by name. Constraints and affinities
+choose them by what they publish about themselves, so a job keeps working as
+providers are added. `static-analysis` needs neither, so this page uses small
+jobs of its own.
+
 A constraint is a requirement: a provider that fails it is rejected. An
 affinity is a preference: a provider that fails it stays a candidate and
-scores lower. Both test an attribute every provider publishes. The examples
-below test `provider.isolation`, which is `vm` for a provider running each
-task in a virtual machine of its own and `container` for one sharing a kernel.
+scores lower. Both go in the `routing` block and test an attribute every
+provider publishes. The examples below test `provider.isolation`, which is
+`vm` for a provider running each task in a virtual machine of its own and
+`container` for one sharing a kernel.
 
 ![Every provider is checked in four tiers: policy, availability, mismatch and capacity. A provider that fails a check is rejected with that check's reason code. The providers that pass every check are the candidates, which ranking scores to select one.](../../docs/assets/admission.svg)
 
@@ -81,8 +87,9 @@ Selected: gcp-cloud-run
 Estimated cost: free
 ```
 
-Every provider is admitted. A provider's score is the average of its quota
-score, 100 here since the task charges no pool, and its affinity score: 1 for
+Every provider is admitted. A provider's score is the average of its
+[quota score](resources-and-timeouts.md#step-3-see-what-it-charges), 100 here
+since the task charges no pool, and its affinity score: 1 for
 a provider matching every affinity, 0 for one matching none. The two
 `container` providers average 100 and 0 to 50, and rank below the `vm`
 provider in their tier.

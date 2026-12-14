@@ -170,15 +170,15 @@ func (c *ServerCommand) Run(args []string) int {
 
 	c.warnOpenAPI(cfg.Server.Address(), tlsConfig, len(cfg.Tokens) > 0)
 
-	agents, agentPair, err := agentListener(ctx, cfg.Server)
+	beside, agentPair, proxyPair, err := besideAPI(ctx, srv, cfg.Server)
 	if err != nil {
 		return c.Errorf("%s", err)
 	}
 
 	// A renewed certificate is presented from the next handshake on
-	onHangup(ctx, func() { srv.ReloadCertificates(ctx, apiPair, agentPair) }, apiPair, agentPair)
+	onHangup(ctx, func() { srv.ReloadCertificates(ctx, apiPair, agentPair, proxyPair) }, apiPair, agentPair, proxyPair)
 
-	if err := runServer(ctx, srv, agents, cfg.Server.Address(), tlsConfig); err != nil {
+	if err := runServer(ctx, srv, cfg.Server.Address(), tlsConfig, beside); err != nil {
 		return c.Errorf("%s", err)
 	}
 
@@ -205,29 +205,38 @@ func (c *ServerCommand) AutocompleteFlags() complete.Flags {
 	return completeFlags(c.flags(), nil)
 }
 
-// runServer serves the API on addr and agents on their listener until ctx
-// ends, and returns once both have stopped. Either stopping on its own stops
-// the other, so the server never answers while no agent can connect.
+// runServer serves the API on addr until ctx ends, with what beside serves,
+// the agents and the proxy, each under what its error is named, and returns
+// once all have stopped. Any stopping on its own stops the rest, so the
+// server never answers while no agent can connect.
 func runServer(
-	ctx context.Context, srv *server.Server, agents net.Listener, addr string, tlsConfig *tls.Config,
+	ctx context.Context, srv *server.Server, addr string, tlsConfig *tls.Config,
+	beside map[string]func(context.Context) error,
 ) error {
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
 
-	stopped := make(chan error, 1)
+	stopped := make(chan error, len(beside))
 
-	go func() {
-		stopped <- srv.ServeAgents(ctx, agents)
+	for what, serve := range beside {
+		go func() {
+			err := serve(ctx)
+			if err != nil {
+				err = fmt.Errorf("%s: %w", what, err)
+			}
 
-		stop()
-	}()
+			stopped <- err
+
+			stop()
+		}()
+	}
 
 	err := srv.Serve(ctx, addr, tlsConfig)
 
 	stop()
 
-	if agentsErr := <-stopped; agentsErr != nil {
-		err = errors.Join(err, fmt.Errorf("serving agents: %w", agentsErr))
+	for range beside {
+		err = errors.Join(err, <-stopped)
 	}
 
 	return err
@@ -326,7 +335,12 @@ func devServer(
 
 	opts = append(opts, secretOptions(vaultClient, memory.NewSigningKeys(), tel)...)
 
-	return server.New(reg, led, memory.NewExecutions(), memory.NewJobs(), memory.NewDisabled(), tel, opts...), nil
+	stores := server.Stores{
+		Executions: memory.NewExecutions(), Jobs: memory.NewJobs(),
+		Disabled: memory.NewDisabled(), Deployments: memory.NewDeployments(),
+	}
+
+	return server.New(reg, led, stores, tel, opts...), nil
 }
 
 // storeServer connects to the store, migrates it, and builds a server over it
@@ -361,12 +375,43 @@ func storeServer(
 
 	opts = append(opts, secretOptions(vaultClient, db, tel)...)
 
-	return server.New(reg, led, db, db, db, tel, opts...), db.Close, nil
+	stores := server.Stores{Executions: db, Jobs: db, Disabled: db, Deployments: db}
+
+	return server.New(reg, led, stores, tel, opts...), db.Close, nil
 }
 
 // -------------------------------------------------------------------------
 // LISTENERS
 // -------------------------------------------------------------------------
+
+// besideAPI opens the agent listener and, with a proxy block, the proxy's, and
+// returns what runServer serves beside the API, named, with the Pairs that
+// reload the agent and proxy certificates.
+func besideAPI(
+	ctx context.Context, srv *server.Server, block *config.ServerBlock,
+) (map[string]func(context.Context) error, *tlsconfig.Pair, *tlsconfig.Pair, error) {
+	agents, agentPair, err := agentListener(ctx, block)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+
+	beside := map[string]func(context.Context) error{
+		"serving agents": func(ctx context.Context) error { return srv.ServeAgents(ctx, agents) },
+	}
+
+	services, proxyTLS, proxyPair, err := proxyListener(ctx, block)
+	if err != nil {
+		return nil, nil, nil, errors.Join(err, agents.Close())
+	}
+
+	if services != nil {
+		beside["serving services"] = func(ctx context.Context) error {
+			return srv.ServeProxy(ctx, services, block.Proxy.Domain, proxyTLS)
+		}
+	}
+
+	return beside, agentPair, proxyPair, nil
+}
 
 // agentListener listens for agents over mutual TLS with agent_tls, with the
 // Pair that reloads its certificate, or in plain TCP only on loopback, since
@@ -403,6 +448,40 @@ func agentListener(ctx context.Context, block *config.ServerBlock) (net.Listener
 	}
 
 	return listener, pair, nil
+}
+
+// proxyListener listens where the server block's proxy block says, with the
+// TLS its tls block gives and the Pair that reloads its certificate; nothing
+// at all without a proxy block.
+func proxyListener(
+	ctx context.Context, block *config.ServerBlock,
+) (net.Listener, *tls.Config, *tlsconfig.Pair, error) {
+	if block == nil || block.Proxy == nil {
+		return nil, nil, nil, nil
+	}
+
+	var (
+		tlsConfig *tls.Config
+		pair      *tlsconfig.Pair
+	)
+
+	if t := block.Proxy.TLS; t != nil {
+		var err error
+		if tlsConfig, pair, err = tlsconfig.Server(t.Cert, t.Key, "", tls.NoClientCert); err != nil {
+			return nil, nil, nil, err
+		}
+	}
+
+	var lc net.ListenConfig
+
+	addr := block.Proxy.Address()
+
+	listener, err := lc.Listen(ctx, "tcp", addr)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("listening for services' requests on %s: %w", addr, err)
+	}
+
+	return listener, tlsConfig, pair, nil
 }
 
 // loopback reports whether addr only accepts connections from this machine.

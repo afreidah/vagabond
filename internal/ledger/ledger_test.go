@@ -112,7 +112,7 @@ func onStore(t *testing.T, at time.Time, store Store) *Ledger {
 }
 
 // reserve charges e to provider in ns, failing the test on any error.
-func reserve(t *testing.T, l *Ledger, id execution.ID, provider string, e quota.Execution) {
+func reserve(t *testing.T, l *Ledger, id execution.ID, provider string, e quota.Usage) {
 	t.Helper()
 
 	if err := l.Reserve(t.Context(), id, ns, provider, e, false); err != nil {
@@ -121,7 +121,7 @@ func reserve(t *testing.T, l *Ledger, id execution.ID, provider string, e quota.
 }
 
 // settle settles id at actual on provider in ns, failing the test on any error.
-func settle(t *testing.T, l *Ledger, id execution.ID, provider string, actual quota.Execution) {
+func settle(t *testing.T, l *Ledger, id execution.ID, provider string, actual quota.Usage) {
 	t.Helper()
 
 	if err := l.Settle(t.Context(), id, ns, provider, actual); err != nil {
@@ -164,7 +164,7 @@ func TestNew_FailsWhenTheStoreCannotBeRead(t *testing.T) {
 func TestReserve_ChargesEveryPoolTheExecutionTouches(t *testing.T) {
 	l, _ := newLedger(t, midSeptember, nil)
 
-	reserve(t, l, testkit.NewID(t), "fn", quota.Execution{Memory: 1024, Duration: 10 * time.Second})
+	reserve(t, l, testkit.NewID(t), "fn", quota.Usage{Memory: 1024, Duration: 10 * time.Second})
 
 	usage := total(l, "fn")
 
@@ -181,7 +181,7 @@ func TestReserve_ChargesEveryPoolTheExecutionTouches(t *testing.T) {
 func TestReserve_RefusedChargesNothing(t *testing.T) {
 	l, _ := newLedger(t, midSeptember, Usage{fnCompute: 400_000 * gbSeconds})
 
-	err := l.Reserve(t.Context(), testkit.NewID(t), ns, "fn", quota.Execution{Memory: 1024, Duration: 10 * time.Second}, false)
+	err := l.Reserve(t.Context(), testkit.NewID(t), ns, "fn", quota.Usage{Memory: 1024, Duration: 10 * time.Second}, false)
 
 	refusal, ok := errors.AsType[*Refusal](err)
 	if !ok {
@@ -203,7 +203,7 @@ func TestReserve_PayingJobGoesPastTheLimit(t *testing.T) {
 	spent := int64(400_000 * gbSeconds)
 	l, _ := newLedger(t, midSeptember, Usage{fnCompute: spent})
 
-	if err := l.Reserve(t.Context(), testkit.NewID(t), ns, "fn", quota.Execution{Memory: 1024, Duration: 10 * time.Second}, true); err != nil {
+	if err := l.Reserve(t.Context(), testkit.NewID(t), ns, "fn", quota.Usage{Memory: 1024, Duration: 10 * time.Second}, true); err != nil {
 		t.Fatalf("Reserve() for a paying job = %v, want it charged", err)
 	}
 
@@ -217,13 +217,13 @@ func TestReserve_PayingJobGoesPastTheLimit(t *testing.T) {
 func TestReserve_IgnoresPoolsTheExecutionMisses(t *testing.T) {
 	l, _ := newLedger(t, midSeptember, Usage{fnCompute: 400_000 * gbSeconds})
 
-	reserve(t, l, testkit.NewID(t), "fn", quota.Execution{Memory: 1024})
+	reserve(t, l, testkit.NewID(t), "fn", quota.Usage{Memory: 1024})
 }
 
 // A provider with no budgets, or none configured at all, reserves without error.
 func TestReserve_ProvidersWithNothingToEnforce(t *testing.T) {
 	l, _ := newLedger(t, midSeptember, nil)
-	task := quota.Execution{Memory: 8192, Duration: time.Hour}
+	task := quota.Usage{Memory: 8192, Duration: time.Hour}
 
 	for _, provider := range []string{"unlimited", "never-configured"} {
 		t.Run(provider, func(t *testing.T) {
@@ -239,9 +239,9 @@ func TestReserve_RefusedByAChargeTheSnapshotMissed(t *testing.T) {
 	first := onStore(t, midSeptember, store)
 	second := onStore(t, midSeptember, store)
 
-	reserve(t, first, testkit.NewID(t), "fn", quota.Execution{Memory: 1024, Duration: 10 * time.Second})
+	reserve(t, first, testkit.NewID(t), "fn", quota.Usage{Memory: 1024, Duration: 10 * time.Second})
 
-	err := second.Reserve(t.Context(), testkit.NewID(t), ns, "fn", quota.Execution{Memory: 1024, Duration: 10 * time.Second}, false)
+	err := second.Reserve(t.Context(), testkit.NewID(t), ns, "fn", quota.Usage{Memory: 1024, Duration: 10 * time.Second}, false)
 
 	if _, ok := errors.AsType[*Refusal](err); !ok {
 		t.Errorf("Reserve() = %v, want a refusal from the other ledger's charge", err)
@@ -258,8 +258,8 @@ func TestSettle_CorrectsDownToActual(t *testing.T) {
 	l, _ := newLedger(t, midSeptember, nil)
 	id := testkit.NewID(t)
 
-	reserve(t, l, id, "fn", quota.Execution{Memory: 1024, Duration: 15 * time.Minute})
-	settle(t, l, id, "fn", quota.Execution{Memory: 1024, Duration: 10 * time.Second})
+	reserve(t, l, id, "fn", quota.Usage{Memory: 1024, Duration: 15 * time.Minute})
+	settle(t, l, id, "fn", quota.Usage{Memory: 1024, Duration: 10 * time.Second})
 
 	usage := total(l, "fn")
 
@@ -278,13 +278,13 @@ func TestSettle_ChargesAPoolTheReservationMissed(t *testing.T) {
 	l, _ := newLedger(t, midSeptember, nil)
 	id := testkit.NewID(t)
 
-	reserve(t, l, id, "fn", quota.Execution{Memory: 1024})
+	reserve(t, l, id, "fn", quota.Usage{Memory: 1024})
 
 	if got := total(l, "fn")["compute"]; got != 0 {
 		t.Fatalf("compute = %d before settling, want 0", got)
 	}
 
-	settle(t, l, id, "fn", quota.Execution{Memory: 1024, Duration: 10 * time.Second})
+	settle(t, l, id, "fn", quota.Usage{Memory: 1024, Duration: 10 * time.Second})
 
 	if got := total(l, "fn")["compute"]; got != 10*gbSeconds {
 		t.Errorf("compute = %d, want %d", got, 10*gbSeconds)
@@ -297,10 +297,10 @@ func TestSettle_ChargesThePeriodItWasReservedIn(t *testing.T) {
 	l, store := newLedger(t, lastOfMonth, nil)
 	id := testkit.NewID(t)
 
-	reserve(t, l, id, "fn", quota.Execution{Memory: 1024, Duration: 15 * time.Minute})
+	reserve(t, l, id, "fn", quota.Usage{Memory: 1024, Duration: 15 * time.Minute})
 
 	l.now = func() time.Time { return firstOfNext }
-	settle(t, l, id, "fn", quota.Execution{Memory: 1024, Duration: 10 * time.Second})
+	settle(t, l, id, "fn", quota.Usage{Memory: 1024, Duration: 10 * time.Second})
 
 	if got := store.used[fnCompute]; got != 10*gbSeconds {
 		t.Errorf("september compute = %d, want %d", got, 10*gbSeconds)
@@ -316,9 +316,9 @@ func TestSettle_ChargesThePeriodItWasReservedIn(t *testing.T) {
 func TestSettle_IsIdempotent(t *testing.T) {
 	l, _ := newLedger(t, midSeptember, nil)
 	id := testkit.NewID(t)
-	actual := quota.Execution{Memory: 1024, Duration: 10 * time.Second}
+	actual := quota.Usage{Memory: 1024, Duration: 10 * time.Second}
 
-	reserve(t, l, id, "fn", quota.Execution{Memory: 1024, Duration: 15 * time.Minute})
+	reserve(t, l, id, "fn", quota.Usage{Memory: 1024, Duration: 15 * time.Minute})
 	settle(t, l, id, "fn", actual)
 	settle(t, l, id, "fn", actual)
 
@@ -333,12 +333,12 @@ func TestSettle_ClearsAReservationOnceThePoolsAreGone(t *testing.T) {
 	l, store := newLedger(t, midSeptember, nil)
 	id := testkit.NewID(t)
 
-	reserve(t, l, id, "fn", quota.Execution{Memory: 1024, Duration: 15 * time.Minute})
+	reserve(t, l, id, "fn", quota.Usage{Memory: 1024, Duration: 15 * time.Minute})
 
 	unpooled := onStore(t, midSeptember, store)
 	unpooled.budgets = quota.Budgets{}
 
-	settle(t, unpooled, id, "fn", quota.Execution{Memory: 1024, Duration: 10 * time.Second})
+	settle(t, unpooled, id, "fn", quota.Usage{Memory: 1024, Duration: 10 * time.Second})
 
 	if reserved, err := store.Reserved(t.Context(), id); err != nil || reserved {
 		t.Errorf("Reserved() = %t, %v after settling, want false", reserved, err)
@@ -349,7 +349,7 @@ func TestSettle_ClearsAReservationOnceThePoolsAreGone(t *testing.T) {
 func TestSettle_UnknownExecutionIsNoOp(t *testing.T) {
 	l, store := newLedger(t, midSeptember, nil)
 
-	settle(t, l, testkit.NewID(t), "fn", quota.Execution{Memory: 1024, Duration: time.Hour})
+	settle(t, l, testkit.NewID(t), "fn", quota.Usage{Memory: 1024, Duration: time.Hour})
 
 	if got := len(store.used); got != 0 {
 		t.Errorf("store holds %d counters after settling nothing", got)
@@ -361,7 +361,7 @@ func TestSettle_UnknownExecutionIsNoOp(t *testing.T) {
 func TestUnsettledExecutionStaysCharged(t *testing.T) {
 	l, _ := newLedger(t, midSeptember, nil)
 
-	reserve(t, l, testkit.NewID(t), "fn", quota.Execution{Memory: 1024, Duration: 15 * time.Minute})
+	reserve(t, l, testkit.NewID(t), "fn", quota.Usage{Memory: 1024, Duration: 15 * time.Minute})
 
 	want := int64(900 * gbSeconds) // 15 minutes at one gibibyte
 
@@ -375,7 +375,7 @@ func TestUnsettledExecutionStaysCharged(t *testing.T) {
 // -------------------------------------------------------------------------
 
 // tenGBSeconds is an execution charging ten GB-seconds of compute.
-var tenGBSeconds = quota.Execution{Memory: 1024, Duration: 10 * time.Second}
+var tenGBSeconds = quota.Usage{Memory: 1024, Duration: 10 * time.Second}
 
 // A namespace's share is charged alongside the provider's total.
 func TestReserve_ChargesTheTotalAndTheShare(t *testing.T) {
@@ -435,7 +435,7 @@ func TestSettle_CorrectsTheShareToo(t *testing.T) {
 	l, _ := newLedger(t, midSeptember, nil)
 	id := testkit.NewID(t)
 
-	if err := l.Reserve(t.Context(), id, "ci", "fn", quota.Execution{Memory: 1024, Duration: 15 * time.Minute}, false); err != nil {
+	if err := l.Reserve(t.Context(), id, "ci", "fn", quota.Usage{Memory: 1024, Duration: 15 * time.Minute}, false); err != nil {
 		t.Fatalf("Reserve() = %v", err)
 	}
 
@@ -468,7 +468,7 @@ func TestDrop_ChargesNothing(t *testing.T) {
 	l, store := newLedger(t, midSeptember, nil)
 	id := testkit.NewID(t)
 
-	reserve(t, l, id, "container", quota.Execution{CPU: 1000, Memory: 512, Duration: 15 * time.Minute})
+	reserve(t, l, id, "container", quota.Usage{CPU: 1000, Memory: 512, Duration: 15 * time.Minute})
 
 	if err := l.Drop(t.Context(), id); err != nil {
 		t.Fatalf("Drop() = %v", err)
@@ -509,7 +509,7 @@ func reaped(t *testing.T, orphaned bool) (*Ledger, *Memory, int) {
 
 	l, store := newLedger(t, midSeptember.Add(-StaleAfter-time.Minute), nil)
 
-	reserve(t, l, testkit.NewID(t), "container", quota.Execution{CPU: 1000, Memory: 512, Duration: 15 * time.Minute})
+	reserve(t, l, testkit.NewID(t), "container", quota.Usage{CPU: 1000, Memory: 512, Duration: 15 * time.Minute})
 
 	l.now = func() time.Time { return midSeptember }
 
@@ -556,7 +556,7 @@ func TestReap_DropsAnOrphanAtNothing(t *testing.T) {
 func TestReap_SkipsRecentReservations(t *testing.T) {
 	l, _ := newLedger(t, midSeptember, nil)
 
-	reserve(t, l, testkit.NewID(t), "fn", quota.Execution{Memory: 1024, Duration: time.Minute})
+	reserve(t, l, testkit.NewID(t), "fn", quota.Usage{Memory: 1024, Duration: time.Minute})
 
 	asked := false
 
@@ -583,7 +583,7 @@ func TestReap_SkipsRecentReservations(t *testing.T) {
 func TestRefusal_ErrorReportsNaturalUnits(t *testing.T) {
 	l, _ := newLedger(t, midSeptember, Usage{fnCompute: 399_995 * gbSeconds})
 
-	err := l.Reserve(t.Context(), testkit.NewID(t), ns, "fn", quota.Execution{Memory: 1024, Duration: 10 * time.Second}, false)
+	err := l.Reserve(t.Context(), testkit.NewID(t), ns, "fn", quota.Usage{Memory: 1024, Duration: 10 * time.Second}, false)
 	if err == nil {
 		t.Fatal("Reserve() admitted an execution with no room")
 	}
@@ -600,7 +600,7 @@ func TestRefusal_ErrorReportsNaturalUnits(t *testing.T) {
 func TestRefusal_ErrorFloorsWhatIsLeftAtZero(t *testing.T) {
 	l, _ := newLedger(t, midSeptember, Usage{fnCompute: 400_100 * gbSeconds})
 
-	err := l.Reserve(t.Context(), testkit.NewID(t), ns, "fn", quota.Execution{Memory: 1024, Duration: 10 * time.Second}, false)
+	err := l.Reserve(t.Context(), testkit.NewID(t), ns, "fn", quota.Usage{Memory: 1024, Duration: 10 * time.Second}, false)
 	if err == nil {
 		t.Fatal("Reserve() admitted an execution past the limit")
 	}
@@ -637,7 +637,7 @@ func TestReserve_ConcurrentReservationsStopAtTheLimit(t *testing.T) {
 				return
 			}
 
-			if l.Reserve(t.Context(), id, ns, "fn", quota.Execution{Memory: 128, Duration: time.Second}, false) == nil {
+			if l.Reserve(t.Context(), id, ns, "fn", quota.Usage{Memory: 128, Duration: time.Second}, false) == nil {
 				mu.Lock()
 				admitted++
 				mu.Unlock()

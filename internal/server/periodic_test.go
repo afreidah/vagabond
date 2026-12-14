@@ -126,7 +126,10 @@ func periodicServer(
 	reg, led := fixtures(t)
 	log := &logged{messages: make(map[string]int)}
 
-	s := New(reg, led, executions, store, memory.NewDisabled(), telemetry.Of(slog.New(log), nil), WithOwner(owner))
+	stores := memoryStores()
+	stores.Executions, stores.Jobs = executions, store
+
+	s := New(reg, led, stores, telemetry.Of(slog.New(log), nil), WithOwner(owner))
 	s.now = func() time.Time { return now }
 
 	return s, log
@@ -157,7 +160,7 @@ func registerAt(t *testing.T, store *memory.Jobs, source string, now time.Time) 
 
 	j := &parsed.Spec.Jobs[0]
 
-	if _, _, err := store.Register(t.Context(), "default", j.Name, []byte(source), j.Periodic, now); err != nil {
+	if _, _, err := store.Register(t.Context(), "default", j.Name, []byte(source), j, now); err != nil {
 		t.Fatalf("Register() = %v", err)
 	}
 }
@@ -254,7 +257,7 @@ func TestLaunchDue_OneFailureDoesNotHoldUpOthers(t *testing.T) {
 	store := memory.NewJobs()
 	registerAt(t, store, minutelyJob, registeredAt)
 
-	broken := &job.Periodic{Crons: []string{"* * * * *"}}
+	broken := &job.Job{Periodic: &job.Periodic{Crons: []string{"* * * * *"}}}
 	if _, _, err := store.Register(t.Context(), "default", "broken", []byte(`job "broken" {}`), broken, registeredAt); err != nil {
 		t.Fatalf("Register(broken) = %v", err)
 	}

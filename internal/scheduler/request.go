@@ -32,7 +32,7 @@ type Request struct {
 	Task        *job.Task
 	Routing     *job.Routing
 	Image       string
-	Execution   quota.Execution
+	Execution   quota.Usage
 	ServerTiers job.TierMode
 }
 
@@ -56,11 +56,16 @@ func NewRequest(task *job.Task, routing *job.Routing, tiers job.TierMode) (*Requ
 
 // executionOf reads what the task declared, which is all a charge may rest on
 // before anything runs. An unparseable timeout counts as none, since jobspec
-// validation reports it.
-func executionOf(task *job.Task) quota.Execution {
+// validation reports it. A service's task is charged one block, what the
+// proxy reserves before a provider takes its requests.
+func executionOf(task *job.Task) quota.Usage {
+	if task.Service != nil {
+		return plugin.ServiceBlock(task)
+	}
+
 	size := plugin.Declared(task)
 
-	return quota.Execution{CPU: size.CPU, Memory: size.Memory, Duration: task.Timeout.StdOr(0)}
+	return quota.Usage{CPU: size.CPU, Memory: size.Memory, Duration: task.Timeout.StdOr(0)}
 }
 
 // -------------------------------------------------------------------------

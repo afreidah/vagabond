@@ -235,7 +235,10 @@ func followed(t *testing.T, store serverExecutions, mem *memory.Executions) (*Se
 	t.Helper()
 
 	reg, led := fixtures(t)
-	s := New(reg, led, store, memory.NewJobs(), memory.NewDisabled(), nil)
+	stores := memoryStores()
+	stores.Executions = store
+
+	s := New(reg, led, stores, nil)
 	s.followPoll = 10 * time.Millisecond
 
 	d := dispatched(t, mem)
@@ -393,8 +396,7 @@ func TestServeListener_ShutdownEndsFollows(t *testing.T) {
 	listener := testkit.Loopback(t)
 
 	reg, led := fixtures(t)
-	srv := New(reg, led, memory.NewExecutions(), memory.NewJobs(),
-		memory.NewDisabled(), nil)
+	srv := New(reg, led, memoryStores(), nil)
 
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)

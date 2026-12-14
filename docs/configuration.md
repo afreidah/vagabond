@@ -1,7 +1,7 @@
 ---
 title: "Configuration"
 seoTitle: "Server Configuration Reference"
-description: "Syntax reference for the server configuration: discovery, providers, tiers, credentials, quota pools, namespaces, API tokens, scheduling, the server block, Vault and the store."
+description: "Syntax reference for the server configuration: discovery, providers, tiers, credentials, quota pools, namespaces, API tokens, scheduling, the server block and its service proxy, Vault and the store."
 weight: 410
 ---
 
@@ -128,8 +128,9 @@ Configuration is read at startup only. `SIGINT` and `SIGTERM` stop the
 server; restart it to apply a change. Credentials are also resolved once at
 startup (see [`credentials` block](#credentials-block)).
 
-`SIGHUP` reads the [`tls`](#tls-block) and [`agent_tls`](#agent_tls-block)
-certificates and keys again, so a renewal needs no restart:
+`SIGHUP` reads the [`tls`](#tls-block), [`agent_tls`](#agent_tls-block) and
+[`proxy`](#proxy-block) `tls` certificates and keys again, so a renewal needs
+no restart:
 
 - Open connections keep their sessions; the next handshake presents the new
   pair.
@@ -141,8 +142,8 @@ certificates and keys again, so a renewal needs no restart:
   is counted as the `certificates` upkeep task
   ([Telemetry](telemetry.md#upkeep)).
 - A `ca` is read at startup only.
-- A server with neither block does not catch `SIGHUP`, and the signal stops
-  it.
+- A server with none of the three blocks does not catch `SIGHUP`, and the
+  signal stops it.
 - Under Nomad, render the certificate and key with `change_mode = "signal"`
   and `change_signal = "SIGHUP"`.
 
@@ -173,7 +174,7 @@ provider "aws-lambda" {
     region = "us-east-1"
   }
 
-  pool "requests" {    # usage budgets, repeatable
+  pool "invocations" { # usage budgets, repeatable
     meter  = "executions"
     limit  = 1000000
     period = "monthly"
@@ -276,8 +277,8 @@ provider "aws-lambda" {
 | `code-engine` | [IBM Code Engine Jobs](providers/code-engine.md) | required: `region`, `project_id`; optional: `image_secret` | required: IAM API key |
 | `lambda` | [AWS Lambda](providers/lambda.md) | required: `region` | optional: `credential_process` JSON; without it, the AWS SDK default chain |
 | `oci-functions` | [OCI Functions](providers/oci-functions.md) | required: `region`, `tenancy`, `user`, `fingerprint` | required: the API key's PEM private key |
-| `containerd` | Containers on the [agent](agent.md#pools) nodes connected to this server that joined its pool | optional: `pool`, `placement` | resolved, unused |
-| `firecracker` | Firecracker microVMs on the agent nodes that joined its pool and run [vagabond-firecracker](firecracker.md) | optional: `pool`, `placement` | resolved, unused |
+| `containerd` | Containers on the [agent](agent.md#pools) nodes connected to this server that joined its pool | optional: `pool`, `placement`, `idle` | resolved, unused |
+| `firecracker` | Firecracker microVMs on the agent nodes that joined its pool and run [vagabond-firecracker](firecracker.md) | optional: `pool`, `placement`, `idle` | resolved, unused |
 | `fake-container` | In-memory container provider | ignored | resolved, unused |
 | `fake-function` | In-memory function provider | ignored | resolved, unused |
 | `fake-worker` | In-memory worker provider | ignored | resolved, unused |
@@ -303,6 +304,7 @@ provider "homelab" {
   config {
     pool      = "homelab"   # default: the label
     placement = "spread"    # default; or "pack"
+    idle      = "5m"        # default
   }
 
   meta {
@@ -315,10 +317,22 @@ provider "homelab" {
 |---|---|---|
 | `pool` | the label | The agents it draws on, those started with `-pool <pool>` |
 | `placement` | `spread` | Order of its nodes among equally scored candidates: `spread` most free memory first, `pack` least |
+| `idle` | `5m` | How long a [service](job-specification.md#service-block)'s instance may go without a request before its agent stops it, as a duration |
 
 - Only `vagabond server` can build one. Elsewhere it is `Agent nodes without
   a server`.
 - `placement` other than `spread` or `pack` is `Unknown placement`.
+- `idle` that is not a duration, or is zero or negative, is `Invalid idle`:
+  `Provider "homelab" sets idle to "0s"; give a positive duration such as
+  "5m".`
+- The agent checks for idle instances each time it reports its workloads, at
+  least every 10 seconds, so an instance can run up to that much past its
+  `idle`. The proxy charges an instance's time until its `idle` has passed
+  after its last request ([Quotas: Services](quotas.md#services)).
+- A node hosts a service's instances when its executor can reach them at an
+  address of their own: every `firecracker` node, and a `containerd` node
+  whose agent runs without `-host-network`. Each node publishes it as
+  `provider.services`; admission rejects the rest with `service-unsupported`.
 - `enabled`, `meta` and `pool` quota blocks apply to the provider as a whole.
 - Its capabilities are read from the connected nodes on every plan, not on the
   one-minute refresh, so a node that joins is schedulable at once.
@@ -499,9 +513,13 @@ pool "compute" {
 | Meter | Unit | Charge per execution |
 |---|---|---|
 | `executions` | executions | 1 |
+| `requests` | requests | 0; counts each request a [service](job-specification.md#service-block) answered |
 | `gb_seconds` | GB-seconds | declared memory * declared timeout |
 | `cpu_seconds` | vCPU-seconds | declared CPU * declared timeout |
 | `seconds` | seconds | declared timeout |
+
+A service is never charged on `executions`; it is charged its requests and
+its instance time ([Quotas: Services](quotas.md#services)).
 
 | Period | Resets |
 |---|---|
@@ -513,10 +531,10 @@ Validation, per owner (a provider, or one namespace's share of a provider):
 | Condition | Diagnostic detail |
 |---|---|
 | Attribute missing | `Missing required argument` |
-| Two pools with the same label | `Provider "x" pool "p" is declared twice. ...` |
-| Unknown meter | `... meters "gb_hours", which is not something Vagabond counts. Known meters are executions, gb_seconds, cpu_seconds, seconds.` |
-| Unknown period | `... resets "weekly". Known periods are daily, monthly.` |
-| `limit` zero or negative | `... has a limit of 0. A pool exists to refuse an execution, so its limit must be positive.` |
+| Two pools with the same label | `Provider "x" pool "p" is declared twice; ...` |
+| Unknown meter | `... meters "gb_hours", which is not something Vagabond counts; known meters are executions, requests, gb_seconds, cpu_seconds, seconds.` |
+| Unknown period | `... resets "weekly"; known periods are daily, monthly.` |
+| `limit` zero or negative | `... has a limit of 0; a pool exists to refuse an execution, so its limit must be positive.` |
 | `limit` fractional | HCL decode error; limits are whole numbers |
 
 All carry the summary `Invalid quota pool`. No attribute has a default and no
@@ -674,8 +692,8 @@ scheduling {
 ## `server` block
 
 Where `vagabond server` listens, how much execution output and history it
-keeps, and the Vault its tasks read secrets from. Omitting the block uses
-every default.
+keeps, where it takes requests for services, and the Vault its tasks read
+secrets from. Omitting the block uses every default.
 
 ```hcl
 server {
@@ -698,6 +716,10 @@ server {
     ca   = "/etc/vagabond/agents/ca.pem"
   }
 
+  proxy {                       # requests for services
+    domain = "svc.example.com"
+  }
+
   vault {                       # where tasks read secrets
     address = "https://vault.internal:8200"
   }
@@ -713,6 +735,7 @@ server {
 | `execution_retention` | duration | no | `"720h"` | How long a done dispatch, its executions and any output they still have are kept after the dispatch is done, above zero. A dispatch is done once every execution has ended and released its quota; one still running or releasing is never deleted ([Garbage collection](background-services.md#garbage-collection)) |
 | `tls` | block | no | plain HTTP | Certificate for the API, and the CA client certificates must chain to |
 | `agent_tls` | block | when `agent_bind` is not loopback | plain TCP | Mutual TLS for agents |
+| `proxy` | block | no | none: no service answers | Where requests for services are taken; [`proxy` block](#proxy-block) |
 | `vault` | block | no | none: no task reads Vault | [`vault` block](#vault-block) |
 
 The store's output grows to at most executions ended per day, times
@@ -722,8 +745,9 @@ than the ceiling. Records are a few hundred bytes each, kept for the days in
 a day. An `execution_retention` shorter than `log_retention` deletes output
 with its record, at the shorter of the two.
 
-`tls` and `agent_tls` take the same attributes. A `ca` is a PEM file of one or more CA
-certificates, or a directory of them. Both listeners require TLS 1.3. Use a
+`tls` and `agent_tls` take the same attributes, and the proxy's `tls` the same
+without `ca`. A `ca` is a PEM file of one or more CA
+certificates, or a directory of them. Every listener requires TLS 1.3. Use a
 different CA for each: the agent listener registers a node under any
 certificate its CA signed, and the API accepts any certificate its CA signed.
 See [Deployment](deployment.md#network-exposure).
@@ -774,6 +798,57 @@ must present a certificate `ca` signed.
   address or DNS name), or agents set `-tls-server-name`.
 - Loaded at startup. A handshake not finished within 10 seconds is dropped.
   Generating the certificates: [agent](agent.md#certificates).
+
+### `proxy` block
+
+Where the server takes HTTP requests for [services](services.md), sending
+each to a provider hosting the service
+([Job specification: `service` block](job-specification.md#service-block)).
+
+```hcl
+server {
+  proxy {
+    bind   = "0.0.0.0:4750"      # the default
+    domain = "svc.example.com"   # every service at <job>.<namespace>.svc.example.com
+
+    tls {
+      cert = "/etc/vagabond/tls/proxy.crt"
+      key  = "/etc/vagabond/tls/proxy.key"
+    }
+  }
+}
+```
+
+| Name | Type | Required | Default | Description |
+|---|---|---|---|---|
+| `bind` | string | no | `0.0.0.0:4750` | `host:port` the proxy listens on |
+| `domain` | string | no | none | Names every service `<job>.<namespace>.<domain>`, beside the hostnames it declares |
+| `tls` | block | no | plain HTTP | The `cert` and `key` the proxy presents, as in the [`tls` block](#tls-block), without `ca` |
+
+| Configuration | Result |
+|---|---|
+| No `proxy` block | No proxy listener. Services are still deployed, and nothing answers at their hostnames |
+| No `domain` | A service answers only at the `hostnames` it declares |
+| No `tls` | Plain HTTP, for a load balancer in front to end TLS |
+
+- The proxy's default listens on every interface, unlike the server block's
+  `bind` and `agent_bind`. A `token` service checks each caller's token; a
+  `public` one answers anyone who reaches the address.
+- The proxy asks callers for no client certificate, so a `ca` in its `tls`
+  block is `Unused proxy CA`.
+- The pair loads at startup, a bad one failing with `loading the certificate
+  <cert>: ...`, and `SIGHUP` reads it again ([Reloading](#reloading)).
+- A wildcard certificate matches one label, so `*.svc.example.com` does not
+  cover `thumbnailer.default.svc.example.com`. Name each namespace, as
+  `*.default.svc.example.com`.
+- Without [`token` blocks](#token-block) the server holds no token, so a
+  `token` service answers every request 401.
+- A request reaches the service with its `Host` unchanged, and with
+  `X-Forwarded-For`, `X-Forwarded-Host` and `X-Forwarded-Proto` set.
+- Routes are built again from the store every 2 seconds, so a deployment
+  takes requests within 2 seconds of being ready.
+- Each server's proxy starts and reaches instances only on the agent nodes
+  connected to that server, and charges only the requests it handled.
 
 ### `vault` block
 
@@ -931,7 +1006,7 @@ Configuration is decoded with the same HCL machinery job files use.
 Duplicate provider
   Two providers are named "aws-lambda". The name is what a job's provider list refers to, so it must identify one.
 Invalid quota pool
-  Provider "aws-lambda" pool "compute" meters "gb_hours", which is not something Vagabond counts. Known meters are executions, gb_seconds, cpu_seconds, seconds.
+  Provider "aws-lambda" pool "compute" meters "gb_hours", which is not something Vagabond counts; known meters are executions, requests, gb_seconds, cpu_seconds, seconds.
 ```
 
 Other startup errors:
@@ -941,9 +1016,10 @@ Other startup errors:
 | `No providers are configured, so there is nothing to run on.` | Configuration decoded with zero `provider` blocks |
 | `listening for agents on <addr>: ...` | `agent_bind` in use or not bindable |
 | `listening on <addr>: ...` | `bind` in use or not bindable |
+| `listening for services' requests on <addr>: ...` | The `proxy` block's `bind` in use or not bindable |
 | `invalid value "x" for flag -log-level: use debug, info, warn or error` | Bad `-log-level` |
 | `Cannot read configuration` | A discovered path that cannot be read |
-| `loading the certificate <cert>: ...` | `tls` or `agent_tls` pair unreadable or mismatched |
+| `loading the certificate <cert>: ...` | `tls`, `agent_tls` or `proxy` `tls` pair unreadable or mismatched |
 | `loading the CA from <path>: ...` | `tls` or `agent_tls` `ca` missing, or holding no PEM certificate |
 | `agent_bind <addr> is reachable beyond this machine: ...` | Non-loopback `agent_bind` without `agent_tls` |
 | `token "<name>": ...`, `tokens "<a>" and "<b>" have the same secret` | A token secret that cannot be read, is too short, or is shared ([`token` block](#token-block)) |
@@ -976,6 +1052,10 @@ server {
     cert = "/etc/vagabond/agents/server.pem"
     key  = "/etc/vagabond/agents/server-key.pem"
     ca   = "/etc/vagabond/agents/ca.pem"
+  }
+
+  proxy { # plain HTTP, behind a load balancer that ends TLS
+    domain = "svc.example.com"
   }
 
   vault {
@@ -1044,7 +1124,7 @@ provider "aws-lambda" {
     kind   = "cloud"
   }
 
-  pool "requests" {
+  pool "invocations" {
     meter  = "executions"
     limit  = 1000000
     period = "monthly"

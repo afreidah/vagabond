@@ -2,7 +2,7 @@
 title: "Job Specification"
 linkTitle: "Job specification"
 seoTitle: "Job Specification: Job File Reference"
-description: "Every block and attribute a job file accepts: routing, constraints, tasks, drivers, environment, Vault templates, resources, retry, parameters and schedules, with defaults and validation."
+description: "Every block and attribute a job file accepts: job types, routing, constraints, tasks, drivers, environment, Vault templates, resources, retry, services, parameters and schedules, with defaults and validation."
 weight: 210
 ---
 
@@ -19,7 +19,7 @@ same parse and validation runs again on the server for `job plan`, `job run`,
 ```hcl
 job "<name>" {
   namespace = "<namespace>"
-  type      = "batch"
+  type      = "batch"     # or "service"
 
   meta { ... }            # job metadata, strings
   parameterized { ... }   # metadata a dispatch must or may supply
@@ -35,7 +35,7 @@ job "<name>" {
     affinity { ... }      # repeatable, preference
   }
 
-  task "<name>" {         # one or more, run in declaration order
+  task "<name>" {         # one or more, run in declaration order; a service has one
     driver            = "container"
     working_directory = "/workspace"
     timeout           = "15m"
@@ -51,6 +51,10 @@ job "<name>" {
 
     retry {
       backoff { ... }
+    }
+
+    service {             # a service job's task only
+      check { ... }
     }
   }
 }
@@ -76,7 +80,7 @@ job "go-test" {
   # Optional. Omit to take -namespace / $VAGABOND_NAMESPACE, then "default".
   namespace = "ci"
 
-  # Optional. "batch" is the only type.
+  # Optional. "batch" or "service".
   type = "batch"
 
   task "test" { ... }
@@ -87,7 +91,19 @@ job "go-test" {
 |---|---|---|---|---|
 | label | string | yes | - | Job name. Identifies the job in the registry, plans and execution records |
 | `namespace` | string | no | see below | Namespace the job runs and registers in |
-| `type` | string | no | `batch` | Scheduling model. `batch` runs each task to completion |
+| `type` | string | no | `batch` | Scheduling model, `batch` or `service`. See below |
+
+**Job types:**
+
+| Type | Started by | Runs |
+|---|---|---|
+| `batch` | `job run`, `job dispatch`, or a [`periodic`](#periodic-block) launch of a registered job | Each task once, in declaration order, to completion |
+| `service` | `job register`; `job stop` removes it | Its one task, deployed to every provider that can host it, answering HTTP requests through the server's [proxy](configuration.md#proxy-block) until the job is stopped. See [`service` block](#service-block) and [Services](services.md) |
+
+`job run` refuses a service file with `job "<job>" is a service; deploy it
+with vagabond job register`, and `job dispatch` refuses a registered service
+with `job "<job>" is a service, deployed while it is registered; it has no
+runs to dispatch`.
 
 **Namespace resolution:** the server takes the job's `namespace`, else the
 CLI's `-namespace` (or `$VAGABOND_NAMESPACE`), else `default`. The `default`
@@ -109,7 +125,7 @@ namespace always exists; any other must be declared in the server
 | `Empty specification` | The file declares no `job` |
 | `Too many jobs` | More than one `job` block. Detail lists the names |
 | `Missing job name` | Empty label |
-| `Unknown job type in "<job>"` | `type` other than `batch` |
+| `Unknown job type in "<job>"` | `type` other than `batch` or `service` |
 | `No tasks in "<job>"` | No `task` block |
 | `Duplicate task name in "<job>"` | Two tasks share a label |
 
@@ -293,6 +309,7 @@ periodic {
 
 A periodic job cannot have a `parameterized` block. A scheduled launch has no
 metadata to give it, so a job that needed some would fail at every launch.
+A service takes neither block ([`service` block](#service-block)).
 
 ### Crons
 
@@ -434,6 +451,11 @@ estimated cost of `0`. The value also decides how quota pools apply:
 | `0` or omitted | A provider whose quota pools cannot fit the task is rejected with `quota-exhausted`, and dispatch refuses a reservation that no longer fits |
 | Greater than `0` | Neither refuses. The task runs past a spent allowance and its usage is still charged (see [quotas](quotas.md)) |
 
+A service's task is charged one block of its usage at admission, and the
+value decides as above whether a provider without room for one is rejected.
+The proxy's charges for its requests are refused at a pool's limit whatever
+the value ([Quotas: Services](quotas.md#services)).
+
 A negative value is accepted and rejects every provider with `cost-policy`.
 
 **Validation:**
@@ -567,6 +589,7 @@ Published attributes:
 | `provider.arbitrary_images` | bool | Always | `true` when any container image may be run |
 | `provider.vault` | bool | Always | `true` when the operator set `vault = true` on the provider, so it takes tasks with a `vault` block |
 | `provider.files` | bool | Always | `true` when the provider places the files a task's templates write: the `containerd` and `firecracker` pools |
+| `provider.services` | bool | Always | `true` when the provider hosts a service job's task: a `firecracker` node, or a `containerd` node whose agent runs without `-host-network` |
 | `provider.isolation` | string | When the provider states it | How a workload is kept from others on the same machine: `vm` for its own virtual machine (`firecracker`, Cloud Run jobs, Lambda), `container` for a container on a shared kernel (`containerd`, Code Engine) |
 | `provider.estimated_cost` | integer | Always, including `0` | Estimated cost per execution |
 | `provider.free_quota_percent` | integer | Always | Tightest remaining allowance, 0-100, see below |
@@ -640,7 +663,8 @@ constraint {
 One unit of work. A job runs its tasks one after another in declaration order
 and stops at the first task that fails or gets no answer. Each task is
 admitted, ranked and dispatched independently, so tasks of one job may run on
-different providers.
+different providers. A service job has exactly one task, which is deployed
+rather than run ([`service` block](#service-block)).
 
 ```hcl
 task "test" {
@@ -671,6 +695,7 @@ task "test" {
 | `network` | block | no | - | Connectivity required |
 | `execution` | block | no | - | Architecture and privilege required |
 | `retry` | block | no | - | Retry and reroute policy |
+| `service` | block | in a service job | - | How the task answers requests; see [`service` block](#service-block) |
 
 **Validation:**
 
@@ -690,6 +715,10 @@ task "test" {
 
 A provider that does not offer the task's driver is rejected with
 `driver-unsupported`.
+
+A service's task uses `container`, and only `containerd` and `firecracker`
+providers host one. Every other provider is rejected with
+`service-unsupported`.
 
 ### `config` block
 
@@ -868,6 +897,8 @@ vault {
   ([Architecture: Workload identity](architecture.md#workload-identity)).
 - `role = ""` fails validation: `Empty Vault role in "<job>" task "<task>"`.
   Omit it to log in as the default.
+- A service's task cannot have one: `Templates on a service in "<job>" task
+  "<task>"`. Pass its settings in `env`.
 - Any other attribute, such as Nomad's `policies`, `change_mode` or `env`, is
   `Unsupported argument`, at its line.
 
@@ -997,6 +1028,7 @@ renders `GREETING=hello ${USER}` and the supplied `version`. Go's `{{` and
 | `Invalid template in "<job>" task "<task>"` | `data` does not parse, or calls a function other than `secret`, `env` and Go's own: `Template 1 does not parse: template: 1:1: function "key" not defined.`, the second number the line within `data` |
 | `Missing required argument` | No `data` |
 | `Unsupported argument` | Any other attribute, such as Nomad's `change_mode`, `splay`, `uid` or `gid`, at its line |
+| `Templates on a service in "<job>" task "<task>"` | A `template` block in a service's task, which renders none |
 
 Validation reads the job file alone. Paths, policies and what a secret holds
 are known only at submit, where a failure fails the run without rerouting it
@@ -1049,7 +1081,9 @@ size it at 1000 millicores / 1024 MiB, Cloud Run and Code Engine at 1000
 millicores / 2048 MiB), and passes any provider that publishes none.
 
 **Quota:** the declared values (0 when omitted) are what the task charges
-against CPU- and memory-metered pools. See [quotas](quotas.md).
+against CPU- and memory-metered pools. See [quotas](quotas.md). A service's
+instance time is charged at the same values
+([Quotas: Services](quotas.md#services)).
 
 **Per provider:**
 
@@ -1082,6 +1116,8 @@ timeout = "15m"
   reservation, and at settlement for a run that never answered
   ([Settlement](quotas.md#settlement)). A task with no timeout does not charge
   them.
+- **Service:** a service's task cannot set one, since it answers requests
+  until the job is stopped: `Timeout on a service in "<job>" task "<task>"`.
 
 | Provider | Omitted | Limit |
 |---|---|---|
@@ -1192,7 +1228,10 @@ retry {
 See [dispatch](dispatch.md) for execution records and failure classes.
 
 **Validation:** `Invalid retry attempts in "<job>" task "<task>"` when
-`attempts` is negative.
+`attempts` is negative. A service's task cannot have the block, since it has
+no run to retry: `Retry on a service in "<job>" task "<task>"`. A request to a
+service that fails before any response, and has no body, goes to the next
+provider on its own ([`service` block](#service-block)).
 
 #### `backoff` block
 
@@ -1213,6 +1252,134 @@ included: with `max` omitted, an `initial` above 30s waits 30s each time.
 |---|---|
 | `Invalid backoff initial in "<job>" task "<task>"` / `Invalid backoff max ...` | Not a duration |
 | `Invalid backoff in "<job>" task "<task>"` | `max` below `initial` |
+
+### `service` block
+
+How a service job's task answers requests. Only the one task of a job with
+`type = "service"` takes it. The task is deployed to every provider that
+admits it, and the [proxy](configuration.md#proxy-block) in `vagabond server`
+sends each request at one of the service's hostnames to a provider hosting a
+ready deployment, the best ranked first. Running a service end to end:
+[Services](services.md).
+
+```hcl
+task "web" {
+  driver = "container"
+
+  config {
+    image = "registry.example.com/thumbnailer:v3"
+  }
+
+  service {
+    port          = 8080                     # required; the port the image listens on
+    concurrency   = 50                       # default 80
+    max_instances = 3                        # default 1
+    access        = "public"                 # default "token"
+    hostnames     = ["thumbs.example.com"]   # beside <job>.<namespace>.<domain>
+
+    check {
+      path = "/healthz"                      # answered below 400 before it takes requests
+    }
+  }
+}
+```
+
+| Name | Type | Required | Default | Description |
+|---|---|---|---|---|
+| `port` | integer | yes | - | TCP port the image listens on, 1 to 65535 |
+| `concurrency` | integer | no | `80` | Requests one instance takes at once. A request that finds every instance at this many starts another, up to `max_instances` |
+| `max_instances` | integer | no | `1` | The most instances one provider runs at once. At the limit, a request goes to the instance with the fewest in flight, past its `concurrency` |
+| `access` | string | no | `token` | Who may call the service: `token` or `public`. See below |
+| `hostnames` | list(string) | no | `[]` | Hostnames the proxy answers at for this service, beside `<job>.<namespace>.<domain>` |
+| `check` | block | no | none | What an instance answers before it takes requests. See below |
+
+`check` block:
+
+| Name | Type | Required | Default | Description |
+|---|---|---|---|---|
+| `path` | string | yes | - | Path the check sends a GET to, starting with `/` |
+
+**Instances:** on a `containerd` or `firecracker` provider a deployment runs
+nothing until a request arrives. A request that finds no instance with room
+starts one, on a node chosen as for a run, sized by the task's
+[`resources`](#resources-block). Its agent stops it once it has gone the
+provider's [`idle`](configuration.md#containerd-and-firecracker-providers)
+time, 5 minutes by default, without a request.
+
+**Hostnames:**
+
+- With a `domain` in the server's [`proxy` block](configuration.md#proxy-block),
+  every service answers at `<job>.<namespace>.<domain>`: the job above in
+  namespace `default` under `svc.example.com` answers at
+  `thumbnailer.default.svc.example.com`. Without a domain a service answers
+  only at its `hostnames`.
+- A request's `Host` is matched in lower case, without its port or a trailing
+  dot.
+- Two services claiming one hostname is not an error. The first by namespace,
+  then job name, answers there, and the other gets nothing at that name.
+- A request for a hostname no service answers at is answered 404,
+  `No service answers at <host>.`
+
+**Access:**
+
+| `access` | The proxy takes a request |
+|---|---|
+| `token` | Carrying, in `X-Vagabond-Token`, an API token with `read` on the service's namespace, or a management token ([`token` block](configuration.md#token-block)). No token, or one the server does not hold, is answered 401; a token without `read` there, 403 |
+| `public` | From anyone who reaches the proxy |
+
+- `X-Vagabond-Token` is removed before a request reaches the service, a public
+  one's included. `Authorization` passes through untouched for the service's
+  own use, and the proxy reads no token from it.
+- A server with no `token` blocks holds no token, so a `token` service
+  answers every request 401.
+
+**Readiness:** a new instance takes requests once it passes its check, tried
+every 250 ms from its start:
+
+| `check` | Passes when |
+|---|---|
+| Set | A GET of `path` is answered with a status below 400 |
+| Omitted | The port accepts a TCP connection |
+
+A start fails when no node has room for the instance, or the instance exits
+before it passes, or it has not passed within 2 minutes, in which case it is
+stopped. The requests waiting for it go to a running instance of the same
+deployment if there is one. Otherwise the provider has failed to answer them:
+a request without a body goes to the next provider, and one with a body is
+answered 502.
+
+**Admission:** the task is admitted as a batch task is, with two
+differences. A provider that hosts no services is rejected with
+`service-unsupported`. The quota check charges one
+[block](quotas.md#blocks) of the service's usage, a minute of instance time
+for each of `max_instances` and `concurrency * max_instances` requests; a
+provider without room for one is rejected `quota-exhausted` but still
+deployed to, and takes requests once its pools have room
+([Scheduling: Services](scheduling.md#services)).
+
+**Validation:**
+
+| Diagnostic | Cause |
+|---|---|
+| `Too many tasks in service "<job>"` | More than one `task` |
+| `Periodic service "<job>"` | A `periodic` block |
+| `Parameterized service "<job>"` | A `parameterized` block |
+| `Missing service block in "<job>" task "<task>"` | A service's task without a `service` block |
+| `Service block in a batch job in "<job>" task "<task>"` | A `service` block in a job whose `type` is `batch` or unset |
+| `Unsupported service driver in "<job>" task "<task>"` | A driver other than `container` |
+| `Timeout on a service in "<job>" task "<task>"` | `timeout` set |
+| `Retry on a service in "<job>" task "<task>"` | A `retry` block |
+| `Templates on a service in "<job>" task "<task>"` | A `vault` or `template` block |
+| `Missing required argument` | No `port`, or a `check` block without `path` |
+| `Invalid service port in "<job>" task "<task>"` | `port` outside 1 to 65535 |
+| `Invalid service concurrency in "<job>" task "<task>"` | `concurrency` zero or negative |
+| `Invalid service max_instances in "<job>" task "<task>"` | `max_instances` zero or negative |
+| `Unknown service access in "<job>" task "<task>"` | `access` other than `token` or `public` |
+| `Invalid service check in "<job>" task "<task>"` | `path` not starting with `/` |
+| `Invalid service hostname in "<job>" task "<task>"` | Not a lowercase DNS name: dot-separated labels of `a-z`, `0-9` and inner `-`, at most 63 characters each and 253 in all, with no trailing dot |
+| `Duplicate service hostname in "<job>" task "<task>"` | One name listed twice |
+
+A complete service job: `examples/web-service.vagabond.hcl`.
 
 ## Durations
 

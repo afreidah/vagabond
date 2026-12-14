@@ -45,11 +45,11 @@ type scriptedProvider struct {
 	pollsToFinish int // Status calls before a terminal state
 	finalState    execution.State
 	exitCode      int
-	noExitCode    bool             // no exit code, as a worker has none
-	synchronous   bool             // finishes inside Submit, like a function
-	billed        *quota.Execution // what the platform charged; usually nil
-	logsTruncated bool             // the result's output is not all of it
-	startedAt     time.Time        // when Status says the run started; usually zero
+	noExitCode    bool         // no exit code, as a worker has none
+	synchronous   bool         // finishes inside Submit, like a function
+	billed        *quota.Usage // what the platform charged; usually nil
+	logsTruncated bool         // the result's output is not all of it
+	startedAt     time.Time    // when Status says the run started; usually zero
 
 	submits int
 	polls   int
@@ -708,7 +708,7 @@ type refusingLedger struct {
 
 // Reserve refuses a named provider and reserves on the real ledger otherwise.
 func (l *refusingLedger) Reserve(
-	ctx context.Context, id execution.ID, namespace, provider string, e quota.Execution, pays bool,
+	ctx context.Context, id execution.ID, namespace, provider string, e quota.Usage, pays bool,
 ) error {
 	if l.refuse[provider] {
 		return &ledger.Refusal{
@@ -725,7 +725,7 @@ type brokenLedger struct {
 }
 
 // Reserve fails as a store that is down does.
-func (brokenLedger) Reserve(context.Context, execution.ID, string, string, quota.Execution, bool) error {
+func (brokenLedger) Reserve(context.Context, execution.ID, string, string, quota.Usage, bool) error {
 	return errors.New("store down")
 }
 
@@ -746,7 +746,7 @@ func TestCompletedRunSettlesToWhatItCost(t *testing.T) {
 	}
 
 	// The scripted result reports one second.
-	want := quota.FixtureContainer().Deltas(quota.Execution{CPU: 1000, Memory: 512, Duration: time.Second})
+	want := quota.FixtureContainer().Deltas(quota.Usage{CPU: 1000, Memory: 512, Duration: time.Second})
 	usage := usageOf(reg, "a")
 
 	for _, pool := range []string{"cpu", "compute"} {
@@ -777,8 +777,8 @@ func TestCancelledRunIsChargedForWhatItRan(t *testing.T) {
 	_, err := d.RunTask(ctx, o, containerTask(t, nil), nil)
 	d.Finish(t.Context(), o, nil, err)
 
-	ran := quota.FixtureContainer().Deltas(quota.Execution{CPU: 1000, Memory: 512, Duration: 2 * time.Minute})
-	reserved := quota.FixtureContainer().Deltas(quota.Execution{CPU: 1000, Memory: 512, Duration: 5 * time.Minute})
+	ran := quota.FixtureContainer().Deltas(quota.Usage{CPU: 1000, Memory: 512, Duration: 2 * time.Minute})
+	reserved := quota.FixtureContainer().Deltas(quota.Usage{CPU: 1000, Memory: 512, Duration: 5 * time.Minute})
 
 	if got := usageOf(reg, "a")["compute"]; got < ran["compute"] || got >= reserved["compute"] {
 		t.Errorf("compute = %d, want the two minutes it ran: at least %d, under the reserved %d",
@@ -812,7 +812,7 @@ func TestCancelledRunTheProviderForgetsIsChargedForWhatItRan(t *testing.T) {
 func TestBilledRunSettlesToWhatThePlatformCharged(t *testing.T) {
 	t.Parallel()
 
-	billed := quota.Execution{Memory: 4096, Duration: 10 * time.Minute}
+	billed := quota.Usage{Memory: 4096, Duration: 10 * time.Minute}
 
 	p := &scriptedProvider{
 		name: "a", pollsToFinish: 1, finalState: execution.StateSucceeded, billed: &billed,
@@ -845,7 +845,7 @@ func TestLostRunIsChargedAsReserved(t *testing.T) {
 		t.Fatal("a provider that never answered reported success")
 	}
 
-	want := quota.FixtureContainer().Deltas(quota.Execution{CPU: 1000, Memory: 512, Duration: 5 * time.Minute})
+	want := quota.FixtureContainer().Deltas(quota.Usage{CPU: 1000, Memory: 512, Duration: 5 * time.Minute})
 
 	if got := usageOf(reg, "a")["compute"]; got != want["compute"] {
 		t.Errorf("compute = %d, want the reserved %d", got, want["compute"])
@@ -885,7 +885,7 @@ func TestRefusedSubmissionChargesNothing(t *testing.T) {
 func TestFailedSubmissionIsChargedForWhatRan(t *testing.T) {
 	t.Parallel()
 
-	reserved := quota.FixtureContainer().Deltas(quota.Execution{CPU: 1000, Memory: 512, Duration: 5 * time.Minute})
+	reserved := quota.FixtureContainer().Deltas(quota.Usage{CPU: 1000, Memory: 512, Duration: 5 * time.Minute})
 
 	tests := []struct {
 		name      string
@@ -993,7 +993,7 @@ type payingLedger struct {
 
 // Reserve notes pays and reserves as the real ledger does.
 func (l *payingLedger) Reserve(
-	ctx context.Context, id execution.ID, namespace, provider string, e quota.Execution, pays bool,
+	ctx context.Context, id execution.ID, namespace, provider string, e quota.Usage, pays bool,
 ) error {
 	l.pays = append(l.pays, pays)
 

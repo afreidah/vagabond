@@ -34,7 +34,7 @@ func providerAttrs(t *testing.T) map[string]string {
 	}
 	setFreePercent(in, 72)
 
-	return in.Attributes(quota.Execution{})
+	return in.Attributes(quota.Usage{})
 }
 
 // constrain builds a constraint comparing attribute to value with op.

@@ -18,6 +18,7 @@ import (
 
 	"github.com/hashicorp/hcl/v2"
 
+	"github.com/afreidah/vagabond/internal/job"
 	"github.com/afreidah/vagabond/internal/nodes"
 	"github.com/afreidah/vagabond/internal/plugin"
 	"github.com/afreidah/vagabond/internal/providers/aws"
@@ -50,12 +51,14 @@ const (
 // typo against its line and its field names stay out of internal/config.
 // Credentials is already resolved to bytes, nil for a provider that needs
 // none. Nodes is the server's connected agent nodes, which a node provider is
-// made of; nil outside a server.
+// made of; nil outside a server. Place ranks the nodes a service's instance
+// may start on, by admission over the provider's members.
 type Settings struct {
 	Name        string
 	Config      hcl.Body
 	Credentials []byte
 	Nodes       *nodes.Conns
+	Place       func(service *job.Job) []string
 }
 
 // builder constructs one type's plugin from its settings. A failed build
@@ -135,7 +138,7 @@ func onNodes(providerType string) builder {
 			}}
 		}
 
-		p, diags := pool.New(s.Name, providerType, s.Config, s.Nodes)
+		p, diags := pool.New(s.Name, providerType, s.Config, s.Nodes, s.Place)
 		if diags.HasErrors() {
 			return nil, diags
 		}

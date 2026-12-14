@@ -70,14 +70,21 @@ var (
 
 // Config is the provider's optional block. Pool names the agents it draws
 // on, those started with that -pool, and defaults to the provider's label.
+// Idle is how long a service's instance may go without a request before its
+// agent stops it.
 type Config struct {
-	Pool      string `hcl:"pool,optional"`
-	Placement string `hcl:"placement,optional"`
+	Pool      string        `hcl:"pool,optional"`
+	Placement string        `hcl:"placement,optional"`
+	Idle      *job.Duration `hcl:"idle,optional"`
 }
+
+// defaultIdle is how long an instance waits for a request when idle is unset.
+const defaultIdle = 5 * time.Minute
 
 // Provider is one declared provider over a pool of nodes, running its work
 // with executor. node is the node its executions are on, set by Target and
-// empty on the provider itself.
+// empty on the provider itself. place ranks the nodes a service's instance
+// may start on, and idle is how long one waits for a request.
 type Provider struct {
 	name     string
 	executor string
@@ -85,6 +92,8 @@ type Provider struct {
 	conns    *nodes.Conns
 	node     string
 	now      func() time.Time
+	place    func(service *job.Job) []string
+	idle     time.Duration
 }
 
 // -------------------------------------------------------------------------
@@ -92,8 +101,11 @@ type Provider struct {
 // -------------------------------------------------------------------------
 
 // New builds the provider named name of providerType, TypeContainerd or
-// TypeFirecracker, over the server's connected nodes.
-func New(name, providerType string, body hcl.Body, conns *nodes.Conns) (*Provider, hcl.Diagnostics) {
+// TypeFirecracker, over the server's connected nodes, placing a service's
+// instances with place.
+func New(
+	name, providerType string, body hcl.Body, conns *nodes.Conns, place func(*job.Job) []string,
+) (*Provider, hcl.Diagnostics) {
 	cfg, diags := plugin.DecodeConfig[Config](name, providerType, body, "")
 	if cfg == nil {
 		return nil, diags
@@ -107,7 +119,17 @@ func New(name, providerType string, body hcl.Body, conns *nodes.Conns) (*Provide
 			"Provider %q sets placement to %q; it is %q or %q.", name, cfg.Placement, PlacementSpread, PlacementPack)))
 	}
 
-	return &Provider{name: name, executor: providerType, cfg: *cfg, conns: conns, now: time.Now}, diags
+	if cfg.Idle != nil {
+		if idle, err := cfg.Idle.Std(); err != nil || idle == 0 {
+			return nil, append(diags, hclx.Error("Invalid idle", fmt.Sprintf(
+				"Provider %q sets idle to %q; give a positive duration such as \"5m\".", name, *cfg.Idle)))
+		}
+	}
+
+	return &Provider{
+		name: name, executor: providerType, cfg: *cfg, conns: conns, now: time.Now,
+		place: place, idle: cfg.Idle.StdOr(defaultIdle),
+	}, diags
 }
 
 // Name returns the provider's label.
@@ -117,6 +139,12 @@ func (p *Provider) Name() string {
 
 // Target returns the provider for executions on node.
 func (p *Provider) Target(node string) plugin.Provider {
+	return p.on(node)
+}
+
+// on is the provider for workloads on node, typed so the pool's own callers
+// reach what the plugin contract does not carry.
+func (p *Provider) on(node string) *Provider {
 	on := *p
 	on.node = node
 
@@ -135,14 +163,18 @@ func (p *Provider) Capabilities(context.Context) (plugin.Capabilities, error) {
 
 // LiveCapabilities builds the provider from its connected nodes: one member
 // per node, sized by the room it has left and in placement order. No nodes is
-// an error, which marks the provider unhealthy.
+// an error, which marks the provider unhealthy. An instance is billed while it
+// waits out its idle time, to the millisecond.
 func (p *Provider) LiveCapabilities() (plugin.Capabilities, error) {
 	conns := p.conns.InPool(p.cfg.Pool, p.executor)
 	if len(conns) == 0 {
 		return plugin.Capabilities{}, fmt.Errorf("no nodes running %s have joined pool %q", p.executor, p.cfg.Pool)
 	}
 
-	out := plugin.Capabilities{ObservedAt: p.now()}
+	out := plugin.Capabilities{
+		ObservedAt: p.now(),
+		Billing:    plugin.Billing{Linger: p.idle, Increment: time.Millisecond},
+	}
 
 	for _, conn := range conns {
 		out.Members = append(out.Members, p.member(conn))
@@ -164,11 +196,19 @@ func (p *Provider) LiveCapabilities() (plugin.Capabilities, error) {
 // member describes one node as admission sees it. MaxResources is the room it
 // has left for one more workload after the executor's overhead, not its size,
 // so a busy node is rejected for a task that would fit it empty, and a full one
-// for any task.
+// for any task. It hosts services when its executor's workloads have
+// addresses of their own.
 func (p *Provider) member(conn *nodes.Conn) plugin.Member {
 	cpu, memory := p.conns.Free(conn.Node.GetName())
 	overhead := p.overhead(conn)
 	cpu, memory = cpu-overhead.GetCpu(), memory-overhead.GetMemory()
+
+	// Workloads share the node's network, so both are reachable, and both executors place rendered files
+	features := plugin.FeatureInternetEgress | plugin.FeaturePrivateNetwork | plugin.FeatureArbitraryImages |
+		plugin.FeatureFiles
+	if conn.Node.Executor(p.executor).GetServes() {
+		features |= plugin.FeatureServices
+	}
 
 	return plugin.Member{
 		Name:   conn.Node.GetName(),
@@ -182,12 +222,9 @@ func (p *Provider) member(conn *nodes.Conn) plugin.Member {
 				Memory: new(int(max(memory, 0))),
 			},
 			DefaultResources: defaultResources,
-			// Workloads share the node's network, so both are reachable, and
-			// both executors place rendered files.
-			Features: plugin.FeatureInternetEgress | plugin.FeaturePrivateNetwork |
-				plugin.FeatureArbitraryImages | plugin.FeatureFiles,
-			Isolation:  isolation[p.executor],
-			ObservedAt: p.now(),
+			Features:         features,
+			Isolation:        isolation[p.executor],
+			ObservedAt:       p.now(),
 		},
 	}
 }
@@ -216,26 +253,29 @@ func (p *Provider) Reserve(id execution.ID, task *job.Task) error {
 // Submit starts the task on the node. A task that does not translate, or a
 // node that refuses it, gives the reservation back.
 func (p *Provider) Submit(ctx context.Context, id execution.ID, task *job.Task) (plugin.Submission, error) {
-	sub, err := p.submit(ctx, id, task)
-	if err != nil {
-		p.conns.Unreserve(id.String())
-
-		return plugin.Submission{}, err
-	}
-
-	return sub, nil
+	return p.submit(ctx, id, task, nil)
 }
 
 // submit translates the task, sends it to the node for the provider's
-// executor, and reads the state it answers with. A finished workload reports
-// running, since terminal needs a result.
-func (p *Provider) submit(ctx context.Context, id execution.ID, task *job.Task) (plugin.Submission, error) {
+// executor, and reads the state it answers with; service is set when the
+// workload is a service's instance. A finished workload reports running,
+// since terminal needs a result. Any failure gives the reservation back.
+func (p *Provider) submit(
+	ctx context.Context, id execution.ID, task *job.Task, service *agentrpc.WorkloadService,
+) (_ plugin.Submission, err error) {
+	defer func() {
+		if err != nil {
+			p.conns.Unreserve(id.String())
+		}
+	}()
+
 	workload, err := workloadOf(task)
 	if err != nil {
 		return plugin.Submission{}, err
 	}
 
 	workload.Executor = p.executor
+	workload.Service = service
 
 	conn, err := p.connected()
 	if err != nil {

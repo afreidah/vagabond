@@ -27,15 +27,17 @@ import (
 
 // executions serves the node's executors to the server. capacity is what the
 // node may use, and changed tells the agent its workloads changed and it should
-// report them. A submission in flight, its image pulling outside mu, holds its
-// charge in reserved and a channel in inflight that closes once it is done;
-// settled counts the submissions done so far.
+// report them; instances records the workloads that serve a service. A
+// submission in flight, its image pulling outside mu, holds its charge in
+// reserved and a channel in inflight that closes once it is done; settled
+// counts the submissions done so far.
 type executions struct {
 	agentrpc.UnimplementedAgentExecutionsServer
 
-	exec     *executors
-	capacity *agentrpc.Resources
-	changed  chan<- struct{}
+	exec      *executors
+	capacity  *agentrpc.Resources
+	changed   chan<- struct{}
+	instances *instances
 
 	mu       sync.Mutex
 	reserved map[string]*agentrpc.Resources
@@ -44,14 +46,15 @@ type executions struct {
 }
 
 // newExecutions serves exec, which may use capacity, reporting changes on
-// changed.
-func newExecutions(exec *executors, capacity *agentrpc.Resources, changed chan<- struct{}) *executions {
+// changed and recording service instances in in.
+func newExecutions(exec *executors, capacity *agentrpc.Resources, changed chan<- struct{}, in *instances) *executions {
 	return &executions{
-		exec:     exec,
-		capacity: capacity,
-		changed:  changed,
-		reserved: make(map[string]*agentrpc.Resources),
-		inflight: make(map[string]chan struct{}),
+		exec:      exec,
+		capacity:  capacity,
+		changed:   changed,
+		instances: in,
+		reserved:  make(map[string]*agentrpc.Resources),
+		inflight:  make(map[string]chan struct{}),
 	}
 }
 
@@ -84,6 +87,7 @@ func (e *executions) Submit(ctx context.Context, req *agentrpc.SubmitRequest) (*
 	}
 
 	// The server's picture of this node is now out of date.
+	e.instances.add(id, w.GetService())
 	e.notify()
 
 	st, err := exec.Status(ctx, id)
@@ -263,7 +267,13 @@ func (e *executions) stop(ctx context.Context, id string) (bool, error) {
 func (e *executions) Release(ctx context.Context, req *agentrpc.ExecutionRequest) (*agentrpc.Empty, error) {
 	defer e.notify()
 
-	return &agentrpc.Empty{}, failure(e.exec.Release(ctx, req.GetExecutionId()))
+	if err := e.exec.Release(ctx, req.GetExecutionId()); err != nil {
+		return &agentrpc.Empty{}, failure(err)
+	}
+
+	e.instances.remove(req.GetExecutionId())
+
+	return &agentrpc.Empty{}, nil
 }
 
 // StreamLogs sends a workload's output from the requested offset on as it is

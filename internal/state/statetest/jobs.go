@@ -7,6 +7,7 @@
 // the formatted source changed, a stopped job revived by registering it again,
 // and namespaces kept apart. For a periodic job, when its last launch is kept
 // or reset, and that a launch is claimed once and never against a stale read.
+// For a service job, that it is listed while it runs.
 // -------------------------------------------------------------------------------
 
 package statetest
@@ -29,13 +30,14 @@ import (
 
 // JobStore is the part of a store that keeps registered jobs.
 type JobStore interface {
-	Register(ctx context.Context, namespace, name string, source []byte, periodic *job.Periodic, now time.Time) (int64, bool, error)
+	Register(ctx context.Context, namespace, name string, source []byte, spec *job.Job, now time.Time) (int64, bool, error)
 	Stop(ctx context.Context, namespace, name string, now time.Time) error
 	Job(ctx context.Context, namespace, name string) (*jobs.Job, error)
 	Jobs(ctx context.Context, namespace string) ([]*jobs.Job, error)
 	Version(ctx context.Context, namespace, name string, version int64) (*jobs.Version, error)
 	Versions(ctx context.Context, namespace, name string) ([]*jobs.Version, error)
 	PeriodicJobs(ctx context.Context) ([]*jobs.Job, error)
+	ServiceJobs(ctx context.Context) ([]*jobs.Job, error)
 	ClaimLaunch(ctx context.Context, j *jobs.Job, now time.Time) (bool, error)
 }
 
@@ -54,6 +56,7 @@ var jobRules = []rule[JobStore]{
 	{"a changed version of a periodic job keeps its last launch", launchKept},
 	{"a job that becomes periodic again starts from its registration", launchReset},
 	{"a launch is claimed once, and never against a stale read", claimedOnce},
+	{"only running service jobs are listed as services", servicesListed},
 }
 
 // -------------------------------------------------------------------------
@@ -144,7 +147,7 @@ func stopThenRevive(t *testing.T, s JobStore) {
 func namespacesAndMissing(t *testing.T, s JobStore) {
 	registerCI(t, s, ciSource, nil, time.Now())
 
-	if _, _, err := s.Register(t.Context(), "research", "ci", []byte(ciChanged), nil, time.Now()); err != nil {
+	if _, _, err := s.Register(t.Context(), "research", "ci", []byte(ciChanged), &job.Job{}, time.Now()); err != nil {
 		t.Fatalf("Register() in research = %v", err)
 	}
 
@@ -170,11 +173,11 @@ func periodicListed(t *testing.T, s JobStore) {
 
 	registerCI(t, s, ciSource, daily, registered)
 
-	if _, _, err := s.Register(t.Context(), "default", "plain", []byte(ciSource), nil, registered); err != nil {
+	if _, _, err := s.Register(t.Context(), "default", "plain", []byte(ciSource), &job.Job{}, registered); err != nil {
 		t.Fatalf("Register(plain) = %v", err)
 	}
 
-	off := &job.Periodic{Crons: daily.Crons, Enabled: new(false)}
+	off := &job.Job{Periodic: &job.Periodic{Crons: daily.Crons, Enabled: new(false)}}
 	if _, _, err := s.Register(t.Context(), "default", "off", []byte(ciSource), off, registered); err != nil {
 		t.Fatalf("Register(off) = %v", err)
 	}
@@ -266,6 +269,39 @@ func claimedOnce(t *testing.T, s JobStore) {
 	}
 }
 
+// servicesListed: of a service job, a batch job and a stopped service, only
+// the first is listed, and reading it says it is a service. A service changed
+// into a batch job is no longer listed.
+func servicesListed(t *testing.T, s JobStore) {
+	service := &job.Job{Type: new(job.TypeService)}
+	registered := instant()
+
+	for _, name := range []string{"web", "stopped"} {
+		if _, _, err := s.Register(t.Context(), "default", name, []byte(ciSource), service, registered); err != nil {
+			t.Fatalf("Register(%s) = %v", name, err)
+		}
+	}
+
+	registerCI(t, s, ciSource, nil, registered)
+
+	if err := s.Stop(t.Context(), "default", "stopped", registered); err != nil {
+		t.Fatalf("Stop(stopped) = %v", err)
+	}
+
+	listed, err := s.ServiceJobs(t.Context())
+	if err != nil || len(listed) != 1 || listed[0].Name != "web" || !listed[0].Service {
+		t.Errorf("ServiceJobs() = %+v, %v; want web only", listed, err)
+	}
+
+	if _, _, err := s.Register(t.Context(), "default", "web", []byte(ciChanged), &job.Job{}, registered); err != nil {
+		t.Fatalf("Register(web as batch) = %v", err)
+	}
+
+	if listed, err := s.ServiceJobs(t.Context()); err != nil || len(listed) != 0 {
+		t.Errorf("ServiceJobs() after web became batch = %+v, %v; want none", listed, err)
+	}
+}
+
 // -------------------------------------------------------------------------
 // HELPERS
 // -------------------------------------------------------------------------
@@ -280,7 +316,7 @@ func instant() time.Time {
 func registerCI(t *testing.T, s JobStore, source string, periodic *job.Periodic, now time.Time) (int64, bool) {
 	t.Helper()
 
-	version, changed, err := s.Register(t.Context(), "default", "ci", []byte(source), periodic, now)
+	version, changed, err := s.Register(t.Context(), "default", "ci", []byte(source), &job.Job{Periodic: periodic}, now)
 	if err != nil {
 		t.Fatalf("Register() = %v", err)
 	}

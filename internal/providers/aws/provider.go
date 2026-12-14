@@ -151,6 +151,6 @@ func applyReport(result *execution.Result, r report) {
 	}
 
 	if r.hasBill() {
-		result.Billed = &quota.Execution{Memory: r.memory, Duration: r.billed}
+		result.Billed = &quota.Usage{Memory: r.memory, Duration: r.billed}
 	}
 }

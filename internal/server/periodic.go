@@ -149,12 +149,3 @@ func (s *Server) launchScheduled(ctx context.Context, j *jobs.Job, now time.Time
 
 	return nil
 }
-
-// wakeLaunches makes the next periodic pass run at once. A wake already
-// waiting covers this one, so it never blocks.
-func (s *Server) wakeLaunches() {
-	select {
-	case s.wake <- struct{}{}:
-	default:
-	}
-}

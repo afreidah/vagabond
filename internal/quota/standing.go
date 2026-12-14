@@ -53,13 +53,13 @@ func (s *Standing) Unlimited() bool {
 
 // FreePercent is the tightest remaining allowance among the pools e charges,
 // across both layers.
-func (s *Standing) FreePercent(e Execution) int {
+func (s *Standing) FreePercent(e Usage) int {
 	return min(s.Total.Limits.FreePercent(s.Total.Usage, e), s.Share.Limits.FreePercent(s.Share.Usage, e))
 }
 
 // Exceeded returns the first pool e does not fit, the provider's own before
 // the namespace's share, or nil when e fits both.
-func (s *Standing) Exceeded(e Execution) *Shortfall {
+func (s *Standing) Exceeded(e Usage) *Shortfall {
 	if short := s.Total.exceeded(e); short != nil {
 		return short
 	}
@@ -74,7 +74,7 @@ func (s *Standing) Exceeded(e Execution) *Shortfall {
 }
 
 // exceeded returns the first pool of the layer e does not fit, or nil.
-func (l *Layer) exceeded(e Execution) *Shortfall {
+func (l *Layer) exceeded(e Usage) *Shortfall {
 	pool := l.Limits.Exceeded(l.Usage, e)
 	if pool == nil {
 		return nil

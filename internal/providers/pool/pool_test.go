@@ -71,7 +71,7 @@ func provider(t *testing.T, providerType, src string, conns *nodes.Conns) *Provi
 		body = testkit.Body(t, src)
 	}
 
-	p, diags := New("homelab", providerType, body, conns)
+	p, diags := New("homelab", providerType, body, conns, nil)
 	if diags.HasErrors() {
 		t.Fatalf("New() = %s", diags.Error())
 	}
@@ -187,8 +187,8 @@ func TestNew_Config(t *testing.T) {
 		t.Errorf("config = %+v, want pool lab and pack", p.cfg)
 	}
 
-	for _, src := range []string{`placement = "random"`, `colour = "red"`} {
-		if p, diags := New("homelab", TypeContainerd, testkit.Body(t, src), nodes.New(nil)); p != nil || !diags.HasErrors() {
+	for _, src := range []string{`placement = "random"`, `colour = "red"`, `idle = "0s"`, `idle = "soon"`} {
+		if p, diags := New("homelab", TypeContainerd, testkit.Body(t, src), nodes.New(nil), nil); p != nil || !diags.HasErrors() {
 			t.Errorf("New(%s) = %v, %s; want refused", src, p, diags.Error())
 		}
 	}

@@ -78,6 +78,7 @@ func validateJob(j *job.Job) hcl.Diagnostics {
 	}
 
 	diags = append(diags, validateJobType(j)...)
+	diags = append(diags, validateService(j)...)
 	diags = append(diags, validatePeriodic(j)...)
 	diags = append(diags, validateRouting(j)...)
 	diags = append(diags, validateTasks(j)...)

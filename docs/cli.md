@@ -389,6 +389,32 @@ ends with when it would first launch if it were registered now:
 If registered now, the next launch would be at 2026-11-23 03:00:00Z (in 14h12m5s).
 ```
 
+A [service](services.md) is deployed to every provider that can host it, not
+run on one, so its plan names those providers in place of `Selected` and
+`Estimated cost`: every admitted provider, best first, then each one rejected
+only for reasons that may clear, which takes requests once they do. Requests
+go first to the best-ranked one. A provider that cannot host a service is
+rejected with `service-unsupported`. Quota and headroom are judged for one
+block of the service's usage, a minute of instance time for each of its
+`max_instances` and `concurrency` x `max_instances` requests, so a provider
+whose pools cannot hold one more block is rejected `quota-exhausted`
+([Metering](services.md#metering)).
+
+```text
+<job>.<task> (container)
+<provider>  admitted  tier <n>  score <0-100>  observed <time>
+<provider>  rejected  <reason>  <detail>
+Tiers: <strict|weighted>
+Deploys to: <provider>, <provider>
+Requests go first to: <provider>
+```
+
+When every provider it deploys to was rejected only for reasons that may
+clear, such as `quota-exhausted`, the plan still lists them under `Deploys to`
+and ends `No provider can take requests now; the proxy answers 503 until a
+rejection clears.` It exits 0, since the service is deployed. With nothing to
+deploy to, the plan ends `No provider can run this task.` and exits 1.
+
 ### `job run`
 
 ```text
@@ -402,6 +428,9 @@ to finish. The job is not registered. The server makes the same selection
 - A job file with a [`periodic`](job-specification.md#periodic-block) block
   is refused: `Error: job "<job>" is periodic; register it with vagabond job register`.
   Only its schedule launches it, once registered.
+- A [service](services.md) is refused:
+  `Error: job "<job>" is a service; deploy it with vagabond job register`.
+  It is deployed once registered, and has no runs.
 - Tasks run in declaration order; the run stops at the first task that fails.
 - A provider that gives no answer is abandoned for the next eligible one, as
   far as the task's [`retry`](job-specification.md#retry-block) block allows.
@@ -527,6 +556,11 @@ runs now.
   launches on its schedule from then on, and the output ends with its next
   launch. The first launch is the first match after registering, never one
   that has already passed.
+- A [service](services.md) is deployed to every provider
+  [`job plan`](#job-plan) lists for it, and each newer version replaces the
+  last, provider by provider, once it is ready there. The command does not
+  wait for the deployments; [`job status`](#job-status) shows them. The
+  service answers at its hostnames once a deployment is `ready`.
 - A new version is created only when the job changed. The comparison is on
   the HCL-formatted source, so whitespace and alignment changes do not make a
   new version.
@@ -555,6 +589,9 @@ Job "go-test" is unchanged at version 3 in namespace "default".
 $ vagabond job register nightly-lint.vagabond.hcl
 Job "nightly-lint" registered as version 1 in namespace "default".
 Next launch: 2026-11-23 03:00:00Z (in 14h12m5s).
+
+$ vagabond job register web-service.vagabond.hcl
+Job "thumbnailer" registered as version 1 in namespace "default".
 ```
 
 ### `job dispatch`
@@ -566,7 +603,9 @@ vagabond job dispatch [options] <name>
 Runs the current version of a registered job and waits for it, with the same
 progress, output, retries through a server outage, interrupt handling and exit
 codes as [`job run`](#job-run). Every execution records the job version and a dispatch
-ID shared by the run's tasks.
+ID shared by the run's tasks. A [service](services.md) is refused, since it
+has no runs, only its deployments:
+`Error: job "<job>" is a service, deployed while it is registered; it has no runs to dispatch`.
 
 Metadata is checked against the job's `parameterized` block: a job without one
 takes no `-meta`; otherwise every key must be declared and every
@@ -603,7 +642,8 @@ vagabond job status [options] [name]
 
 With no name, lists every job registered in the namespace, stopped ones
 included. With a name, shows that job's versions and its 20 most recent
-dispatches and 20 most recent executions.
+dispatches and 20 most recent executions, or for a
+[service](services.md), its deployments in their place.
 
 | Flag | Default | Description |
 |---|---|---|
@@ -672,6 +712,38 @@ Prohibit overlap = true
 Next launch      = 2026-11-23 03:00:00Z (in 14h12m5s)
 ```
 
+A [service](services.md) shows a `Deployments` section in place of
+`Recent dispatches` and `Recent executions`: one row per version on each
+provider, by version, oldest first, then by provider name.
+
+```shell
+$ vagabond job status thumbnailer
+Name      = thumbnailer
+Namespace = default
+Version   = 2
+Status    = registered
+
+Versions
+VERSION  REGISTERED
+2        2026-12-14 09:30:12Z
+1        2026-12-13 17:02:45Z
+
+Deployments
+PROVIDER    VERSION  STATE  INSTANCES  UPDATED               DETAIL
+homelab     2        ready  1          2026-12-14 09:30:13Z
+homelab-vm  2        ready  0          2026-12-14 09:30:13Z
+```
+
+| Column | Meaning |
+|---|---|
+| `STATE` | `deploying`, `ready`, `failed` or `removing`. Only `ready` takes requests. An older version stays `ready` on a provider until the newer one is `ready` there, then shows `removing` until it is gone |
+| `INSTANCES` | Instances running for the deployment on the agent nodes connected to the server that answered. `0` on a provider not made of nodes, and on a pool until a request starts one or once its agent has stopped every instance as idle |
+| `DETAIL` | Why a `failed` deployment failed, such as `not ready after 10m0s`; empty otherwise. A failed deployment is tried again 5 minutes after it failed |
+
+A service with no deployment yet, because the server has not run its next
+deploy pass or no provider can host it, reads `No deployments yet.` under
+`Deployments`.
+
 ```shell
 $ vagabond job status unknown
 Error: job not registered: "unknown" in namespace "default"
@@ -687,6 +759,10 @@ Deregisters a job. It can no longer be dispatched, and a periodic job stops
 launching; its versions and executions are kept, and `job register` makes it
 dispatchable again. A periodic job registered again starts from the first
 match after that. Executions already running are not affected.
+
+A [service](services.md)'s deployments are removed, each shown as `removing`
+in [`job status`](#job-status) until it is gone, and its hostnames stop
+answering within 2 seconds, with `404`. `job register` deploys it again.
 
 | Flag | Default | Description |
 |---|---|---|
@@ -1175,9 +1251,11 @@ vagabond server [options]
 
 Runs the server until SIGINT or SIGTERM: the HTTP API under `/v1`, backed by
 the configured providers and store, on the `server` block's `bind` address
-(`127.0.0.1:4747` by default), and the agent listener on `agent_bind`
-(`127.0.0.1:4748` by default). Requires a `store` block unless `-dev` is
-given. See [configuration](configuration.md) and [deployment](deployment.md).
+(`127.0.0.1:4747` by default), the agent listener on `agent_bind`
+(`127.0.0.1:4748` by default), and with a `proxy` block the
+[service proxy](api.md#service-proxy) on its `bind` (`0.0.0.0:4750` by
+default). Requires a `store` block unless `-dev` is given. See
+[configuration](configuration.md) and [deployment](deployment.md).
 
 - The API is served over TLS when the `tls` block names a certificate and key.
   When it also names a `ca`, every route but `/v1/health` and
@@ -1190,13 +1268,19 @@ given. See [configuration](configuration.md) and [deployment](deployment.md).
   secrets into their environment through their templates. The signing keys are
   kept in the store, rotated every 30 days, and published at
   `/.well-known/jwks.json`.
+- With a `proxy` block, requests for [services](services.md) are taken on
+  their own listener, over TLS when its `tls` block names a certificate and
+  key. Without one, services are still deployed but nothing answers at their
+  hostnames.
+- Any listener that stops on its own stops the server, so the API never
+  answers while agents or the proxy cannot.
 - Stopping the server drains requests and leaves running dispatches to the
   next server, which resumes them once their leases lapse.
 
 | Flag | Default | Description |
 |---|---|---|
 | `-config <path>` | `$VAGABOND_CONFIG`, then the search path | Configuration file, or a directory whose `.hcl` files are all loaded |
-| `-dev` | `false` | Keep jobs, executions, quota usage, disabled providers and signing keys in memory, lost on exit. A `store` block is ignored with a warning |
+| `-dev` | `false` | Keep jobs, executions, deployments, quota usage, disabled providers and signing keys in memory, lost on exit. A `store` block is ignored with a warning |
 | `-log-level <level>` | `info` | `debug`, `info`, `warn` or `error`. Requests log at `debug`, dispatches at `info` |
 | `-log-json` | off | Write each log line as JSON in place of text ([logging](logging.md)) |
 | `-telemetry-bind <addr>` | off | Serve Prometheus metrics at `/metrics` on this address ([telemetry](telemetry.md)) |
@@ -1227,14 +1311,17 @@ does not fall through to the search path.
 4. Without `-dev`: connect to the store, apply migrations and verify the
    schema (see [database](database.md)).
 5. Load the `tls` files, warning when `bind` is beyond loopback and the API
-   checks neither tokens nor client certificates. Listen for agents and on
-   `bind`.
+   checks neither tokens nor client certificates. Listen for agents, with a
+   `proxy` block for services' requests, and on `bind`.
 6. Read which providers are disabled and, with a `vault` block, read the
    signing keys, making the first when the store has none; claim dispatches
-   whose lease lapsed and reap stale reservations. Then serve the API.
+   whose lease lapsed and reap stale reservations. Then serve the API. The
+   proxy serves once it has built its routes, and the first deploy pass runs
+   at once, beside serving.
 
-**Shutdown:** in-flight requests drain. Running dispatches are left to the
-next server, which resumes them once their leases lapse (see
+**Shutdown:** in-flight requests drain, on the proxy as on the API, and the
+proxy then settles the quota it still holds for services. Running dispatches
+are left to the next server, which resumes them once their leases lapse (see
 [background services](background-services.md)).
 
 **Logs:** one line per event on stderr, `key=value` text or JSON with
@@ -1254,10 +1341,11 @@ next server, which resumes them once their leases lapse (see
 | `vault client for <address>: ...` | A malformed `VAULT_*` variable in the server's environment ([`vault` block](configuration.md#vault-block)) |
 | `The server needs a store block, or -dev to keep everything in memory.` | No `store` block and no `-dev` |
 | `could not open the store: ...` / `could not prepare the store: ...` | Store unreachable, migration or schema check failed |
-| `loading the certificate <cert>: ...` | `tls` or `agent_tls` certificate or key unreadable or mismatched |
+| `loading the certificate <cert>: ...` | `tls`, `agent_tls` or the `proxy` block's `tls` certificate or key unreadable or mismatched |
 | `loading the CA from <path>: ...` | `tls` or `agent_tls` `ca` missing or not PEM |
 | `agent_bind <addr> is reachable beyond this machine: add an agent_tls block ...` | Non-loopback `agent_bind` with no `agent_tls` |
 | `listening for agents on <addr>: ...` | Agent address in use or not bindable |
+| `listening for services' requests on <addr>: ...` | The `proxy` block's `bind` in use or not bindable |
 | `could not read quota usage: ...` | The store opened but the quota ledger could not be loaded |
 | `listening on <addr>: ...` | API `bind` address in use or not bindable |
 | `invalid value "<value>" for flag -log-level: use debug, info, warn or error` | Bad log level |
@@ -1287,8 +1375,11 @@ vagabond agent [options]
 Runs the agent on a node: dials the server's agent address, registers the node
 into a pool, and runs the workloads the server sends on the node's containerd,
 and in Firecracker microVMs through vagabond-firecracker with `-firecracker`,
-until SIGINT or SIGTERM. Workloads keep running when the agent stops, and it
-finds them again when it starts. See [agent](agent.md) for requirements,
+until SIGINT or SIGTERM. A [service](services.md)'s instances run the same
+way, reached through tunnels on the agent's connection, and the agent stops
+one that has gone its pool's `idle` without a request. Workloads keep running
+when the agent stops, and it finds them again when it starts. See
+[agent](agent.md) for requirements,
 cgroup setup and pools, and [containerd](containerd.md) and
 [Firecracker](firecracker.md) for each executor's workloads.
 
@@ -1318,7 +1409,7 @@ snapshotter and a vagabond-firecracker answering on the socket too.
 | `-max-log-mib <MiB>` | `16` | How much of each workload's output the node keeps, its front dropped past it. At least the server's `max_log_mib`, or the server keeps less |
 | `-image-retention <duration>` | `168h` | How long an image no workload has used is kept before it is removed; `0` keeps every image ([agent workloads](agent.md#workloads)) |
 | `-cgroup-parent <path>` | agent's own cgroup | Operator-prepared cgroup to create workloads under, instead of delegating from the agent's own |
-| `-host-network` | off | Run containers on the node's own network. Off, each container gets its own network, which reaches the internet but not the node or its private networks unless the task sets `network.private` ([containerd networking](containerd.md#networking)) |
+| `-host-network` | off | Run containers on the node's own network. Off, each container gets its own network, which reaches the internet but not the node or its private networks unless the task sets `network.private` ([containerd networking](containerd.md#networking)). On, the node's containers host no [services](services.md), since instances would contend for one port |
 | `-container-pool <cidr>` | `172.30.0.0/16` | Range container addresses come from. Must not overlap a network the node routes to |
 | `-dns <address>` | `1.1.1.1` | Name server microVMs, and containers whose task does not set `network.private`, resolve through |
 | `-cni-path <dir>` | `/opt/cni/bin` | Directory holding the CNI plugins `ptp`, `host-local` and `loopback`; the image has them there |

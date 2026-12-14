@@ -267,7 +267,7 @@ func TestSubmit_LooksUpAndInvokesWithTheEvent(t *testing.T) {
 		t.Errorf("provider id = %q, logs = %q; want the request ID and the reply's output", sub.ProviderID, sub.Result.Logs)
 	}
 
-	want := quota.Execution{Memory: 256, Duration: sub.Result.Duration}
+	want := quota.Usage{Memory: 256, Duration: sub.Result.Duration}
 	if sub.Result.Billed == nil || *sub.Result.Billed != want || want.Duration <= 0 {
 		t.Errorf("Billed = %+v, want %+v", sub.Result.Billed, want)
 	}

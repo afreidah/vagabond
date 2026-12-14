@@ -19,7 +19,6 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/afreidah/vagabond/internal/agentrpc"
-	"github.com/afreidah/vagabond/internal/state/memory"
 	"github.com/afreidah/vagabond/internal/tlsconfig"
 	"github.com/afreidah/vagabond/internal/tlsconfig/tlstest"
 )
@@ -48,7 +47,7 @@ func newTLSHarness(t *testing.T) *tlsHarness {
 	}
 
 	reg, led := fixtures(t)
-	srv := New(reg, led, memory.NewExecutions(), memory.NewJobs(), memory.NewDisabled(), nil)
+	srv := New(reg, led, memoryStores(), nil)
 
 	return &tlsHarness{agentHarness: serveAgents(t, srv, serverTLS), ca: ca}
 }

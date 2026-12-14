@@ -205,7 +205,8 @@ func (c *Containerd) Close() error {
 
 // Info names the executor, once containerd answers and, unless user namespaces
 // are off, can mount images ID-mapped. Its workloads take nothing of the node
-// beyond what they declare.
+// beyond what they declare, and serve requests unless they share the node's
+// network, where instances of one service would contend for its port.
 func (c *Containerd) Info(ctx context.Context) (*agentrpc.NodeExecutor, error) {
 	if _, err := c.containerd.Version(ctx); err != nil {
 		return nil, fmt.Errorf("containerd at %s does not answer: %w", c.cfg.Socket, err)
@@ -217,7 +218,7 @@ func (c *Containerd) Info(ctx context.Context) (*agentrpc.NodeExecutor, error) {
 		}
 	}
 
-	return &agentrpc.NodeExecutor{Name: agentrpc.ExecutorContainerd}, nil
+	return &agentrpc.NodeExecutor{Name: agentrpc.ExecutorContainerd, Serves: c.net != nil}, nil
 }
 
 // -------------------------------------------------------------------------
@@ -568,6 +569,22 @@ func terminal(exit uint32, cancelled bool) execution.State {
 	default:
 		return execution.StateFailed
 	}
+}
+
+// Address is the address workload id's network namespace was given. One
+// sharing the node's network has none of its own.
+func (c *Containerd) Address(ctx context.Context, id string) (string, error) {
+	container, _, err := c.load(ctx, id)
+	if err != nil {
+		return "", err
+	}
+
+	address := labelsOf(ctx, container).address
+	if !address.IsValid() {
+		return "", fmt.Errorf("workload %s shares the node's network and has no address of its own", id)
+	}
+
+	return address.String(), nil
 }
 
 // Result returns what a finished workload produced: its exit code, unset when

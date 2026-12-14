@@ -7,8 +7,8 @@
 // provider capabilities and quota usage, reading which providers are disabled,
 // reaping reservations nothing was recorded for, claiming dispatches whose
 // owner died, collecting output and done dispatches past their retention,
-// reading and rotating the identity signing keys, and launching periodic jobs;
-// on SIGHUP, reloading the TLS certificates; and, on POST /v1/system/gc,
+// reading and rotating the identity signing keys, launching periodic jobs, and
+// deploying services; on SIGHUP, reloading the TLS certificates; and, on POST /v1/system/gc,
 // collecting at once. A task that fails is logged and runs again at its next
 // call, so one failing never stops another. Every run is counted, with when
 // each task last succeeded.
@@ -64,6 +64,7 @@ var (
 	collectTask      = upkeepTask{"gc", "collecting old executions"}
 	keysTask         = upkeepTask{"keys", "reading and rotating the signing keys"}
 	launchTask       = upkeepTask{"launch", "launching periodic jobs"}
+	deployTask       = upkeepTask{"deploy", "deploying services"}
 	certificatesTask = upkeepTask{"certificates", "reloading the TLS certificates"}
 )
 
@@ -71,8 +72,8 @@ var (
 // UPKEEP
 // -------------------------------------------------------------------------
 
-// startUpkeep runs every upkeep task on its interval, and periodic launches
-// whenever one comes, until ctx is done. The returned group is waited on to
+// startUpkeep runs every upkeep task on its interval, periodic launches
+// whenever one comes, and deploy passes, until ctx is done. The returned group is waited on to
 // know they have all stopped.
 func (s *Server) startUpkeep(ctx context.Context) *sync.WaitGroup {
 	var wg sync.WaitGroup
@@ -94,8 +95,9 @@ func (s *Server) startUpkeep(ctx context.Context) *sync.WaitGroup {
 		wg.Go(func() { s.every(ctx, keysTask, identity.RefreshEvery, s.keys.Refresh) })
 	}
 
-	// Periodic jobs get their first pass at once, without holding up serving
+	// Periodic jobs and services get their first pass at once, without holding up serving
 	wg.Go(func() { s.repeat(ctx, s.wake, time.Now(), s.launchPass) })
+	wg.Go(func() { s.repeat(ctx, s.redeploy, time.Now(), s.deployPass) })
 
 	return &wg
 }

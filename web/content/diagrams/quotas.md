@@ -1,11 +1,11 @@
 ---
 title: "Quota Accounting"
 linkTitle: "Quota Accounting"
-description: "Interactive diagram of how a task is charged against provider pools and namespace shares, admitted on headroom, reserved, settled and reaped in the ledger."
+description: "Interactive diagram of how a task, or a service's requests, is charged against provider pools and namespace shares, admitted on headroom, reserved, settled and reaped in the ledger."
 weight: 4
 ---
 
-How a task's declared shape becomes a charge against every pool of a provider and the namespace's share of it, and how the ledger admits, reserves, settles and reaps that charge. **Hover over any component** for implementation details.
+How a task's declared shape becomes a charge against every pool of a provider and the namespace's share of it, and how the ledger admits, reserves, settles and reaps that charge. A service is charged differently: the proxy estimates each deployment's instance time and requests, and charges them in blocks it reserves, settles and replaces as requests come. **Hover over any component** for implementation details.
 
 {{< diagram >}}
 
@@ -48,6 +48,18 @@ window.vagabondDiagram = {
     '    RESV -->|no execution record| REAPER[Reservation reaper<br>every 5 min, over 1 h old]:::background',
     '    REAPER --> DROP',
     '    REFRESH -->|reads| USAGE',
+    '',
+    '    PROXYREQ([Service request<br>at the proxy]):::entry --> BLOCK{Block held<br>with room?}:::decision',
+    '    BLOCK -->|yes| METER[Estimate per deployment<br>instances, linger, increment]:::process',
+    '    BLOCK -->|"none, or 80% spent"| ROLL[Reserve a block<br>a minute of every instance,<br>a full load of requests]:::process',
+    '    CHARGE -->|a block| ROLL',
+    '    ROLL -->|zero rows| LEFTOUT[Provider left out 15 s<br>next ranked provider]:::reject',
+    '    ROLL -->|rows inserted| RESV',
+    '    ROLL --> METER',
+    '    ROLL -->|block replaced| SETTLEBLK[Settle the block<br>instance time, requests]:::process',
+    '    METER -->|what the block covered| SETTLEBLK',
+    '    SWEEP[Routes refresh sweep<br>every 2 s]:::background -->|"gone cold, or<br>5 min old"| SETTLEBLK',
+    '    SETTLEBLK --> USAGE',
   ].join('\n'),
 
   info: {
@@ -69,12 +81,12 @@ window.vagabondDiagram = {
     TASK: {
       title: 'Task Declaration',
       badge: 'entry', badgeText: 'entry point',
-      body: '<p>A charge is computed from what the task declares, not from what it uses: <code>resources.cpu</code> (millicores), <code>resources.memory</code> (MiB) and <code>timeout</code>, held as a <code>quota.Execution</code>. That is what lets <code>job plan</code> price a task it is not going to run.</p><p>The same value prices the admission check, <code>free_quota_percent</code> and the dispatch reservation. An unparseable timeout counts as none.</p>'
+      body: '<p>A charge is computed from what the task declares, not from what it uses: <code>resources.cpu</code> (millicores), <code>resources.memory</code> (MiB) and <code>timeout</code>, held as a <code>quota.Usage</code>. That is what lets <code>job plan</code> price a task it is not going to run.</p><p>The same value prices the admission check, <code>free_quota_percent</code> and the dispatch reservation. An unparseable timeout counts as none.</p><p>A service&rsquo;s task has no timeout. Admission prices it as one block, the size the proxy reserves before a provider takes its requests (<code>plugin.ServiceBlock</code>), so a provider is checked and ranked by its room for one more block. What a service actually uses is charged by the proxy, as below.</p>'
     },
     CHARGE: {
       title: 'Charge per Pool',
       badge: 'process', badgeText: 'meters',
-      body: '<p><b>executions</b>: 1.<br><b>gb_seconds</b>: memory &times; timeout, counted in MiB-milliseconds.<br><b>cpu_seconds</b>: CPU &times; timeout, counted in millicore-milliseconds.<br><b>seconds</b>: timeout, counted in milliseconds.</p><p>The timeout is rounded up to a whole millisecond. GB means GiB: 1024 MiB for one second is one GB-second.</p><p>A task with no <code>timeout</code> charges 0 to every meter but <code>executions</code>; one with no memory charges 0 to <code>gb_seconds</code>, one with no CPU 0 to <code>cpu_seconds</code>. A pool charged 0 is skipped: it cannot reject the task and does not lower <code>free_quota_percent</code>.</p>'
+      body: '<p><b>executions</b>: 1.<br><b>requests</b>: 0 for a task; for a service, each request sent to a deployment.<br><b>gb_seconds</b>: memory &times; timeout, counted in MiB-milliseconds.<br><b>cpu_seconds</b>: CPU &times; timeout, counted in millicore-milliseconds.<br><b>seconds</b>: timeout, counted in milliseconds.</p><p>The timeout is rounded up to a whole millisecond. GB means GiB: 1024 MiB for one second is one GB-second.</p><p>A task with no <code>timeout</code> charges 0 to every meter but <code>executions</code>; one with no memory charges 0 to <code>gb_seconds</code>, one with no CPU 0 to <code>cpu_seconds</code>. A pool charged 0 is skipped: it cannot reject the task and does not lower <code>free_quota_percent</code>.</p><p>A service&rsquo;s block is priced by the same meters, its instance time standing in for the timeout and its requests counted on <code>requests</code>. It charges 0 to <code>executions</code>: a service&rsquo;s use never counts as an execution.</p>'
     },
     HEADROOM: {
       title: 'free_quota_percent',
@@ -83,8 +95,8 @@ window.vagabondDiagram = {
     },
     QCHECK: {
       title: 'Admission Quota Check',
-      badge: 'check', badgeText: 'check 15',
-      body: '<p>The <code>quota</code> checker, last of the 15 admission checks, finds the first pool where <code>used + charge &gt; limit</code>: the provider&rsquo;s pools in configured order, then the namespace&rsquo;s share. Exactly reaching the limit fits.</p><p>It applies only when <code>max_cost_usd</code> is unset or 0. A job with <code>max_cost_usd &gt; 0</code> passes at any usage. It reads the usage snapshot, not the store.</p><p><a href="../admission/">Admission and ranking diagram &rarr;</a></p>'
+      badge: 'check', badgeText: 'check 17',
+      body: '<p>The <code>quota</code> checker, last of the 17 admission checks, finds the first pool where <code>used + charge &gt; limit</code>: the provider&rsquo;s pools in configured order, then the namespace&rsquo;s share. Exactly reaching the limit fits.</p><p>It applies only when <code>max_cost_usd</code> is unset or 0. A job with <code>max_cost_usd &gt; 0</code> passes at any usage. It reads the usage snapshot, not the store. A service is checked for one block: a provider without room for it is rejected, and the proxy routes the service no requests there until the reason clears, while its deployment stays.</p><p><a href="../admission/">Admission and ranking diagram &rarr;</a></p>'
     },
     EXHAUSTED: {
       title: 'quota-exhausted',
@@ -104,7 +116,7 @@ window.vagabondDiagram = {
     RESV: {
       title: 'quota_reservations',
       badge: 'storage', badgeText: 'table',
-      body: '<p>Open reservations: <code>execution_id</code>, <code>namespace</code> (<code>&#39;&#39;</code> for the provider&rsquo;s own pools), <code>provider</code>, <code>pool</code>, <code>period</code>, <code>amount</code> in base units, and <code>created_at</code>.</p><p>Counted in the usage snapshot alongside settled usage, so <code>free_quota_percent</code> and the next reservation see a run while it is open. Never delete these rows by hand; each execution&rsquo;s runner settles its own, and the reaper drops those with no execution record.</p><p><a href="../database-schema/">Database schema diagram &rarr;</a></p>'
+      body: '<p>Open reservations: <code>execution_id</code>, <code>namespace</code> (<code>&#39;&#39;</code> for the provider&rsquo;s own pools), <code>provider</code>, <code>pool</code>, <code>period</code>, <code>amount</code> in base units, and <code>created_at</code>.</p><p>Counted in the usage snapshot alongside settled usage, so <code>free_quota_percent</code> and the next reservation see a run while it is open. Never delete these rows by hand; each execution&rsquo;s runner settles its own, the proxy settles its blocks, and the reaper drops those with no execution record.</p><p>A proxy block&rsquo;s rows sit under an ID of its own that no execution has.</p><p><a href="../database-schema/">Database schema diagram &rarr;</a></p>'
     },
     RAN: {
       title: 'What Ran?',
@@ -154,7 +166,7 @@ window.vagabondDiagram = {
     REAPER: {
       title: 'Reservation Reaper',
       badge: 'background', badgeText: 'every 5 min',
-      body: '<p>On <code>vagabond server</code> start, then every 5 minutes, claims reservations created more than 1 hour ago (<code>FOR UPDATE SKIP LOCKED</code>, one serializable transaction) and drops each one with no execution record, charging nothing. A process that died, or a record the store refused, between reserving and recording leaves these.</p><p>A reservation whose execution is recorded is its runner&rsquo;s to settle, and one whose record cannot be read is kept for the next pass. No provider is asked.</p><p>Logs <code>resolved abandoned quota reservations</code> with a count.</p><p><a href="../background-services/">Background services diagram &rarr;</a></p>'
+      body: '<p>On <code>vagabond server</code> start, then every 5 minutes, claims reservations created more than 1 hour ago (<code>FOR UPDATE SKIP LOCKED</code>, one serializable transaction) and drops each one with no execution record, charging nothing. A process that died, or a record the store refused, between reserving and recording leaves these.</p><p>A reservation whose execution is recorded is its runner&rsquo;s to settle, and one whose record cannot be read is kept for the next pass. No provider is asked.</p><p>A proxy block has no execution record either. A running server settles or replaces each block within about 5 minutes, and settles every block when it stops, so the reaper finds only what a server left when it died: its last block per deployment, dropped an hour on, its use never charged.</p><p>Logs <code>resolved abandoned quota reservations</code> with a count.</p><p><a href="../background-services/">Background services diagram &rarr;</a></p>'
     },
     REFRESH: {
       title: 'Usage Snapshot Refresh',
@@ -165,6 +177,41 @@ window.vagabondDiagram = {
       title: 'Usage Snapshot',
       badge: 'storage', badgeText: 'in memory',
       body: '<p>The ledger&rsquo;s in-memory copy of settled plus reserved usage, which admission and ranking read instead of the store. <code>job plan</code> uses it as it stands; dispatch refreshes it first.</p><p>A plan can be up to 15 seconds behind other servers&rsquo; charges, or older while the store is unreachable. <code>GET /v1/health</code> reports when it was last read as <code>UsageRefreshed</code>.</p>'
+    },
+    PROXYREQ: {
+      title: 'Service Request',
+      badge: 'entry', badgeText: 'proxy',
+      body: '<p>A request the proxy is about to send to one ranked provider&rsquo;s ready deployment. Before it goes, that deployment&rsquo;s meter must hold a block with room, so the provider&rsquo;s pools cover it. Each deployment has its own meter on each server, kept from one routes refresh to the next.</p><p>A provider with no pools reserves nothing, and every request passes.</p><p><a href="../services/">Services diagram &rarr;</a></p>'
+    },
+    BLOCK: {
+      title: 'Block Held with Room?',
+      badge: 'decision', badgeText: 'meter.admit',
+      body: '<p>A block has room while the larger share used, of its instance time or of its requests, is below 80%. With room, the request goes on and the block covers it.</p><p>With no block held, or one 80% spent, a new block is reserved first. A provider whose pools refused a block within the last 15s is skipped at once, without asking the store.</p>'
+    },
+    METER: {
+      title: 'Instance-Time Estimate',
+      badge: 'process', badgeText: 'proxy/meter.go',
+      body: '<p>What the deployment costs, from the requests this server has in flight: enough instances for them at the service&rsquo;s <code>concurrency</code>, never more than <code>max_instances</code>, held at their peak until the deployment goes cold, each counted until the platform&rsquo;s linger has passed after the last request. Once it has, the busy stretch is rounded up to the platform&rsquo;s billing increment, at least its minimum per instance, and the next request counts as a cold start.</p><p>For the <code>containerd</code> and <code>firecracker</code> providers the linger is the pool&rsquo;s <code>idle</code> (default 5m) and the increment 1ms, with no minimum, which follows the agent keeping an instance until it has gone <code>idle</code>.</p><p>Each request sent adds one to the block&rsquo;s requests, whether or not the deployment answers it. A server counts only its own traffic.</p><p class="dg-metric">Metrics: <code>vagabond_proxy_cold_starts_total</code> by provider</p>'
+    },
+    ROLL: {
+      title: 'Reserve a Block',
+      badge: 'process', badgeText: 'meter.roll',
+      body: '<p>Reserves, under a fresh ID and through the same <code>Ledger.Reserve</code> as a run, a block sized for a minute at full load, the same size admission prices the service at (<code>plugin.ServiceBlock</code>): one minute of instance time for each of <code>max_instances</code>, at the task&rsquo;s declared CPU and memory, and <code>concurrency</code> &times; <code>max_instances</code> requests. A block is never reserved as paid for, so a full pool refuses it whatever the job&rsquo;s <code>max_cost_usd</code>.</p><p>Once the new block is held, the block it replaces is settled. A refusal keeps the block held as it was.</p><p>A block is replaced when a request finds it 80% spent, and by the routes refresh once it is 5 minutes old while the deployment is busy.</p>'
+    },
+    LEFTOUT: {
+      title: 'Provider Left Out',
+      badge: 'reject', badgeText: 'refused block',
+      body: '<p>The provider&rsquo;s pools, or the namespace&rsquo;s share, had no room for a block. The provider takes none of this deployment&rsquo;s requests on this server for 15s, then a request tries to reserve again.</p><p>The request goes on to the next ranked provider; with none left it is answered 503, <code>No provider can answer for service &lt;name&gt; now.</code></p><p class="dg-metric">Metrics: <code>vagabond_proxy_attempts_total</code> with <code>outcome</code> <code>refused</code></p>'
+    },
+    SETTLEBLK: {
+      title: 'Settle a Block',
+      badge: 'process', badgeText: 'meter.settle',
+      body: '<p>Replaces the block&rsquo;s reservation with what it covered, through the same <code>Ledger.Settle</code> as a run: the instance time estimated since it was reserved, at the declared CPU and memory, and the requests sent. The charge goes to <code>quota_usage</code> in the period the block was reserved in.</p><p>Settled when a new block replaces it, when the deployment has gone cold, when the deployment is routed no more, and for every block when the proxy stops.</p><p><a href="../services/">Services diagram &rarr;</a></p>'
+    },
+    SWEEP: {
+      title: 'Routes Refresh Sweep',
+      badge: 'background', badgeText: 'every 2 s',
+      body: '<p>The proxy&rsquo;s routes refresh sweeps every meter it holds, so a block is settled even when no request comes: a deployment gone cold has its block settled, and a busy one whose block is 5 minutes old has it replaced. A deployment routed no more has its block settled and its meter dropped.</p><p>A failure is logged as <code>upkeep task failed</code> with <code>task</code> <code>refreshing service routes</code>, and the block stays held for the next sweep.</p><p><a href="../background-services/">Background services diagram &rarr;</a></p>'
     }
   }
 };

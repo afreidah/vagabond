@@ -3,10 +3,10 @@
 //
 // Author: Alex Freidah
 //
-// The job type vocabulary rejects service, system and sysbatch by name. They
-// are the likeliest wrong spellings, and Vagabond brokers only short-lived
-// work, so refusing them with the valid set beats accepting a job with no
-// completion to report.
+// The job type vocabulary takes batch and service, and rejects Nomad's system
+// and sysbatch by name. They are the likeliest wrong spellings, and nothing in
+// Vagabond places a job on every node, so refusing them with the valid set
+// beats accepting a job nothing would run.
 // -------------------------------------------------------------------------------
 
 package job
@@ -34,7 +34,7 @@ func TestJob_Metadata(t *testing.T) {
 // JOB TYPE
 // -------------------------------------------------------------------------
 
-// Only batch validates; long-running types and case variants do not.
+// Batch and service validate; Nomad's node-wide types and case variants do not.
 func TestJobType_Valid(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -42,9 +42,10 @@ func TestJobType_Valid(t *testing.T) {
 		want  bool
 	}{
 		{name: "batch", input: TypeBatch, want: true},
+		{name: "service", input: TypeService, want: true},
 		{name: "empty", input: "", want: false},
-		{name: "nomad service type", input: "service", want: false},
 		{name: "nomad system type", input: "system", want: false},
+		{name: "nomad sysbatch type", input: "sysbatch", want: false},
 		{name: "case variant", input: "Batch", want: false},
 	}
 
@@ -54,6 +55,18 @@ func TestJobType_Valid(t *testing.T) {
 				t.Errorf("Type(%q).Valid() = %v, want %v", tt.input, got, tt.want)
 			}
 		})
+	}
+}
+
+// A job naming no type is a batch job; one naming service is a service.
+func TestJob_Kind(t *testing.T) {
+	if got := (&Job{}).Kind(); got != TypeBatch {
+		t.Errorf("Kind() of a job naming no type = %q, want batch", got)
+	}
+
+	svc := TypeService
+	if j := (&Job{Type: &svc}); !j.IsService() {
+		t.Error("IsService() = false for a job of type service")
 	}
 }
 

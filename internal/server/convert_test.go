@@ -37,7 +37,7 @@ func TestExecutionOf_CarriesTheResult(t *testing.T) {
 			ID:       id,
 			ExitCode: new(137),
 			Duration: 35 * time.Second,
-			Billed:   &quota.Execution{CPU: 2000, Memory: 3814, Duration: 36 * time.Second},
+			Billed:   &quota.Usage{CPU: 2000, Memory: 3814, Duration: 36 * time.Second},
 			Reason:   reason,
 		},
 		LogsStart:     execution.LogChunk,

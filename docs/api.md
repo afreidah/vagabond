@@ -1,14 +1,16 @@
 ---
 title: "HTTP API"
 seoTitle: "HTTP API Reference for vagabond server"
-description: "Every route vagabond server serves under /v1, and its signing keys at /.well-known/jwks.json: parameters, request and response bodies, status codes, and the Go client."
+description: "Every route vagabond server serves under /v1, its signing keys at /.well-known/jwks.json, and the service proxy's own answers: parameters, request and response bodies, status codes, and the Go client."
 weight: 230
 ---
 
 `vagabond server` serves a JSON API under `/v1`, and the public signing keys
 Vault verifies task identities against at `/.well-known/jwks.json`. The
 [CLI](cli.md) is a client of this API; everything it does to a server goes
-through the routes below.
+through the routes below. With a `proxy` block, the server also takes
+requests for services on a listener of its own; see
+[Service proxy](#service-proxy).
 
 ## Conventions
 
@@ -18,8 +20,9 @@ through the routes below.
 **Field names:** the Go field names of the types in `internal/api`, untagged,
 so keys are `PascalCase` (`DispatchID`, `JobVersion`). Only these are omitted
 when empty: `NextLaunch` on a register response, a job and a plan;
-`Job.Periodic`; `Disabled` on a provider and a node, and its `Deadline`;
-`Meta` on a provider;
+`Job.Periodic`; `Job.Service`; `Deployments` on a job, and `Endpoint` and
+`Detail` on a deployment; `Deploys` on a task plan; `Disabled` on a provider
+and a node, and its `Deadline`; `Meta` on a provider;
 `Health.StoreError`; `Error.Diagnostics`; and `Diagnostic.Range`. Every other
 field is always present: unset strings as `""`, numbers as `0`, and unset
 times, lists and maps as `null`.
@@ -112,7 +115,7 @@ Every non-2xx response from a route in the table below has this body:
 | Status | Cause |
 |---|---|
 | 200 | Success. Every route answers 200; none use 201 or 204 |
-| 400 | Unreadable or oversized body; invalid job file (with `Diagnostics`); metadata the job does not permit; conflicting or undeclared namespace; malformed dispatch or execution ID; plan with both `Source` and `Name`; an `offset` or `limit` that is not a whole number of at least zero; an unknown `state` |
+| 400 | Unreadable or oversized body; invalid job file (with `Diagnostics`); metadata the job does not permit; conflicting or undeclared namespace; malformed dispatch or execution ID; plan with both `Source` and `Name`; an `offset` or `limit` that is not a whole number of at least zero; an unknown `state`; a periodic job or a service sent to run, or a service sent to dispatch |
 | 401 | On a server with tokens, no token (`this server requires an API token`) or one it does not know (`this server does not accept the API token sent`), with `WWW-Authenticate: Bearer`. On a server whose `tls` block names a `ca`, no verified client certificate (`this server requires a client certificate`). Never on `/v1/health` or `/.well-known/jwks.json` |
 | 403 | The token lacks the access the route needs: `token "ci" has no write access to namespace "default"`, `token "ci" is not a management token`. See [Authentication](#authentication) |
 | 404 | Job not registered in the namespace; no such dispatch or execution; the signing keys of a server with no `vault` block |
@@ -196,7 +199,12 @@ are validated as placeholders; values arrive at dispatch. Registering a stopped
 job always creates a new version and un-stops it. A job with a
 [`periodic`](job-specification.md#periodic-block) block launches on its
 schedule from then on, and registering wakes this server's scheduler so a
-launch sooner than its next check is not missed.
+launch sooner than its next check is not missed. A [service](services.md) is
+deployed to every provider a [plan](#plan-a-job) lists in its `Deploys`, each
+new version replacing the last provider by provider, and registering wakes
+this server's deployer so the deployments start at once rather than within
+5 s. The response does not wait for any deployment; read them with
+[`GET /v1/job/{name}`](#read-a-job).
 
 | Parameter | In | Description |
 |---|---|---|
@@ -269,6 +277,7 @@ Response, `[]Job`:
 | `Updated` | Last register or stop |
 | `Periodic` | For a periodic job that is not stopped: `Crons`, `TimeZone` and `ProhibitOverlap`, with the zone and overlap rule filled in when the job file leaves them out. Left out for any other job |
 | `NextLaunch` | When that job next launches, in UTC. Left out with `Periodic` |
+| `Service` | `true` when the current version is a [service](services.md), stopped or not. Left out for any other job |
 
 A periodic job's entry:
 
@@ -323,6 +332,44 @@ and `Executions`.
 | `Versions[].Registered` | When it was stored. Sources are not returned |
 | `Dispatches` | [`Dispatch`](#read-a-dispatch) objects as a [listing](#list-dispatches) returns them, newest first, at most 20: no executions and no metadata |
 | `Executions` | [`Execution`](#execution-object) objects, newest first, at most 20 |
+| `Deployments` | For a [service](services.md): every `Deployment` of it, by version, oldest first, then by provider name. Left out for any other job, and for a service with none |
+
+A service's `Deployment`, one version on one provider:
+
+```json
+{
+  "Namespace": "default",
+  "Name": "thumbnailer",
+  "Version": 2,
+  "Stopped": false,
+  "Updated": "2026-12-14T09:30:12Z",
+  "Service": true,
+  "Versions": [ { "Version": 2, "Registered": "2026-12-14T09:30:12Z" } ],
+  "Dispatches": [],
+  "Executions": [],
+  "Deployments": [
+    {
+      "ID": "0193c1e2-4a10-7d3b-9e2f-1c5a8b7d6e40",
+      "Provider": "homelab",
+      "Version": 2,
+      "State": "ready",
+      "Instances": 1,
+      "Updated": "2026-12-14T09:30:13Z"
+    }
+  ]
+}
+```
+
+| Field | Description |
+|---|---|
+| `Deployments[].ID` | UUIDv7, the deployment's name on the platform |
+| `Deployments[].Provider` | Provider label from the configuration |
+| `Deployments[].Version` | The job version deployed. An older version stays `ready` on a provider until the current one is `ready` there |
+| `Deployments[].State` | `deploying`, `ready`, `failed` or `removing`. Only `ready` takes requests |
+| `Deployments[].Endpoint` | Where the platform serves it. Left out for a `containerd` or `firecracker` provider, whose instances are reached through their nodes |
+| `Deployments[].Detail` | Why a `failed` deployment failed, such as `not ready after 10m0s`. Left out otherwise |
+| `Deployments[].Instances` | Instances running for it on the agent nodes connected to this server. `0` for a provider not made of nodes; on a `containerd` or `firecracker` provider, `0` until a request starts one and again once every instance has gone the pool's `idle` without a request |
+| `Deployments[].Updated` | When its state last changed |
 
 Errors: 400 (namespace), 404, 503.
 
@@ -335,6 +382,11 @@ stops launching. Versions and executions are kept; running dispatches are not
 cancelled. Registering the job again revives it, and a periodic one starts from
 the first match after that. Stopping a stopped job succeeds and changes
 `Updated`.
+
+Stopping a [service](services.md) wakes this server's deployer, which removes
+every deployment of it, and the proxy stops answering at its hostnames once
+its routes are next built, within 2 s. Each deployment shows `removing` in
+`Deployments` until its removal finishes, then leaves the list.
 
 | Parameter | In | Description |
 |---|---|---|
@@ -422,7 +474,7 @@ Errors:
 
 | Status | Cause |
 |---|---|
-| 400 | Empty or malformed body; metadata the job does not permit (`job "build" is not parameterized, so dispatch takes no metadata`, undeclared key, missing required key); job invalid with this metadata (with `Diagnostics`); namespace |
+| 400 | Empty or malformed body; metadata the job does not permit (`job "build" is not parameterized, so dispatch takes no metadata`, undeclared key, missing required key); job invalid with this metadata (with `Diagnostics`); namespace; a [service](services.md), which has no runs: `job "<job>" is a service, deployed while it is registered; it has no runs to dispatch` |
 | 404 | Job not registered in the namespace |
 | 409 | Job is stopped |
 | 503 | Store unreachable; no run was started |
@@ -438,7 +490,9 @@ Runs a job file once without registering it. The dispatch records
 `JobVersion: 0`. A file with a [`periodic`](job-specification.md#periodic-block)
 block is refused with 400,
 `job "<job>" is periodic; register it with vagabond job register`: only its
-schedule launches it, once it is registered.
+schedule launches it, once it is registered. A [service](services.md) is
+refused with 400, `job "<job>" is a service; deploy it with vagabond job register`:
+it is deployed only once registered.
 
 | Parameter | In | Description |
 |---|---|---|
@@ -460,8 +514,8 @@ Request, `RunRequest`:
 
 Response: `DispatchResponse`, as for [dispatch](#dispatch-a-registered-job).
 
-Errors: 400 (invalid job or metadata, with `Diagnostics`; a periodic job;
-namespace), 503.
+Errors: 400 (invalid job or metadata, with `Diagnostics`; a periodic job; a
+service; namespace), 503.
 
 ### List dispatches
 
@@ -676,10 +730,11 @@ Response, `Plan`:
 | `Rejections[].Reason` | First rule failed; a [reason code](scheduling.md#reason-codes) |
 | `Rejections[].Detail` | Human-readable explanation |
 | `Rejections[].Also` | Other reason codes the provider also failed; `null` when none |
-| `Selected` | Provider the task would run on; empty when no candidate |
+| `Selected` | Provider the task would run on; empty when no candidate. For a service, the provider its requests go to first, with quota checked and headroom ranked for one block of the service's usage ([Metering](services.md#metering)) |
 | `EstimatedCost` | Estimated cost of `Selected`; always `0` |
 | `Retryable` | With no `Selected`: `true` when the refusal may clear on its own (quota recovering, provider healthy again) |
 | `Tiers` | Tier mode the candidates were ordered under: `strict` or `weighted` (see [tiers](scheduling.md#tiers)) |
+| `Deploys` | For a [service](services.md): every provider it would be deployed to, each once, the admitted ones best first, then those rejected only for reasons that may clear (`quota-exhausted`, `provider-disabled`, `node-disabled`, `provider-unhealthy`), so they take requests once the reasons clear. Left out for any other task, and for a service with nowhere to deploy |
 | `NextLaunch` | With a `Source` that has a [`periodic`](job-specification.md#periodic-block) block: when the job would first launch if it were registered now, in UTC. Left out otherwise |
 
 Errors: 400 (invalid job or metadata, both `Source` and `Name`, namespace), 404
@@ -1410,6 +1465,88 @@ plain HTTP.
 ```bash
 curl -s --cacert /etc/vagabond/ca.crt https://vagabond.internal:4747/v1/health
 curl -s --cacert /etc/vagabond/ca.crt --cert ci.pem --key ci-key.pem https://vagabond.internal:4747/v1/jobs
+```
+
+## Service proxy
+
+A `proxy` block in the `server` block opens a second HTTP listener, apart
+from the API, that takes requests for [services](services.md). Each request
+is matched to a service by its host and sent to a ready deployment of it, the
+best-ranked provider first. The response is the service's own; the proxy
+answers by itself only when it cannot send the request on. The listener
+serves no `/v1` route.
+
+```hcl
+server {
+  proxy {
+    bind   = "0.0.0.0:4750"              # default
+    domain = "svc.example.com"           # optional
+    tls {
+      cert = "/etc/vagabond/proxy.crt"
+      key  = "/etc/vagabond/proxy.key"
+    }
+  }
+}
+```
+
+| Setting | Effect |
+|---|---|
+| No `proxy` block | No listener. Services are still deployed, but nothing answers at their hostnames |
+| `bind` | Where the proxy listens. Default `0.0.0.0:4750`, every interface: callers come from anywhere, and the proxy checks a `token` service's callers by their token |
+| `domain` | Every service also answers at `<job>.<namespace>.<domain>`. Without it, a service answers only at the `hostnames` it declares |
+| `tls` | `cert` and `key` serve HTTPS, TLS 1.3 at least, reloaded on `SIGHUP` with the other pairs. No client certificate is asked for, and a `ca` here is refused with `Unused proxy CA`. Without the block the proxy serves plain HTTP, for a load balancer in front to end TLS |
+
+A request's `Host` is matched without its port or a trailing dot, in lower
+case. Routes are built from the store every 2 s, so a change made through
+any server, a service registered or stopped or a deployment become `ready` or
+removed, reaches every proxy within 2 s. A hostname two services claim goes
+to the first by namespace, then by name.
+
+The proxy's own answers, each a `text/plain` body:
+
+| Status | Body | When |
+|---|---|---|
+| 404 | `No service answers at <host>.` | No service that is registered and not stopped answers at the host |
+| 401 | `Service <name> takes requests carrying a token with read on namespace <namespace> in X-Vagabond-Token.` | A `token` service, and `X-Vagabond-Token` is missing or carries a secret the server does not accept. On a server that declares no `token` blocks, every request to a `token` service |
+| 403 | The same | The token has no `read` or `write` in the service's namespace and is not a management token |
+| 502 | `Service <name> failed to answer.` | A provider failed before answering a request that has a body, which cannot be sent twice |
+| 503 | `No provider can answer for service <name> now.` | No deployment of the service is `ready`, or every provider with one refused the request or failed |
+
+- `access = "token"`, the default, reads the token from `X-Vagabond-Token`
+  only. `Authorization` is passed to the service untouched, for its own use.
+- `X-Vagabond-Token` is removed before the request is sent on, for a
+  `public` service too, so a service never sees a Vagabond secret.
+- Each refresh ranks the providers with a `ready` deployment as admission
+  does, charging the service one block: a minute of instance time for each of
+  its `max_instances`, and `concurrency` x `max_instances` requests
+  ([Metering](services.md#metering)). A provider whose pools cannot hold one
+  more block, by the usage snapshot, is left out of the route until they can,
+  and one admission rejects for any other reason is left out too.
+- A provider whose quota pools refuse the proxy a block when it reserves one
+  is skipped, and left out for 15 s. A provider that fails before answering,
+  because no instance could start or the connection failed, passes a request
+  with no body to the next provider.
+- Once a response's headers arrive, it is passed through unchanged, streamed
+  as it comes, and an upgraded connection such as a WebSocket is carried
+  both ways. The service sees the `Host` the caller sent, with
+  `X-Forwarded-For`, `X-Forwarded-Host` and `X-Forwarded-Proto` set.
+- While the store is unreachable the proxy keeps the routes it last built. A
+  provider with quota pools then takes requests only while the block it holds
+  has room, since no new block can be reserved.
+- A server reaches only the agent nodes connected to it, so its proxy starts
+  and reaches a `containerd` or `firecracker` provider's instances only on
+  those nodes.
+- A failed attempt is logged at warn as
+  `a provider failed to answer for a service`, with `namespace`, `service`,
+  `provider` and `error`. Requests are counted in the
+  `vagabond_proxy_*` metrics ([Telemetry](telemetry.md)) and traced, one span
+  per request named `proxy <service>.<namespace>`, but not logged one by one.
+
+```bash
+# A token service, at the name the domain gives it
+curl -s -H "X-Vagabond-Token: $VAGABOND_TOKEN" https://reports.default.svc.example.com/
+# A public service, at a hostname it declares
+curl -s https://thumbs.example.com/healthz
 ```
 
 ## Go client

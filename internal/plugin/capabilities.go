@@ -73,13 +73,14 @@ type Features uint64
 // The features. InternetEgress reaches the internet; PrivateNetwork reaches the
 // provider's private networks; ArbitraryImages runs any container image, not
 // only its own; Vault takes tasks reading secrets from Vault; Files places the
-// files a task's templates write.
+// files a task's templates write; Services hosts a service job's task.
 const (
 	FeatureInternetEgress Features = 1 << iota
 	FeaturePrivateNetwork
 	FeatureArbitraryImages
 	FeatureVault
 	FeatureFiles
+	FeatureServices
 )
 
 // Limits is the largest task a provider accepts. A nil field advertises no
@@ -96,7 +97,7 @@ type Limits struct {
 // plan reports it with each candidate. The zero value advertises nothing,
 // because admission rejects what it cannot confirm. EstimatedCost is zero for
 // every current provider and exists so that max_cost_usd = 0 is checked
-// against a published number.
+// against a published number. Billing matters only with FeatureServices.
 //
 // Methods take a pointer receiver: a value copy still shares the slices'
 // backing arrays, so it buys no immutability. Clone takes a real copy.
@@ -114,6 +115,7 @@ type Capabilities struct {
 	Isolation string // how a workload is kept from others: an Isolation value, empty if unknown
 
 	EstimatedCost job.Cost // one execution, once free-tier no longer covers it
+	Billing       Billing  // how a service's instance time is billed
 
 	ObservedAt time.Time
 

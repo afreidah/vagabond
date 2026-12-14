@@ -46,7 +46,7 @@ func TestInput_AttributesMergeQuota(t *testing.T) {
 	}
 	setFreePercent(in, 72)
 
-	attrs := in.Attributes(quota.Execution{})
+	attrs := in.Attributes(quota.Usage{})
 
 	if got := attrs[plugin.AttrFreeQuotaPercent]; got != "72" {
 		t.Errorf("attrs[%q] = %q, want %q", plugin.AttrFreeQuotaPercent, got, "72")
@@ -67,7 +67,7 @@ func TestInput_AttributesMergeMeta(t *testing.T) {
 	}
 	setFreePercent(in, 72)
 
-	attrs := in.Attributes(quota.Execution{})
+	attrs := in.Attributes(quota.Usage{})
 
 	if got := attrs[plugin.MetaPrefix+"region"]; got != "us-south" {
 		t.Errorf("attrs[%q] = %q, want us-south", plugin.MetaPrefix+"region", got)
@@ -93,7 +93,7 @@ func TestInput_AttributesMergeTier(t *testing.T) {
 		}
 
 		want := strconv.Itoa(tier)
-		if got := in.Attributes(quota.Execution{})[plugin.AttrTier]; got != want {
+		if got := in.Attributes(quota.Usage{})[plugin.AttrTier]; got != want {
 			t.Errorf("attrs[%q] = %q, want %q", plugin.AttrTier, got, want)
 		}
 	}

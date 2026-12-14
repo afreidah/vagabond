@@ -24,8 +24,9 @@ import (
 var errNoExecutor = errors.New("the node has no such executor")
 
 // Executor runs one kind of workload on the node: containers on containerd, or
-// microVMs through vagabond-firecracker. Anything it does not hold is
-// executor.ErrUnknown.
+// microVMs through vagabond-firecracker. Address is where a workload listens
+// on the node, which a service's instance is reached at. Anything it does not
+// hold is executor.ErrUnknown.
 type Executor interface {
 	Info(ctx context.Context) (*agentrpc.NodeExecutor, error)
 	Submit(ctx context.Context, id string, w *agentrpc.Workload) error
@@ -35,6 +36,7 @@ type Executor interface {
 	Release(ctx context.Context, id string) error
 	Logs(ctx context.Context, id string, offset int64, w execution.LogWriter) error
 	Held(ctx context.Context) ([]*agentrpc.Held, error)
+	Address(ctx context.Context, id string) (string, error)
 }
 
 // executors are the node's executors in the order given, info[i] what all[i]

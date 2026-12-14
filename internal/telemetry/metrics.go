@@ -30,6 +30,7 @@ import (
 type Metrics struct {
 	HTTP      httpMetrics
 	Dispatch  dispatchMetrics
+	Proxy     proxyMetrics
 	Providers providerMetrics
 	Store     storeMetrics
 	Upkeep    upkeepMetrics
@@ -50,6 +51,7 @@ func newMetrics(reg *prometheus.Registry) *Metrics {
 	return &Metrics{
 		HTTP:      newHTTPMetrics(f),
 		Dispatch:  newDispatchMetrics(f),
+		Proxy:     newProxyMetrics(f),
 		Providers: newProviderMetrics(f),
 		Store:     newStoreMetrics(f),
 		Upkeep:    newUpkeepMetrics(f),

@@ -50,7 +50,7 @@ type Input struct {
 // provider, merging the quota-derived ones into the capability snapshot.
 // provider.free_quota_percent depends on the task, since a pool the task does
 // not charge cannot constrain it.
-func (in *Input) Attributes(e quota.Execution) map[string]string {
+func (in *Input) Attributes(e quota.Usage) map[string]string {
 	attrs := in.Capabilities.Attributes()
 	attrs[plugin.AttrFreeQuotaPercent] = strconv.Itoa(in.Quota.FreePercent(e))
 	attrs[plugin.AttrTier] = strconv.Itoa(in.Tier)

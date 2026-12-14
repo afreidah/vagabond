@@ -1,7 +1,7 @@
 ---
 title: "containerd"
 seoTitle: "containerd: Workloads in Containers on Your Own Nodes"
-description: "The containerd executor: the containerd provider, how a task becomes a container on an agent node, its process, labels, network, hardening and user namespace, states, output, timeouts, cancellation, release and agent restarts."
+description: "The containerd executor: the containerd provider, how a task becomes a container on an agent node, its process, labels, network, service instances, hardening and user namespace, states, output, timeouts, cancellation, release and agent restarts."
 weight: 515
 ---
 
@@ -30,10 +30,12 @@ provider "homelab" {
 }
 ```
 
-The settings, `pool` and `placement`, and how the provider behaves with no
-nodes connected, are in [Declaring a provider](agent.md#declaring-a-provider).
-Its nodes publish `provider.isolation` as `container`, and the executor adds no
-overhead to what a workload takes from a node's room.
+The settings, `pool`, `placement` and a service instance's `idle`, and how
+the provider behaves with no nodes connected, are in
+[Declaring a provider](agent.md#declaring-a-provider). Its nodes publish
+`provider.isolation` as `container`, and `provider.services` as `true` unless
+the agent runs with `-host-network` ([Services](#services)). The executor adds
+no overhead to what a workload takes from a node's room.
 
 ## Requirements
 
@@ -99,7 +101,7 @@ State lives on the container as labels, so it survives the agent:
 | `vagabond.cpu` | Declared millicores |
 | `vagabond.memory` | Declared MiB |
 | `vagabond.private` | `true` when the task sets `network.private` |
-| `vagabond.address` | The container's address, set just before the task starts; absent with `-host-network` |
+| `vagabond.address` | The container's address, set just before the task starts, where the agent reaches a service's instance; absent with `-host-network` |
 | `vagabond.idrange` | The container's user ID range, `-1` with `-no-userns` |
 | `vagabond.cancelled` | `true` once cancelled |
 
@@ -208,7 +210,31 @@ With `-host-network`, containers run in the node's network namespace, with
 its resolv.conf, and reach everything the node does. Nothing is attached and
 no table is written, and the CNI plugins are not needed. A container in a
 user namespace cannot mount its own `/sys` on the node's network, so it gets
-the node's `/sys`, read-only.
+the node's `/sys`, read-only. The node's containers then host no
+[services](#services).
+
+## Services
+
+The executor hosts the instances of [services](services.md) unless the agent
+runs with `-host-network`. Its `Info` says whether it serves, and the node
+publishes `provider.services` to match. On the node's own network every
+instance of a service would listen on the same port, so with
+`-host-network` the node is rejected for a service with `service-unsupported`.
+
+An instance is a container like any other, given the service's port and its
+deployment. The agent reaches it from the node at its `vagabond.address`, on
+the service's `port`, which the table lets through as any connection the node
+opens to a container. Nothing is published on the node, and the table still
+drops every new connection from the network or from another container, so
+requests reach an instance only through the agent's tunnels
+([Service instances](agent.md#service-instances)). What the instance itself
+reaches follows the rules above: the node and the LAN only when its task sets
+`network.private`.
+
+An instance has no `timeout`. The agent stops one that has gone the
+provider's `idle`, `5m` by default, without a request, as `Cancel` stops a
+container, so it ends `cancelled`, and releases it once the server answers its
+next report.
 
 ## Hardening
 
@@ -336,4 +362,7 @@ taken. Its first report to
 the server lists every container held, so the server counts their room again
 and answers with any it has no use for. Every container in the `vagabond`
 namespace is reported as held; one without `vagabond.cpu` and
-`vagabond.memory` labels counts as zero size.
+`vagabond.memory` labels counts as zero size. Which containers are service
+instances is kept in the agent's memory only, so after a restart the server
+answers each instance as no execution's, and the agent releases it, running
+or not ([Service instances](agent.md#service-instances)).

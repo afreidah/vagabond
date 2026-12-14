@@ -250,7 +250,7 @@ func recordOf(row *db.Execution) (*execution.Record, error) {
 	}
 
 	if row.BilledMs != nil {
-		r.Result.Billed = &quota.Execution{
+		r.Result.Billed = &quota.Usage{
 			CPU:      int(ptr.Deref(row.BilledCpu)),
 			Memory:   int(ptr.Deref(row.BilledMemory)),
 			Duration: time.Duration(*row.BilledMs) * time.Millisecond,

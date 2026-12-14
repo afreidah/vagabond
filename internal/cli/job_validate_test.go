@@ -112,7 +112,7 @@ func TestJobValidate_ValidationError(t *testing.T) {
 func TestJobValidate_ReportsEveryProblem(t *testing.T) {
 	src := `
 job "broken" {
-  type = "service"
+  type = "system"
 
   task "one" {
     driver  = "oci-job"

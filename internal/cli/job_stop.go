@@ -35,7 +35,8 @@ Usage: vagabond job stop [options] <name>
   Deregisters a registered job. It can no longer be dispatched; its versions and
   executions are kept, and registering it again makes it dispatchable.
 
-  Executions already running are not affected.
+  Executions already running are not affected. A service's deployments are
+  removed, and its hostnames stop answering.
 
 Stop Options:
 

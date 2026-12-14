@@ -1,7 +1,7 @@
 ---
 title: "Firecracker"
 seoTitle: "Firecracker: Workloads in MicroVMs on Your Own Nodes"
-description: "The Firecracker executor: the firecracker provider, and the vagabond-firecracker daemon and its guest init: requirements, flags, deployment, kernel and initramfs, microVM sizing, networking, restarts, the executor protocol, logging, troubleshooting and testing."
+description: "The Firecracker executor: the firecracker provider, and the vagabond-firecracker daemon and its guest init: requirements, flags, deployment, kernel and initramfs, microVM sizing, networking, service instances, restarts, the executor protocol, logging, troubleshooting and testing."
 weight: 520
 ---
 
@@ -24,12 +24,14 @@ provider "homelab-vm" {
 }
 ```
 
-The settings, `pool` and `placement`, and how the provider behaves with no
-nodes connected, are in [Declaring a provider](agent.md#declaring-a-provider).
+The settings, `pool`, `placement` and a service instance's `idle`, and how
+the provider behaves with no nodes connected, are in
+[Declaring a provider](agent.md#declaring-a-provider).
 `pool` defaults to the provider's label, so a provider sharing a pool with a
 `containerd` one names it, as here. Its nodes publish `provider.isolation` as
-`vm`, and each workload takes `--vmm-overhead` of memory from a node's room on
-top of its declared size ([Sizing](#sizing)).
+`vm` and `provider.services` as `true` ([Services](#services)), and each
+workload takes `--vmm-overhead` of memory from a node's room on top of its
+declared size ([Sizing](#sizing)).
 
 ## vagabond-firecracker
 
@@ -419,6 +421,31 @@ The microVM resolves through `--dns`. The kernel takes it from `ip=` and
 publishes it in `/proc/net/pnp`, and `vagabond-init` writes that to the
 image's `/etc/resolv.conf` before the workload starts.
 
+## Services
+
+The executor always hosts the instances of [services](services.md): every
+microVM has an address of its own, so instances of one service never contend
+for a port. `Info` answers `serves`, and the node publishes
+`provider.services` as `true`.
+
+An instance is a microVM like any other, given the service's port and its
+deployment. The daemon reports the guest's address on its `/30` in `Status`,
+`172.16.0.6` on slot 1, and the agent connects the instance's tunnels to that
+address on the service's `port`, from the host, which the table lets through
+as any connection the host opens to a microVM. Nothing is published on the
+host, and the table still drops every connection routed in from another
+machine or another microVM, so requests reach an instance only through the
+agent's tunnels ([Service instances](agent.md#service-instances)). What the
+instance itself reaches follows the rules above: the host and the uplink's
+network only when its task sets `network.private`.
+
+An instance has no `timeout`. The agent stops one that has gone the
+provider's `idle`, `5m` by default, without a request, as `Cancel` stops a
+microVM, so it ends `cancelled`, and releases it once the server answers its
+next report. Which microVMs are instances is kept in the agent's memory only,
+so after the agent restarts the server answers each instance as no
+execution's, and the agent releases it, running or not.
+
 ## Workloads
 
 ### Submit
@@ -539,10 +566,12 @@ and `make generate` the Go client the agent's firecracker executor uses.
 | `Submit` | `execution_id`, `process` (`args`, `env`, `working_dir`, `uid`, `gid`, `additional_gids`), `resources` (`cpu` millicores, `memory` MiB), `timeout`, `root_drive`, `root_fstype`, `cgroup`, `private_network` | `state`, `provider_id`: the execution ID |
 | `ReadLogs` | `execution_id`, `offset` | `data`, `ended`, and `offset`, where `data` begins |
 | `Held` | empty | `held[]`: every execution held, ended or not, with its declared `resources` plus `--vmm-overhead` of memory, and `running` until its Firecracker has exited |
-| `Info` | empty | `name`, `firecracker`, and `overhead`, `--vmm-overhead` as memory, which the agent registers and the server adds to each reservation |
+| `Info` | empty | `name`, `firecracker`; `overhead`, `--vmm-overhead` as memory, which the agent registers and the server adds to each reservation; and `serves`, always `true` |
 
 `Status`, `Result`, `Cancel` and `Release` take an `execution_id` and answer
-as the agent's own do ([RPCs](agent.md#rpcs)).
+as the agent's own do ([RPCs](agent.md#rpcs)). `Status` also answers
+`address`, the guest's address on its slot's `/30`, where the agent reaches a
+service instance.
 
 `Submit` refuses, with `InvalidArgument`, an execution ID that is not 1 to 64
 letters, digits and hyphens; no `memory`; a negative `timeout`; no `args`; no

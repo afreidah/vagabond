@@ -4,10 +4,11 @@
 // Author: Alex Freidah
 //
 // The process that runs on a node, apart from the server. Dials the server,
-// registers the node, and serves its executions on the same connection until
-// it drops, then dials again. Workloads outlive the connection: they belong to
-// containerd or vagabond-firecracker, and the agent reports what it still
-// holds each time it registers.
+// registers the node, and serves its executions and tunnels to its service
+// instances on the same connection until it drops, then dials again.
+// Workloads outlive the connection: they belong to containerd or
+// vagabond-firecracker, and the agent reports what it still holds each time
+// it registers.
 // -------------------------------------------------------------------------------
 
 package agent
@@ -52,12 +53,14 @@ type Config struct {
 	Version string
 }
 
-// Agent is one node's connection to its server.
+// Agent is one node's connection to its server, and the service instances it
+// started, which outlive any one connection.
 type Agent struct {
-	cfg  Config
-	node fingerprint.Node
-	exec *executors
-	tel  *telemetry.Telemetry
+	cfg       Config
+	node      fingerprint.Node
+	exec      *executors
+	instances *instances
+	tel       *telemetry.Telemetry
 }
 
 // -------------------------------------------------------------------------
@@ -79,7 +82,7 @@ func New(
 	tel = tel.Named("agent")
 	tel.Logger = tel.With("node", cfg.Name, "server_addr", cfg.Server)
 
-	return &Agent{cfg: *cfg, node: node, exec: exec, tel: tel}, nil
+	return &Agent{cfg: *cfg, node: node, exec: exec, instances: newInstances(exec), tel: tel}, nil
 }
 
 // -------------------------------------------------------------------------
@@ -126,13 +129,13 @@ func (a *Agent) connect(ctx context.Context) error {
 	defer func() { _ = session.Close() }()
 
 	changed := make(chan struct{}, 1)
-	local := newExecutions(a.exec, &agentrpc.Resources{Cpu: a.node.CPU, Memory: a.node.Memory}, changed)
+	local := newExecutions(a.exec, &agentrpc.Resources{Cpu: a.node.CPU, Memory: a.node.Memory}, changed, a.instances)
 
-	// The server calls this endpoint down the session the agent opened; a handler's panic answers Internal.
+	// The server calls this endpoint, and opens tunnels to instances, down the session the agent opened
 	srv := agentrpc.NewServer(a.tel)
 	agentrpc.RegisterAgentExecutionsServer(srv, local)
 
-	go func() { _ = session.Serve(srv) }()
+	go func() { _ = session.Serve(srv, a.instances.connect) }()
 	defer srv.Stop()
 
 	if err := a.register(ctx, session, local); err != nil {
@@ -157,6 +160,8 @@ func (a *Agent) connect(ctx context.Context) error {
 		case <-ticker.C:
 		}
 
+		a.stopIdle(ctx, local)
+
 		// Not fatal: the next report carries everything; a dead session ends via Done.
 		if err := a.register(ctx, session, local); err != nil {
 			a.tel.Metrics.Agent.ReportFailures.Inc()
@@ -174,6 +179,8 @@ func (a *Agent) register(ctx context.Context, session *agentrpc.Session, local *
 	if err != nil {
 		return fmt.Errorf("listing workloads: %w", err)
 	}
+
+	a.instances.mark(held)
 
 	answer, err := agentrpc.NewNodeClient(session.Peer()).Register(ctx, &agentrpc.NodeRegisterRequest{
 		Name:         a.cfg.Name,
@@ -194,9 +201,27 @@ func (a *Agent) register(ctx context.Context, session *agentrpc.Session, local *
 	return nil
 }
 
-// apply releases the workloads the server has no use for and stops those
-// still running past the node's drain deadline. One that fails is logged; the
-// server names it again on the next report.
+// stopIdle stops each service instance no request has used for its idle time.
+// Its exit shows on the next report, and the server then has it released. One
+// that fails to stop is logged and tried again on the next report.
+func (a *Agent) stopIdle(ctx context.Context, local *executions) {
+	for _, id := range a.instances.idle() {
+		stopped, err := local.stop(ctx, id)
+
+		switch {
+		case err != nil:
+			a.tel.WarnContext(ctx, "stopping an idle service instance failed", "execution_id", id, "error", err)
+			a.instances.retry(id)
+		case stopped:
+			a.tel.InfoContext(ctx, "stopped an idle service instance", "execution_id", id)
+		}
+	}
+}
+
+// apply releases the workloads the server has no use for and stops those it
+// cancelled: past the node's drain deadline, or instances of a service no
+// longer deployed. One that fails is logged; the server names it again on the
+// next report.
 func (a *Agent) apply(ctx context.Context, local *executions, answer *agentrpc.NodeRegisterResponse) {
 	// Released as the server would, so the next report shows the room free.
 	for _, id := range answer.GetRelease() {
@@ -209,15 +234,15 @@ func (a *Agent) apply(ctx context.Context, local *executions, answer *agentrpc.N
 		a.tel.InfoContext(ctx, "released a workload the server has no use for", "execution_id", id)
 	}
 
-	// Stopped so their jobs can run elsewhere; one that ended first keeps its outcome.
+	// Stopped so their jobs can run elsewhere, or their service is gone; one that ended first keeps its outcome.
 	for _, id := range answer.GetCancel() {
 		stopped, err := local.stop(ctx, id)
 
 		switch {
 		case err != nil:
-			a.tel.WarnContext(ctx, "cancelling a workload past its node's drain deadline failed", "execution_id", id, "error", err)
+			a.tel.WarnContext(ctx, "cancelling a workload the server stopped failed", "execution_id", id, "error", err)
 		case stopped:
-			a.tel.InfoContext(ctx, "cancelled a workload past its node's drain deadline", "execution_id", id)
+			a.tel.InfoContext(ctx, "cancelled a workload the server stopped", "execution_id", id)
 		}
 	}
 }

@@ -2,15 +2,18 @@
 title: "Documentation"
 linkTitle: "Docs"
 seoTitle: "Documentation Overview"
-description: "Vagabond documentation: job files, scheduling, quotas, dispatch, configuration, deployment, agents and provider plugins."
+description: "Vagabond documentation: job files, services, scheduling, quotas, dispatch, configuration, deployment, agents and provider plugins."
 ---
 
 Vagabond is a compute broker for short-lived, stateless jobs on Cloud Run Jobs,
-Cloud Build, Code Engine Jobs, AWS Lambda, OCI Functions and agent nodes. Jobs
-are written in Nomad-style HCL. For each task,
+Cloud Build, Code Engine Jobs, AWS Lambda, OCI Functions and agent nodes, and
+for request-driven services on agent nodes. Jobs are written in Nomad-style
+HCL. For each task,
 the server rejects backends that fail the job's constraints, resources, cost
 limit or remaining quota, scores the rest, runs the task on the selected
-backend, and records what it used.
+backend, and records what it used. A service is deployed to every backend
+that can host it, and the server's proxy sends each request to the best
+ranked one with quota left.
 
 | Section | Page | Covers |
 |---|---|---|
@@ -18,6 +21,7 @@ backend, and records what it used.
 | | [Architecture](architecture.md) | Components, the pipeline, packages and boundaries |
 | | [Diagrams](../diagrams/) | Interactive diagrams of each part, with notes on every component |
 | Using Vagabond | [Job specification](job-specification.md) | Every block and attribute of a job file |
+| | [Services](services.md) | Request-driven services: deployments, the proxy, instances on agent nodes, metering |
 | | [CLI](cli.md) | Every command and flag |
 | | [HTTP API](api.md) | Every route, request and response |
 | Scheduling and dispatch | [Scheduling](scheduling.md) | Admission checks, reason codes, ranking |
@@ -36,6 +40,6 @@ backend, and records what it used.
 | | [Code Engine Jobs](providers/code-engine.md) | The `code-engine` provider |
 | | [AWS Lambda](providers/lambda.md) | The `lambda` provider |
 | | [OCI Functions](providers/oci-functions.md) | The `oci-functions` provider |
-| | [Writing a provider](writing-a-provider.md) | The plugin contract |
+| | [Writing a provider](writing-a-provider.md) | The plugin contract, and the contract for hosting services |
 | Contributing | [Style guide](style-guide.md) | Coding conventions |
 | | [Contributing](../CONTRIBUTING.md) | Build, test and pull request workflow |
