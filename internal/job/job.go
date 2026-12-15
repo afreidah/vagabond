@@ -12,7 +12,10 @@
 package job
 
 import (
+	"maps"
 	"slices"
+
+	"github.com/hashicorp/hcl/v2"
 
 	"github.com/afreidah/vagabond/internal/ptr"
 )
@@ -45,26 +48,41 @@ type File struct {
 //
 // Namespace is nil when the job names none; the caller's -namespace or the
 // default namespace applies. Periodic is nil for a job launched only by hand.
+//
+// ParameterizedBlock is left undecoded, since its keys are read before
+// anything is evaluated; the parser sets Parameterized from them, nil for a
+// job with no such block.
 type Job struct {
-	Name          string         `hcl:"name,label"`
-	Namespace     *string        `hcl:"namespace,optional"`
-	Type          *Type          `hcl:"type,optional"`
-	Meta          *RawBlock      `hcl:"meta,block"`
-	Parameterized *Parameterized `hcl:"parameterized,block"`
-	Periodic      *Periodic      `hcl:"periodic,block"`
-	Routing       *Routing       `hcl:"routing,block"`
-	Tasks         []Task         `hcl:"task,block"`
+	Name               string    `hcl:"name,label"`
+	Namespace          *string   `hcl:"namespace,optional"`
+	Type               *Type     `hcl:"type,optional"`
+	Meta               *RawBlock `hcl:"meta,block"`
+	ParameterizedBlock *RawBlock `hcl:"parameterized,block"`
+	Periodic           *Periodic `hcl:"periodic,block"`
+	Routing            *Routing  `hcl:"routing,block"`
+	Tasks              []Task    `hcl:"task,block"`
+
+	Parameterized *Parameterized
 }
 
-// Metadata is what every task of the job sees as its metadata: the meta block
-// overridden by what was supplied, which parsing gives each task. Nil for a
-// job with no tasks.
+// Metadata is the job's metadata as a record of its run keeps it: what every
+// task sees, with each secret key's value replaced by Redacted. Nil for a job
+// with no tasks.
 func (j *Job) Metadata() map[string]string {
 	if len(j.Tasks) == 0 {
 		return nil
 	}
 
-	return j.Tasks[0].Meta
+	t := &j.Tasks[0]
+	kept := maps.Clone(t.Meta)
+
+	for _, key := range t.SecretMeta {
+		if _, ok := kept[key]; ok {
+			kept[key] = Redacted
+		}
+	}
+
+	return kept
 }
 
 // -------------------------------------------------------------------------
@@ -115,11 +133,54 @@ func (t Type) String() string {
 // -------------------------------------------------------------------------
 
 // Parameterized declares the metadata a caller supplies at submission, which
-// turns one job definition into a template run against many inputs.
-//
-// A missing MetaRequired key is a submission error caught before any provider
-// is contacted. A dispatch supplying a key in neither list is refused.
+// turns one job definition into a template run against many inputs. A
+// dispatch supplying a key it does not declare is refused.
 type Parameterized struct {
-	MetaRequired []string `hcl:"meta_required,optional"`
-	MetaOptional []string `hcl:"meta_optional,optional"`
+	Meta []MetaKey `hcl:"meta,block"`
+}
+
+// MetaKey is one key a submission may supply. A key is required unless
+// Optional, and a missing required key is a submission error caught before
+// any provider is contacted. A Secret key's value reaches the tasks but no
+// record or response. Range is the declaration, where a message about the key
+// points.
+type MetaKey struct {
+	Name     string    `hcl:"name,label"`
+	Optional bool      `hcl:"optional,optional"`
+	Secret   bool      `hcl:"secret,optional"`
+	Range    hcl.Range `hcl:",def_range"`
+}
+
+// Required returns the keys every submission must supply, in the order the
+// file declares them.
+func (p *Parameterized) Required() []MetaKey {
+	var required []MetaKey
+
+	for _, key := range p.Meta {
+		if !key.Optional {
+			required = append(required, key)
+		}
+	}
+
+	return required
+}
+
+// Declares reports whether the block declares name, required or optional,
+// which is what a dispatch may supply.
+func (p *Parameterized) Declares(name string) bool {
+	return slices.ContainsFunc(p.Meta, func(key MetaKey) bool { return key.Name == name })
+}
+
+// Secrets returns the names of the secret keys, which a record of a run keeps
+// without their values.
+func (p *Parameterized) Secrets() []string {
+	var names []string
+
+	for _, key := range p.Meta {
+		if key.Secret {
+			names = append(names, key.Name)
+		}
+	}
+
+	return names
 }

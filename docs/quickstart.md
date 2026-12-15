@@ -92,14 +92,14 @@ server.
 ./vagabond job validate examples/go-test.vagabond.hcl
 ```
 
-`examples/go-test.vagabond.hcl` declares `parameterized { meta_required =
-["version"] }`, so validation fails until the value is supplied:
+`examples/go-test.vagabond.hcl` declares `parameterized { meta "version" {} }`,
+so validation fails until the value is supplied:
 
 ```shell
 Error: Unset metadata for job "go-test"
 
-  on examples/go-test.vagabond.hcl line 41, in job "go-test":
-  41:     meta_required = ["version"]
+  on examples/go-test.vagabond.hcl line 39, in job "go-test":
+  39:     meta "version" {}
 
 This job requires metadata that was not supplied: version. Pass each one with
 -meta <key>=<value>.
@@ -326,8 +326,8 @@ left as written, since values arrive at dispatch.
 `job dispatch` reports and exits as `job run` does. Metadata rules:
 
 - A job without a `parameterized` block takes no `-meta`.
-- A parameterized job refuses keys in neither `meta_required` nor
-  `meta_optional`, and requires every key in `meta_required`.
+- A parameterized job refuses keys it does not declare in a `meta` block, and
+  requires every key not marked `optional`.
 
 A registered job can also be planned by name: `./vagabond job plan hello`. An
 argument containing a path separator, ending in `.hcl`, or naming an existing

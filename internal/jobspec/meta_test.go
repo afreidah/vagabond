@@ -14,6 +14,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hashicorp/hcl/v2"
+
+	"github.com/afreidah/vagabond/internal/job"
 	"github.com/afreidah/vagabond/internal/ptr"
 	"github.com/afreidah/vagabond/internal/testkit"
 )
@@ -27,7 +30,7 @@ job "build" {
   type = "batch"
 
   parameterized {
-    meta_required = ["version"]
+    meta "version" {}
   }
 
   task "package" {
@@ -52,7 +55,18 @@ job "build" {
 // DECLARED METADATA
 // -------------------------------------------------------------------------
 
-// A job's required keys are read along with the range that declared them.
+// keys declares each name a required key, as a parameterized block of bare
+// meta blocks does.
+func keys(names ...string) *job.Parameterized {
+	p := new(job.Parameterized)
+	for _, name := range names {
+		p.Meta = append(p.Meta, job.MetaKey{Name: name})
+	}
+
+	return p
+}
+
+// A job's keys are read along with the range that declared each.
 func TestDeclarations(t *testing.T) {
 	decls, diags := declarations(testkit.Body(t, parameterizedJob))
 	if diags.HasErrors() {
@@ -65,28 +79,87 @@ func TestDeclarations(t *testing.T) {
 
 	d := decls[0]
 
-	if d.Job != "build" || !d.Parameterized {
-		t.Errorf("declaration = %+v, want parameterized build", d)
-	}
-
-	if len(d.Required) != 1 || d.Required[0] != "version" {
-		t.Errorf("Required = %v, want [version]", d.Required)
+	if d.Job != "build" || d.Keys == nil || len(d.Keys.Meta) != 1 || d.Keys.Meta[0].Name != "version" {
+		t.Fatalf("declaration = %+v, want build declaring version", d)
 	}
 
 	// The range lets a missing-metadata message point at the declaring line
-	if d.Range.Start.Line == 0 {
-		t.Error("the declaration carries no source range")
+	if d.Keys.Meta[0].Range.Start.Line != 6 {
+		t.Errorf("version is declared at line %d, want 6", d.Keys.Meta[0].Range.Start.Line)
 	}
 }
 
-// A job with no parameterized block requires nothing, which is the common case.
+// A key is required unless marked optional, and secret only when marked, in
+// either case.
+func TestDeclarations_KeySettings(t *testing.T) {
+	src := `
+job "runner" {
+  parameterized {
+    meta "repo" {}
+    meta "labels" { optional = true }
+    meta "token" { secret = true }
+    meta "note" {
+      optional = true
+      secret   = true
+    }
+  }
+}
+`
+
+	decls, diags := declarations(testkit.Body(t, src))
+	if diags.HasErrors() {
+		t.Fatalf("declarations() = %s", diags.Error())
+	}
+
+	want := []job.MetaKey{
+		{Name: "repo"}, {Name: "labels", Optional: true},
+		{Name: "token", Secret: true}, {Name: "note", Optional: true, Secret: true},
+	}
+
+	got := decls[0].Keys.Meta
+	if len(got) != len(want) {
+		t.Fatalf("read %d keys, want %d", len(got), len(want))
+	}
+
+	for i := range want {
+		got[i].Range = want[i].Range
+		if got[i] != want[i] {
+			t.Errorf("key %d = %+v, want %+v", i, got[i], want[i])
+		}
+	}
+}
+
+// A key's settings are read before anything is evaluated, so a reference
+// fails; a key declared twice and an unknown setting are refused too.
+func TestDeclarations_Refusals(t *testing.T) {
+	tests := []struct {
+		name, block, want string
+	}{
+		{"reference", `meta "tag" { optional = "${meta.x}" }`, "Variables not allowed"},
+		{"duplicate", "meta \"tag\" {}\n    meta \"tag\" { optional = true }", `Key "tag" is declared more than once`},
+		{"unknown setting", `meta "tag" { default = "x" }`, `An argument named "default" is not expected here`},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			src := "job \"build\" {\n  parameterized {\n    " + tt.block + "\n  }\n}\n"
+
+			_, diags := declarations(testkit.Body(t, src))
+			if !diags.HasErrors() || !strings.Contains(diags.Error(), tt.want) {
+				t.Errorf("diagnostics = %v, want %q", diags, tt.want)
+			}
+		})
+	}
+}
+
+// A job with no parameterized block declares nothing, which is the common case.
 func TestDeclarations_NoParameterizedBlock(t *testing.T) {
 	decls, diags := declarations(testkit.Body(t, minimalJob))
 	if diags.HasErrors() {
 		t.Fatalf("declarations() = %s", diags.Error())
 	}
 
-	if len(decls) != 1 || decls[0].Parameterized || len(decls[0].Required) != 0 {
+	if len(decls) != 1 || decls[0].Keys != nil {
 		t.Errorf("declarations() = %+v, want one that declares nothing", decls)
 	}
 }
@@ -99,7 +172,8 @@ job "deploy" {
   type = "batch"
 
   parameterized {
-    meta_required = ["environment", "version"]
+    meta "environment" {}
+    meta "version" {}
   }
 
   task "apply" {
@@ -126,31 +200,8 @@ job "deploy" {
 		t.Errorf("declarations are out of file order: %q then %q", decls[0].Job, decls[1].Job)
 	}
 
-	if len(decls[1].Required) != 2 {
-		t.Errorf("deploy requires %v, want two keys", decls[1].Required)
-	}
-}
-
-// A metadata list that is not strings is a job file error, not something to
-// silently skip.
-func TestDeclarations_RejectsNonStringKeys(t *testing.T) {
-	src := `
-job "build" {
-  type = "batch"
-
-  parameterized {
-    meta_required = [1, 2]
-  }
-}
-`
-
-	_, diags := declarations(testkit.Body(t, src))
-	if !diags.HasErrors() {
-		t.Fatal("a numeric meta_required entry produced no diagnostics")
-	}
-
-	if !strings.Contains(diags.Error(), "must be a string") {
-		t.Errorf("diagnostics do not explain the problem:\n%s", diags.Error())
+	if len(decls[1].Keys.Required()) != 2 {
+		t.Errorf("deploy requires %v, want two keys", decls[1].Keys.Required())
 	}
 }
 
@@ -173,24 +224,29 @@ func TestCheckRequired(t *testing.T) {
 		},
 		{
 			name:     "required and supplied",
-			decls:    []Declaration{{Job: "build", Required: []string{"version"}}},
+			decls:    []Declaration{{Job: "build", Keys: keys("version")}},
 			supplied: map[string]string{"version": "1.4.2"},
 		},
 		{
 			name:     "required and missing",
-			decls:    []Declaration{{Job: "build", Required: []string{"version"}}},
+			decls:    []Declaration{{Job: "build", Keys: keys("version")}},
 			supplied: nil,
 			wantErr:  true,
 		},
 		{
+			name:     "optional and missing",
+			decls:    []Declaration{{Job: "build", Keys: &job.Parameterized{Meta: []job.MetaKey{{Name: "tag", Optional: true}}}}},
+			supplied: nil,
+		},
+		{
 			name:     "one of two missing",
-			decls:    []Declaration{{Job: "deploy", Required: []string{"environment", "version"}}},
+			decls:    []Declaration{{Job: "deploy", Keys: keys("environment", "version")}},
 			supplied: map[string]string{"version": "1.4.2"},
 			wantErr:  true,
 		},
 		{
 			name:     "an explicitly empty value counts as supplied",
-			decls:    []Declaration{{Job: "build", Required: []string{"version"}}},
+			decls:    []Declaration{{Job: "build", Keys: keys("version")}},
 			supplied: map[string]string{"version": ""},
 		},
 	}
@@ -210,12 +266,20 @@ func TestCheckRequired(t *testing.T) {
 	}
 }
 
-// The message names the job, the missing keys, and how to supply them.
+// The message names the job, the missing keys, and how to supply them, at the
+// first missing key's declaration.
 func TestCheckRequired_MessageIsActionable(t *testing.T) {
+	declared := keys("version", "environment")
+	declared.Meta[1].Range = hcl.Range{Filename: "deploy.vagabond.hcl", Start: hcl.Pos{Line: 7}}
+
 	diags := checkRequired(
-		[]Declaration{{Job: "deploy", Required: []string{"environment", "version"}}},
+		[]Declaration{{Job: "deploy", Keys: declared}},
 		map[string]string{"version": "1.4.2"},
 	)
+
+	if len(diags) != 1 || diags[0].Subject == nil || diags[0].Subject.Start.Line != 7 {
+		t.Fatalf("diagnostics = %v, want one at environment's declaration", diags)
+	}
 
 	msg := diags.Error()
 
@@ -265,6 +329,33 @@ func TestParse_SuppliedMetaSucceeds(t *testing.T) {
 
 	if got := ptr.Deref(file.Spec.Jobs[0].Tasks[0].Source.Ref); got != "1.4.2" {
 		t.Errorf("Ref = %q, want 1.4.2", got)
+	}
+}
+
+// The parsed job carries its declared keys, and every task learns which of
+// its metadata is secret while still receiving the value.
+func TestParse_SecretKeysReachEveryTask(t *testing.T) {
+	src := strings.Replace(parameterizedJob, `meta "version" {}`, `meta "version" { secret = true }`, 1)
+	src = strings.Replace(src, `task "package" {`, "task \"lint\" {\n    driver = \"container\"\n  }\n\n  task \"package\" {", 1)
+
+	file, diags := Parse(Config{
+		Filename: "test.vagabond.hcl",
+		Source:   []byte(src),
+		Meta:     map[string]string{"version": "1.4.2"},
+	})
+	if diags.HasErrors() {
+		t.Fatalf("parsing failed: %s", diags.Error())
+	}
+
+	j := &file.Spec.Jobs[0]
+	if j.Parameterized == nil || !j.Parameterized.Meta[0].Secret {
+		t.Fatalf("Parameterized = %+v, want version declared secret", j.Parameterized)
+	}
+
+	for _, task := range j.Tasks {
+		if len(task.SecretMeta) != 1 || task.SecretMeta[0] != "version" || task.Meta["version"] != "1.4.2" {
+			t.Errorf("task %q: SecretMeta %v, Meta %v; want version secret and still given", task.Name, task.SecretMeta, task.Meta)
+		}
 	}
 }
 

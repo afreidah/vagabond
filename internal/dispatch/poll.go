@@ -106,10 +106,10 @@ func (d *Dispatcher) submit(
 		return provider.Submit(ctx, rec.ID, task)
 	})
 
-	return sub, scrub(err, rendered.Values())
+	return sub, scrub(err, task.Secrets())
 }
 
-// minScrubbed is the shortest rendered value scrubbed from a provider's error.
+// minScrubbed is the shortest secret value scrubbed from a provider's error.
 const minScrubbed = 4
 
 // errNoRenderer reports a task with templates on a dispatcher given no way to
@@ -129,7 +129,7 @@ func (d *Dispatcher) render(ctx context.Context, rec *execution.Record, task *jo
 	return d.renderer.Render(ctx, rec, task)
 }
 
-// scrubbed is an error whose text has the rendered values replaced, still
+// scrubbed is an error whose text has the secret values replaced, still
 // matching everything it wraps.
 type scrubbed struct {
 	text string
@@ -142,21 +142,21 @@ func (s *scrubbed) Error() string { return s.text }
 // Unwrap reaches the provider's own error, so its class and sentinels match.
 func (s *scrubbed) Unwrap() error { return s.err }
 
-// scrub replaces each rendered value of at least minScrubbed characters in
-// err's text, in the order given, since a platform may quote a request it
-// refused, values and all. Shorter values would garble any message they happen
-// to appear in.
-func scrub(err error, rendered []string) error {
-	if err == nil || len(rendered) == 0 {
+// scrub replaces each secret value of at least minScrubbed characters in
+// err's text with job.Redacted, in the order given, since a platform may quote
+// a request it refused, values and all. Shorter values would garble any
+// message they happen to appear in.
+func scrub(err error, secrets []string) error {
+	if err == nil || len(secrets) == 0 {
 		return err
 	}
 
 	text := err.Error()
 	clean := text
 
-	for _, value := range rendered {
+	for _, value := range secrets {
 		if len(value) >= minScrubbed {
-			clean = strings.ReplaceAll(clean, value, "[rendered]")
+			clean = strings.ReplaceAll(clean, value, job.Redacted)
 		}
 	}
 

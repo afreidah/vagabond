@@ -140,7 +140,7 @@ job "build" {
   type = "batch"
 
   parameterized {
-    meta_required = ["version"]
+    meta "version" {}
   }
 
   task "compile" {

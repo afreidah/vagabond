@@ -13,7 +13,6 @@
 package job
 
 import (
-	"cmp"
 	"io/fs"
 	"path"
 	"slices"
@@ -112,24 +111,6 @@ func (t *Template) Mode() (fs.FileMode, bool) {
 	}
 
 	return fs.FileMode(bits), true
-}
-
-// Values is every value rendered, the files' contents included, longest
-// first, so replacing them in turn never leaves part of a longer one behind.
-func (r *Rendered) Values() []string {
-	values := make([]string, 0, len(r.Env)+len(r.Files))
-
-	for _, value := range r.Env {
-		values = append(values, value)
-	}
-
-	for _, file := range r.Files {
-		values = append(values, file.Content)
-	}
-
-	slices.SortFunc(values, func(a, b string) int { return cmp.Compare(len(b), len(a)) })
-
-	return values
 }
 
 // -------------------------------------------------------------------------

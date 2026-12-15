@@ -159,7 +159,9 @@ dispatch, and each reaches the task as `VAGABOND_META_<KEY>`:
 ```hcl
 job "static-analysis" {
   parameterized {
-    meta_required = ["repo", "commit", "targets"]
+    meta "repo" {}
+    meta "commit" {}
+    meta "targets" {}
   }
 
   routing {

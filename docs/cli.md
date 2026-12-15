@@ -263,7 +263,7 @@ See
 
 | Flag | Default | Description |
 |---|---|---|
-| `-meta <key>=<value>` | none | Job metadata, repeatable. Substituted before checking, so `${meta.version}` is validated as it would be submitted. A `meta_required` key left out is an error |
+| `-meta <key>=<value>` | none | Job metadata, repeatable. Substituted before checking, so `${meta.version}` is validated as it would be submitted. A required key left out is an error |
 
 | Exit | Meaning |
 |---|---|
@@ -609,8 +609,9 @@ has no runs, only its deployments:
 `Error: job "<job>" is a service, deployed while it is registered; it has no runs to dispatch`.
 
 Metadata is checked against the job's `parameterized` block: a job without one
-takes no `-meta`; otherwise every key must be declared and every
-`meta_required` key supplied.
+takes no `-meta`; otherwise every key must be declared and every required key
+supplied. A key marked [secret](job-specification.md#secret-metadata) reads
+`[redacted]` in the dispatch's record.
 
 | Flag | Default | Description |
 |---|---|---|
@@ -629,7 +630,7 @@ $ vagabond job dispatch go-test
 Error: job "go-test" requires metadata that was not supplied: version
 
 $ vagabond job dispatch -meta version=v1.4.2 -meta colour=blue go-test
-Error: job "go-test" does not declare metadata colour; declare it in meta_required or meta_optional
+Error: job "go-test" does not declare metadata colour; declare each in a meta block in parameterized
 
 $ vagabond job dispatch nightly-lint
 Error: job is stopped: "nightly-lint"; register it again to dispatch it
@@ -977,7 +978,8 @@ Prints one dispatch's record, then the metadata it was given, sorted by key,
 then its executions oldest first in the table
 [`execution list`](#execution-list) prints, without its `JOB` column. Fields
 with no value yet are left out, and the `Metadata` section with them when
-the run was given none. Takes only the
+the run was given none. A key the job marks
+[secret](job-specification.md#secret-metadata) reads `[redacted]`. Takes only the
 [client flags](#connecting-to-the-server).
 
 | Field | Description |

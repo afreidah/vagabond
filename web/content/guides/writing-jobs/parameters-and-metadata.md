@@ -14,7 +14,9 @@ supplies, and the command that uses them.
 ```hcl
 job "static-analysis" {
   parameterized {
-    meta_required = ["repo", "commit", "targets"]
+    meta "repo" {}
+    meta "commit" {}
+    meta "targets" {}
   }
 
   task "make" {
@@ -34,13 +36,13 @@ job "static-analysis" {
 
 | Setting | Effect |
 |---|---|
-| `meta_required` | Every run must supply these keys, with `-meta <key>=<value>` |
+| `meta "repo" {}` | Every run must supply this key, with `-meta repo=<value>` |
 | `$VAGABOND_META_REPO` | Each key reaches the task as an environment variable: `VAGABOND_META_` and the key upper-cased |
 
 The command fetches the one commit, then runs the make targets. The shell
 reads the variables when the task runs, so the job file needs no value for
-them. A key that may be left out goes in `meta_optional` beside
-`meta_required`.
+them. A key may also be marked `optional` or `secret`; see the
+[`parameterized` block](../../docs/job-specification.md#parameterized-block).
 
 ## Step 2: Validate With and Without Values
 
@@ -51,7 +53,7 @@ $ vagabond job validate static-analysis.vagabond.hcl
 Error: Unset metadata for job "static-analysis"
 
   on static-analysis.vagabond.hcl line 17, in job "static-analysis":
-  17:     meta_required = ["repo", "commit", "targets"]
+  17:     meta "repo" {}
 
 This job requires metadata that was not supplied: repo, commit, targets. Pass
 each one with -meta <key>=<value>.
@@ -80,7 +82,7 @@ one:
 
 ```shell
 $ vagabond job plan -meta repo=a/b -meta commit=c -meta targets=lint -meta branch=main static-analysis
-Error: job "static-analysis" does not declare metadata branch; declare it in meta_required or meta_optional
+Error: job "static-analysis" does not declare metadata branch; declare each in a meta block in parameterized
 
 $ vagabond job plan -meta repo=a/b static-analysis
 Error: job "static-analysis" requires metadata that was not supplied: commit, targets

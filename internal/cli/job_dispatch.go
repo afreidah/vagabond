@@ -40,8 +40,9 @@ Usage: vagabond job dispatch [options] <name>
   deployments.
 
   A job without a parameterized block takes no metadata. A parameterized job
-  refuses keys in neither meta_required nor meta_optional, and requires every
-  key in meta_required. Each task receives VAGABOND_META_<KEY>.
+  refuses keys it does not declare in a meta block, and requires every key not
+  marked optional. Each task receives VAGABOND_META_<KEY>; a key marked secret
+  reads [redacted] in the dispatch record.
 
   Exit codes are those of job run.
 

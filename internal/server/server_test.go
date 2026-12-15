@@ -68,7 +68,7 @@ job "hello" {
   type = "batch"
 
   parameterized {
-    meta_required = ["version"]
+    meta "version" {}
   }
 
   routing {
@@ -114,7 +114,7 @@ job "tagged" {
   }
 
   parameterized {
-    meta_optional = ["tag"]
+    meta "tag" { optional = true }
   }
 
   routing {

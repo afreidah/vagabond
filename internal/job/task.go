@@ -13,6 +13,7 @@
 package job
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"slices"
@@ -31,9 +32,9 @@ import (
 //
 // Timeout is the task's own bound. Admission compares it against each
 // candidate's limit, so a provider killing a task below it is an admission bug.
-// Vars and Meta are set by the parser, not decoded, and rendered only on one
-// submission's copy, by WithRendered. Service is set on a service job's one
-// task, and on no other.
+// Vars, Meta and SecretMeta are set by the parser, not decoded, and rendered
+// only on one submission's copy, by WithRendered. Service is set on a service
+// job's one task, and on no other.
 type Task struct {
 	Name             string                 `hcl:"name,label"`
 	Driver           DriverName             `hcl:"driver"`
@@ -50,8 +51,9 @@ type Task struct {
 	Templates        []Template             `hcl:"template,block"`
 	Service          *Service               `hcl:"service,block"`
 
-	Vars *hcl.EvalContext  // what config and env are evaluated against
-	Meta map[string]string // the job's metadata as this task sees it
+	Vars       *hcl.EvalContext  // what config and env are evaluated against
+	Meta       map[string]string // the job's metadata as this task sees it
+	SecretMeta []string          // the keys of Meta whose values no record or message shows
 
 	rendered Rendered // what the templates rendered for one submission
 }
@@ -59,6 +61,10 @@ type Task struct {
 // MetaEnvPrefix names the environment variables every task receives for its
 // metadata.
 const MetaEnvPrefix = "VAGABOND_META_"
+
+// Redacted stands in for a secret value wherever Vagabond keeps or reports
+// one: a record of a run's metadata, and a message quoting the value.
+const Redacted = "[redacted]"
 
 // Environment is the task's environment in rising precedence: VAGABOND_META_<KEY>
 // for each metadata key, then the env block evaluated against Vars, then what
@@ -92,6 +98,30 @@ func (t *Task) WithRendered(rendered Rendered) *Task {
 // WithRendered.
 func (t *Task) Files() []RenderedFile {
 	return t.rendered.Files
+}
+
+// Secrets is every value of this submission that no record or message may
+// show: the secret metadata, then what the templates rendered, the files'
+// contents included. Longest first, so replacing them in turn never leaves
+// part of a longer one behind.
+func (t *Task) Secrets() []string {
+	values := make([]string, 0, len(t.SecretMeta)+len(t.rendered.Env)+len(t.rendered.Files))
+
+	for _, key := range t.SecretMeta {
+		if value, ok := t.Meta[key]; ok {
+			values = append(values, value)
+		}
+	}
+
+	values = slices.AppendSeq(values, maps.Values(t.rendered.Env))
+
+	for _, file := range t.rendered.Files {
+		values = append(values, file.Content)
+	}
+
+	slices.SortFunc(values, func(a, b string) int { return cmp.Compare(len(b), len(a)) })
+
+	return values
 }
 
 // WritesFiles reports whether any of the task's templates writes a file, which

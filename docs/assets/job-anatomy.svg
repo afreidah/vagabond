@@ -20,7 +20,7 @@
     <text x="50" y="92" class="code">job "static-analysis" {</text>
 
     <rect x="50" y="110" width="480" height="50" rx="12" class="inner"/>
-    <text x="70" y="141" class="code">parameterized { meta_required }</text>
+    <text x="70" y="141" class="code">parameterized { meta "repo" {} }</text>
 
     <rect x="50" y="175" width="480" height="50" rx="12" class="inner"/>
     <text x="70" y="206" class="code">routing { providers, constraint, affinity }</text>

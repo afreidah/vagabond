@@ -26,7 +26,9 @@ quota:
 ```hcl
 job "static-analysis" {
   parameterized {
-    meta_required = ["repo", "commit", "targets"]
+    meta "repo" {}
+    meta "commit" {}
+    meta "targets" {}
   }
 
   routing {
