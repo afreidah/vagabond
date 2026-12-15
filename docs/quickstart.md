@@ -394,7 +394,8 @@ ID                                    JOB    TASK   PROVIDER    NODE  ATTEMPT  S
 01a0c3f3-0c61-7b3e-8a27-5f9c0d1e2b3a  hello  greet  aws-lambda  -     1        succeeded  2026-09-28 14:05:19Z
 ```
 
-`dispatch status <id>` shows one run and every execution it created.
+`dispatch list` lists the runs the same way, and `dispatch status <id>` shows
+one run and every execution it created.
 
 **`execution status`** prints the execution's record. Fields the execution does
 not have yet are left out: `Started` appears once it reached `running`, and

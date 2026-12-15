@@ -116,20 +116,21 @@ func dispatchRecord(d *api.Dispatch) string {
 	return b.String()
 }
 
-// dispatchTable renders dispatches one per row, in their order, or says there
-// are none. One still running has no end.
-func dispatchTable(dispatches []api.Dispatch) string {
+// dispatchTable renders dispatches one per row, in their order, with each
+// one's job when withJob is set, or says there are none. One still running
+// has no end.
+func dispatchTable(dispatches []api.Dispatch, withJob bool) string {
 	if len(dispatches) == 0 {
 		return "None."
 	}
 
 	return columns(func(w io.Writer) {
-		_, _ = fmt.Fprintln(w, "ID\tVERSION\tSTATE\tCREATED\tENDED")
+		_, _ = fmt.Fprintln(w, "ID\t"+column(withJob, "JOB")+"VERSION\tSTATE\tCREATED\tENDED")
 
 		for i := range dispatches {
 			d := &dispatches[i]
-			_, _ = fmt.Fprintf(w, "%s\t%d\t%s\t%s\t%s\n",
-				d.DispatchID, d.JobVersion, d.State, stamp(d.Created), cmp.Or(optionalStamp(d.Ended), "-"))
+			_, _ = fmt.Fprintf(w, "%s\t%s%d\t%s\t%s\t%s\n",
+				d.DispatchID, column(withJob, d.Job), d.JobVersion, d.State, stamp(d.Created), cmp.Or(optionalStamp(d.Ended), "-"))
 		}
 	})
 }

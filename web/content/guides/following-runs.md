@@ -15,14 +15,14 @@ A run has two levels:
 
 | Level | What it is | Read with |
 |---|---|---|
-| Dispatch | One run of a job, started by `job run`, `job dispatch` or a periodic job's schedule | `dispatch status <id>` |
+| Dispatch | One run of a job, started by `job run`, `job dispatch` or a periodic job's schedule | `dispatch list`, `dispatch status <id>` |
 | Execution | One attempt of one task on one provider | `execution status <id>`, `execution logs <id>` |
 
 ![job dispatch starts a dispatch, one run of the static-analysis job, which dispatch status reads. The dispatch created one execution, attempt 1 of the make task on gcp-cloud-run, which failed with exit 2; execution list and execution status read it. The execution's output is stored on the server, the last 16 MiB for 7 days, and execution logs reads it.](../docs/assets/run-anatomy.svg)
 
 Every ID is a UUIDv7, so IDs sort by the time they were made. The commands
-that start a run print both kinds of ID as they go; `execution list` finds
-them afterwards.
+that start a run print both kinds of ID as they go; `dispatch list` and
+`execution list` find them afterwards.
 
 The examples come from a server whose `static-analysis` job runs make targets
 against a commit on Cloud Run, Code Engine, or the homelab pool.
@@ -163,7 +163,16 @@ ID                                    TASK  PROVIDER         NODE  ATTEMPT  STAT
 ...
 ```
 
-## Step 4: Read a Dispatch
+## Step 4: Find and Read a Dispatch
+
+`dispatch list` lists the namespace's runs, newest first, narrowed by job and
+state:
+
+```shell
+$ vagabond dispatch list -job static-analysis -state failed
+ID                                    JOB              VERSION  STATE   CREATED               ENDED
+01a1f2cf-42bb-76c0-8af9-34ac05c73c87  static-analysis  4        failed  2026-11-19 07:57:11Z  2026-11-19 08:02:23Z
+```
 
 `dispatch status` shows one run: the job and version it ran, how it ended, and
 every execution it created, oldest first:
@@ -238,6 +247,7 @@ Every command reads an API route, for scripts and dashboards:
 
 | Command | Route |
 |---|---|
+| `dispatch list` | `GET /v1/dispatches?job=&state=&limit=&namespace=` |
 | `execution list` | `GET /v1/executions?job=&state=&provider=&limit=&namespace=` |
 | `dispatch status <id>` | `GET /v1/dispatch/{id}` |
 | `execution status <id>` | `GET /v1/execution/{id}` |

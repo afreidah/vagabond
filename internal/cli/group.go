@@ -99,6 +99,10 @@ Usage: vagabond dispatch <subcommand> [options] [args]
   Read dispatches: each one run of a job, started by job run or job dispatch,
   and the executions it created.
 
+  List the most recent dispatches:
+
+      $ vagabond dispatch list
+
   Show a dispatch and its executions:
 
       $ vagabond dispatch status <id>

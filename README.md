@@ -186,6 +186,7 @@ See [quickstart.md](docs/quickstart.md). `make install` puts the binary on your
 | `execution list` | A namespace's recent executions, narrowed by job, state and provider |
 | `execution status <id>` | One execution's record and result |
 | `execution logs <id>` | One execution's stored output, or with `-f` followed as it is stored |
+| `dispatch list` | A namespace's recent runs, narrowed by job and state |
 | `dispatch status <id>` | One run and every execution it created |
 | `system gc` | Delete output and done dispatches past the server's retention now, rather than at its hourly pass |
 | `server [-dev]` | Serve the [HTTP API](docs/api.md), accept agents, and with a `proxy` block take services' requests |

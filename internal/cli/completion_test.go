@@ -126,7 +126,7 @@ func TestCompletion_LocalArguments(t *testing.T) {
 	file := testkit.JobFile(t, functionJob)
 	t.Chdir(filepath.Dir(file))
 
-	for _, words := range []string{"server", "agent", "node status", "execution list"} {
+	for _, words := range []string{"server", "agent", "node status", "execution list", "dispatch list"} {
 		if completer(t, words).AutocompleteArgs() != nil {
 			t.Errorf("%s completes an argument", words)
 		}
@@ -135,6 +135,24 @@ func TestCompletion_LocalArguments(t *testing.T) {
 	for _, words := range []string{"job validate", "job run", "job register"} {
 		if got := completer(t, words).AutocompleteArgs().Predict(line()); !slices.Contains(got, filepath.Base(file)) {
 			t.Errorf("%s completes %q, want %s among them", words, got, filepath.Base(file))
+		}
+	}
+}
+
+// -state completes the states each list narrows by, in the order a record
+// reaches them, without asking a server.
+func TestCompletion_States(t *testing.T) {
+	tests := []struct {
+		words string
+		want  []string
+	}{
+		{"execution list", []string{"pending", "submitted", "accepted", "running", "succeeded", "failed", "cancelled", "lost"}},
+		{"dispatch list", []string{"running", "succeeded", "failed", "unanswered"}},
+	}
+
+	for _, tt := range tests {
+		if got := completer(t, tt.words).AutocompleteFlags()["-state"].Predict(line()); !slices.Equal(got, tt.want) {
+			t.Errorf("%s -state completes %q, want %q", tt.words, got, tt.want)
 		}
 	}
 }
@@ -192,6 +210,7 @@ func TestCompletion_FromServer(t *testing.T) {
 		{"dispatch status", completer(t, "dispatch status").AutocompleteArgs(), []string{dispatches[0].DispatchID}},
 		{"execution list -job", completer(t, "execution list").AutocompleteFlags()["-job"], []string{"hello"}},
 		{"execution list -provider", completer(t, "execution list").AutocompleteFlags()["-provider"], []string{"fn"}},
+		{"dispatch list -job", completer(t, "dispatch list").AutocompleteFlags()["-job"], []string{"hello"}},
 	}
 
 	for _, tt := range tests {

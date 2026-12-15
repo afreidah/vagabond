@@ -39,6 +39,7 @@ func Commands(meta *Meta) map[string]cli.CommandFactory {
 		"execution status": factory(&ExecutionStatusCommand{Meta: meta}),
 		"execution logs":   factory(&ExecutionLogsCommand{Meta: meta}),
 		"dispatch":         factory(&groupCommand{Meta: meta, synopsis: "Interact with dispatches", help: dispatchHelp}),
+		"dispatch list":    factory(&DispatchListCommand{Meta: meta}),
 		"dispatch status":  factory(&DispatchStatusCommand{Meta: meta}),
 		"system":           factory(&groupCommand{Meta: meta, synopsis: "Interact with the server as a whole", help: systemHelp}),
 		"system gc":        factory(&SystemGCCommand{Meta: meta}),
