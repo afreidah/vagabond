@@ -499,7 +499,13 @@ func TestParse_MatchesTheHandBuiltJob(t *testing.T) {
 	// Binding has its own tests, and nothing renders at parse; the hand-built job describes the file
 	ignoreBinding := cmpopts.IgnoreFields(job.Task{}, "Vars", "Meta")
 
-	if diff := cmp.Diff(want, got, cmp.Comparer(sameAttributes), ignoreBinding, cmpopts.IgnoreUnexported(job.Task{})); diff != "" {
+	// The block the keys were decoded from, and where each was declared, are the parse's own
+	ignoreSource := cmp.Options{
+		cmpopts.IgnoreFields(job.Job{}, "ParameterizedBlock"), cmpopts.IgnoreFields(job.MetaKey{}, "Range"),
+	}
+
+	if diff := cmp.Diff(want, got, cmp.Comparer(sameAttributes), ignoreBinding, ignoreSource,
+		cmpopts.IgnoreUnexported(job.Task{})); diff != "" {
 		t.Errorf("parsed fixture differs from the hand-built job (-want +got):\n%s", diff)
 	}
 }
@@ -632,7 +638,7 @@ func expectedFixtureJob(t *testing.T) job.Job {
 			project = "example"
 			purpose = "ci"
 		`)},
-		Parameterized: &job.Parameterized{MetaRequired: []string{"version"}},
+		Parameterized: &job.Parameterized{Meta: []job.MetaKey{{Name: "version"}}},
 		Routing: &job.Routing{
 			Strategy:  new(job.StrategyFreeFirst),
 			Providers: []string{"ibm-code-engine", "gcp-cloud-run"},

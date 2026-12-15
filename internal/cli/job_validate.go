@@ -52,7 +52,7 @@ Validate Options:
     it is checked, so a specification that interpolates meta.version is
     validated as it would actually be submitted.
 
-    A job declaring meta_required is refused when a value is not supplied,
+    A job declaring a required key is refused when its value is not supplied,
     rather than validating and then interpolating nothing at submission.
 `
 

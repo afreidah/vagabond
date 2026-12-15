@@ -26,6 +26,7 @@ import (
 	"github.com/afreidah/vagabond/internal/api"
 	"github.com/afreidah/vagabond/internal/cli"
 	"github.com/afreidah/vagabond/internal/execution"
+	"github.com/afreidah/vagabond/internal/job"
 	"github.com/afreidah/vagabond/internal/plugin"
 	"github.com/afreidah/vagabond/internal/quota"
 	"github.com/afreidah/vagabond/internal/testkit"
@@ -87,12 +88,16 @@ func (h *harness) exitWith(code int) {
 // -------------------------------------------------------------------------
 
 // A job run through the CLI exits with the task's result, and the run, its
-// execution, and its charge read back as they happened.
+// execution, and its charge read back as they happened, with its secret
+// metadata withheld from the stored record.
 func TestRun_EndToEnd(t *testing.T) {
 	h := newHarness(t, functionProvider)
 	client := h.serve()
 
-	code, _, stderr := run("job", "run", testkit.JobFile(t, functionJob))
+	secret := strings.Replace(functionJob, `type = "batch"`,
+		"type = \"batch\"\n\n  parameterized {\n    meta \"token\" { secret = true }\n  }", 1)
+
+	code, _, stderr := run("job", "run", "-meta", "token=tok-123456", testkit.JobFile(t, secret))
 	if code != cli.ExitSuccess {
 		t.Fatalf("job run: exit %d\n%s", code, stderr)
 	}
@@ -116,9 +121,11 @@ func TestRun_EndToEnd(t *testing.T) {
 		t.Errorf("Logs() = %v", err)
 	}
 
-	// Settled at the one second the fake reports, not the reserved worst case.
-	h.done(match[1])
+	if stored := h.done(match[1]); stored.Meta["token"] != job.Redacted {
+		t.Errorf("stored metadata = %v, want the token withheld", stored.Meta)
+	}
 
+	// Settled at the one second the fake reports, not the reserved worst case.
 	settled := h.registry.Budgets().Total("fn").Deltas(quota.Usage{Memory: 1024, Duration: time.Second})["compute"]
 	if got := h.used("fn", "compute"); got != settled || h.used("fn", "invocations") != 1 {
 		t.Errorf("compute = %d, invocations = %d; want %d and 1", got, h.used("fn", "invocations"), settled)

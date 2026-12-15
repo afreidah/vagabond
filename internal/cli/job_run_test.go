@@ -482,6 +482,38 @@ func TestDispatchList_FindsARun(t *testing.T) {
 	}
 }
 
+// A key the job marks secret runs, while dispatch status and the dispatch list
+// show it withheld beside the metadata that is not secret.
+func TestDispatch_SecretMetadataIsWithheld(t *testing.T) {
+	s := serve(t, functionConfig)
+	job := strings.Replace(functionJob, `type = "batch"`, `type = "batch"
+
+  parameterized {
+    meta "commit" {}
+    meta "token" { secret = true }
+  }`, 1)
+
+	code, _, stderr := s.at([]string{"job", "run", "-meta", "commit=4f1c2ab", "-meta", "token=tok-123456"}, testkit.JobFile(t, job))
+	if code != ExitSuccess {
+		t.Fatalf("job run: exit %d\n%s", code, stderr)
+	}
+
+	_, shown, _ := s.at([]string{"dispatch", "status"}, uuid.FindString(stderr))
+	if !strings.Contains(shown, "commit = 4f1c2ab\ntoken  = [redacted]") || strings.Contains(shown, "tok-123456") {
+		t.Errorf("dispatch status:\n%s", shown)
+	}
+
+	client, err := api.NewClient(s.address, nil, "")
+	if err != nil {
+		t.Fatalf("NewClient() = %v", err)
+	}
+
+	listed, err := client.ListDispatches(t.Context(), "", api.DispatchFilter{Meta: true})
+	if err != nil || len(listed) != 1 || listed[0].Meta["token"] != "[redacted]" || listed[0].Meta["commit"] != "4f1c2ab" {
+		t.Errorf("ListDispatches() = %+v, %v; want token withheld and commit shown", listed, err)
+	}
+}
+
 // Each list refuses a state that is not one of its own, a limit that lists
 // nothing and an argument, and dispatch status an unknown dispatch.
 func TestList_Refusals(t *testing.T) {

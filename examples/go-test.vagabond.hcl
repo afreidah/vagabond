@@ -30,11 +30,13 @@ job "go-test" {
   # Parameterized Inputs
   #
   # Metadata the caller must supply at submission. A job referencing a key that
-  # was not supplied is rejected before any provider is contacted.
+  # was not supplied is rejected before any provider is contacted. A key is
+  # required unless optional = true, and secret = true keeps its value out of
+  # every record of the run.
   # ---------------------------------------------------------------------------
 
   parameterized {
-    meta_required = ["version"]
+    meta "version" {}
   }
 
   # ---------------------------------------------------------------------------

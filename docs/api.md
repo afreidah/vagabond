@@ -431,8 +431,8 @@ another server resumes the run; see [dispatch](dispatch.md#leases).
 `POST /v1/job/{name}/dispatch`
 
 Starts a run of the job's current version with the given metadata. Metadata is
-checked against the job's `meta_required` and `meta_optional` before anything
-is recorded.
+checked against the keys the job's `parameterized` block declares before
+anything is recorded.
 
 | Parameter | In | Description |
 |---|---|---|
@@ -589,7 +589,7 @@ Response, `Dispatch`:
 
 | Field | Description |
 |---|---|
-| `Meta` | The metadata the run's tasks saw: the job's `meta` block, overridden by what the run supplied. `null` for none, and for a run recorded before metadata was kept. Stored with the dispatch and returned to anyone who can read the namespace, so a secret belongs in a [template](job-specification.md#template-block), not in metadata |
+| `Meta` | The metadata the run's tasks saw: the job's `meta` block, overridden by what the run supplied. `null` for none, and for a run recorded before metadata was kept. Stored with the dispatch and returned to anyone who can read the namespace, except a key marked [secret](job-specification.md#secret-metadata), whose value reads `[redacted]` |
 | `State` | See table below |
 | `Error` | Why an `unanswered` run got no answer; empty otherwise |
 | `Created` | When the run was recorded |

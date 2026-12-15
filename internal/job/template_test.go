@@ -78,15 +78,27 @@ func TestTemplate_Mode(t *testing.T) {
 // RENDERED
 // -------------------------------------------------------------------------
 
-// Every value comes back, file contents included, longest first.
-func TestRendered_Values(t *testing.T) {
-	r := Rendered{
-		Env:   map[string]string{"A": "s3cret", "B": "s3"},
-		Files: []RenderedFile{{Path: "secrets/a", Content: "BEGIN s3cret END"}},
+// A submission's secrets are its secret metadata and every rendered value,
+// file contents included, longest first; metadata not marked secret is not
+// among them.
+func TestTask_Secrets(t *testing.T) {
+	task := &Task{
+		Meta:       map[string]string{"token": "tok-123456", "repo": "afreidah/vagabond"},
+		SecretMeta: []string{"token", "absent"},
 	}
 
-	if got := r.Values(); !slices.Equal(got, []string{"BEGIN s3cret END", "s3cret", "s3"}) {
-		t.Errorf("Values() = %q, want every value, longest first", got)
+	rendered := task.WithRendered(Rendered{
+		Env:   map[string]string{"A": "s3cret", "B": "s3"},
+		Files: []RenderedFile{{Path: "secrets/a", Content: "BEGIN s3cret END"}},
+	})
+
+	want := []string{"BEGIN s3cret END", "tok-123456", "s3cret", "s3"}
+	if got := rendered.Secrets(); !slices.Equal(got, want) {
+		t.Errorf("Secrets() = %q, want %q", got, want)
+	}
+
+	if got := task.Secrets(); !slices.Equal(got, []string{"tok-123456"}) {
+		t.Errorf("Secrets() before rendering = %q, want the secret metadata alone", got)
 	}
 }
 

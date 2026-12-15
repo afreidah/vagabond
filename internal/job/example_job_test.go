@@ -39,7 +39,7 @@ func exampleJob(t *testing.T) Job {
 			purpose = "ci"
 		`),
 		Parameterized: &Parameterized{
-			MetaRequired: []string{"version"},
+			Meta: []MetaKey{{Name: "version"}},
 		},
 		Routing: &Routing{
 			Strategy:  new(StrategyFreeFirst),
@@ -130,8 +130,8 @@ func TestExampleJob_TopLevel(t *testing.T) {
 		t.Fatalf("len(Tasks) = %d, want 1", len(j.Tasks))
 	}
 
-	if j.Parameterized == nil || len(j.Parameterized.MetaRequired) != 1 {
-		t.Fatal("parameterized meta_required did not survive construction")
+	if j.Parameterized == nil || len(j.Parameterized.Required()) != 1 {
+		t.Fatal("the parameterized required key did not survive construction")
 	}
 }
 

@@ -61,10 +61,11 @@ does not use or require Nomad.
   shares. Reservations are atomic across processes. Settlement uses the
   platform's billed usage when it reports one.
 - Registered jobs: versioned on change, dispatched by name, parameterized with
-  `meta_required` and `meta_optional`, where the job's `meta` block gives an
-  optional key its default. Tasks receive `VAGABOND_META_<KEY>`. Each dispatch
-  keeps the metadata it ran with, and `GET /v1/dispatches` lists a job's
-  dispatches by state.
+  declared keys, each required or optional and possibly secret, where the
+  job's `meta` block gives an optional key its default. Tasks receive
+  `VAGABOND_META_<KEY>`. Each dispatch keeps the metadata it ran with, a secret
+  key's value withheld, and `GET /v1/dispatches` lists a job's dispatches by
+  state.
 - Vault secrets: a task's `template` blocks read Vault with
   `{{ with secret "..." }}` into its environment, or into files under
   `/local` and `/secrets` on the agent pools. The server signs the task an

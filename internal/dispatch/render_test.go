@@ -153,12 +153,32 @@ func TestSubmit_ScrubsRenderedValuesFromAProviderError(t *testing.T) {
 
 	_, err := d.runTaskIn(t, templated(t), nil)
 	if err == nil || strings.Contains(err.Error(), "s3cret") || strings.Contains(err.Error(), "BEGIN") ||
-		!strings.Contains(err.Error(), "[rendered]") {
+		!strings.Contains(err.Error(), job.Redacted) {
 		t.Fatalf("RunTask() = %v, want the values replaced whole", err)
 	}
 
 	if !errors.Is(err, refused) {
 		t.Errorf("the scrubbed error no longer matches the provider's: %v", err)
+	}
+}
+
+// A provider error quoting a secret metadata value has it replaced, while one
+// not marked secret is left for the message to show.
+func TestSubmit_ScrubsSecretMetadataFromAProviderError(t *testing.T) {
+	t.Parallel()
+
+	refused := plugin.Internal(errors.New(`400: env VAGABOND_META_TOKEN="tok-123456" for repo "afreidah/vagabond" refused`))
+	p := &scriptedProvider{name: "a", submitErr: refused}
+
+	task := &job.Task{
+		Name: "run", Driver: job.DriverContainer,
+		Meta:       map[string]string{"token": "tok-123456", "repo": "afreidah/vagabond"},
+		SecretMeta: []string{"token"},
+	}
+
+	_, err := over(newRegistry(p), WithSleeper(noWait)).runTaskIn(t, task, nil)
+	if err == nil || strings.Contains(err.Error(), "tok-123456") || !strings.Contains(err.Error(), "afreidah/vagabond") {
+		t.Fatalf("RunTask() = %v, want the token replaced and the repo kept", err)
 	}
 }
 

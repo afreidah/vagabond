@@ -28,8 +28,8 @@ job "build" {
   }
 
   parameterized {
-    meta_required = ["version"]
-    meta_optional = ["channel"]
+    meta "version" {}
+    meta "channel" { optional = true }
   }
 
   task "package" {
@@ -56,8 +56,9 @@ job "build" {
   }
 
   parameterized {
-    meta_required = ["version"]
-    meta_optional = ["channel", "arch"]
+    meta "version" {}
+    meta "channel" { optional = true }
+    meta "arch" { optional = true }
   }
 
   task "package" {
@@ -104,19 +105,20 @@ func declared(t *testing.T, src string) Declaration {
 // REGISTRATION
 // -------------------------------------------------------------------------
 
-// Declared reads both metadata lists, and a plain job as not parameterized.
+// Declared reads a job's required and optional keys, and a plain job as not
+// parameterized.
 func TestDeclared(t *testing.T) {
 	d := declared(t, optionalJob)
 
-	if d.Job != "build" || !d.Parameterized {
-		t.Errorf("Declared() = %+v, want parameterized build", d)
+	if d.Job != "build" || d.Keys == nil || len(d.Keys.Meta) != 2 {
+		t.Fatalf("Declared() = %+v, want build declaring two keys", d)
 	}
 
-	if strings.Join(d.Required, ",") != "version" || strings.Join(d.Optional, ",") != "channel" {
-		t.Errorf("Required = %v, Optional = %v", d.Required, d.Optional)
+	if required := d.Keys.Required(); len(required) != 1 || required[0].Name != "version" || !d.Keys.Declares("channel") {
+		t.Errorf("keys = %+v, want version required and channel declared", d.Keys.Meta)
 	}
 
-	if plain := declared(t, plainJob); plain.Parameterized || plain.Job != "nightly" {
+	if plain := declared(t, plainJob); plain.Keys != nil || plain.Job != "nightly" {
 		t.Errorf("Declared(plain) = %+v", plain)
 	}
 }

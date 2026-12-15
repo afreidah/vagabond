@@ -164,41 +164,56 @@ Declares the metadata a submission supplies. Values are passed with
 `-meta <key>=<value>` on `job validate`, `job plan`, `job run` and
 `job dispatch`, or the `Meta` field of the [API](api.md).
 
+Each `meta` block declares one key, named by its label:
+
 ```hcl
 parameterized {
   # Must be supplied on every run and dispatch.
-  meta_required = ["version"]
+  meta "version" {}
 
-  # May be supplied; a dispatch refuses any key in neither list.
-  meta_optional = ["target"]
+  # May be supplied.
+  meta "target" { optional = true }
+
+  # Must be supplied, and never stored or shown.
+  meta "token" { secret = true }
 }
 ```
 
 | Name | Type | Required | Default | Description |
 |---|---|---|---|---|
-| `meta_required` | list(string) | no | `[]` | Keys every submission must supply |
-| `meta_optional` | list(string) | no | `[]` | Keys a submission may supply |
+| `optional` | bool | no | `false` | The key may be left out; otherwise every submission supplies it |
+| `secret` | bool | no | `false` | The key's value reaches the tasks but no record of the run (see [Secret metadata](#secret-metadata)) |
 
-Both lists are read before anything else in the file is evaluated, so they
-must be literal lists of strings; they cannot reference `${meta.*}`. A
-non-string entry is `Invalid metadata key: Every entry in meta_required must be a string.`
+A `parameterized` block with no `meta` blocks takes no metadata. Keys are read
+before anything else in the file is evaluated, so `optional` and `secret` must
+be literal; a `${meta.*}` reference there fails with `Variables not allowed`.
+A key declared twice is refused at the second declaration:
+
+```text
+Error: Duplicate metadata key in job "build"
+
+  on dup.vagabond.hcl line 6, in job "build":
+   6:     meta "version" { optional = true }
+
+Key "version" is declared more than once. Remove one.
+```
 
 ### Supplying values
 
 | Command | Metadata rule |
 |---|---|
-| `job validate`, `job plan <file>`, `job run` | Every `meta_required` key must be supplied. Keys outside both lists are accepted |
-| `job register` | No values. Each key in either list stands as its own literal text (`${meta.version}` becomes the string `${meta.version}`), even one with a default in `meta`, so the file validates in full |
-| `job dispatch`, `job plan <name>` | Job with no `parameterized` block: no metadata at all. Otherwise every key must be in one of the lists, and every `meta_required` key supplied |
+| `job validate`, `job plan <file>`, `job run` | Every required key must be supplied. Undeclared keys are accepted |
+| `job register` | No values. Each declared key stands as its own literal text (`${meta.version}` becomes the string `${meta.version}`), even one with a default in `meta`, so the file validates in full |
+| `job dispatch`, `job plan <name>` | Job with no `parameterized` block: no metadata at all. Otherwise every key must be declared, and every required key supplied |
 
-A missing required key fails before any other evaluation, pointing at the
+A missing required key fails before any other evaluation, pointing at its
 declaration:
 
 ```text
 Error: Unset metadata for job "go-test"
 
-  on go-test.vagabond.hcl line 20, in job "go-test":
-  20:     meta_required = ["version"]
+  on examples/go-test.vagabond.hcl line 39, in job "go-test":
+  39:     meta "version" {}
 
 This job requires metadata that was not supplied: version. Pass each one with
 -meta <key>=<value>.
@@ -209,8 +224,26 @@ Dispatch errors, returned by the server:
 | Error | Cause |
 |---|---|
 | `job "<job>" is not parameterized, so dispatch takes no metadata` | `-meta` given for a job with no `parameterized` block |
-| `job "<job>" does not declare metadata <keys>; declare it in meta_required or meta_optional` | Key in neither list |
+| `job "<job>" does not declare metadata <keys>; declare each in a meta block in parameterized` | Key not declared |
 | `job "<job>" requires metadata that was not supplied: <keys>` | Required key missing |
+
+### Secret metadata
+
+A key marked `secret = true` is delivered like any other: its task receives it
+as `VAGABOND_META_<KEY>` and `${meta.<key>}` reads it. What changes is what
+Vagabond keeps:
+
+- The dispatch record stores `[redacted]` in place of the value, so
+  `dispatch status`, `GET /v1/dispatch/{id}` and `GET /v1/dispatches?meta=true`
+  show `[redacted]`.
+- A provider error quoting the value has it replaced with `[redacted]` before
+  it is recorded or returned, as for rendered template values (see
+  [Provider errors](dispatch.md#provider-errors)).
+
+The provider still receives the value in the task's environment and keeps it
+where it keeps the rest of the request, as it does rendered template values
+([Where the values end up](dispatch.md#where-the-values-end-up)). Output the
+task itself writes is not scrubbed.
 
 The `-meta` flag itself rejects a pair without `=` (`expected key=value, got "a"`),
 an empty key, and a key given twice (`key "a" was given more than once`).
@@ -218,7 +251,7 @@ an empty key, and a key given twice (`key "a" was given more than once`).
 ### Interpolation
 
 `${meta.<key>}` is available in every attribute of the job, including inside
-`config`, `env` and `meta`, except the `parameterized` lists and block labels.
+`config`, `env` and `meta`, except inside `parameterized` and in block labels.
 It resolves against the job's `meta` block overridden by supplied values
 (`-meta`), the same map the [`VAGABOND_META_<KEY>`](#vagabond_meta_key-variables)
 variables carry. A value in `meta` is therefore the default for an optional
@@ -230,7 +263,7 @@ meta {
 }
 
 parameterized {
-  meta_optional = ["tag"]
+  meta "tag" { optional = true }
 }
 
 task "test" {
@@ -258,9 +291,9 @@ Error: Unsupported attribute
 This object does not have an attribute named "vrsion".
 ```
 
-Declare every key a submission supplies in `meta_required` or
-`meta_optional`, so that `job register` and `job dispatch` accept it. A key
-only `meta` sets is readable but cannot be overridden at dispatch.
+Declare every key a submission supplies in a `meta` block in `parameterized`,
+so that `job register` and `job dispatch` accept it. A key only the job's
+`meta` block sets is readable but cannot be overridden at dispatch.
 
 ### `VAGABOND_META_<KEY>` variables
 
@@ -1424,8 +1457,8 @@ job "go-test" {
   }
 
   parameterized {
-    meta_required = ["version"]
-    meta_optional = ["race"]
+    meta "version" {}
+    meta "race" { optional = true }
   }
 
   routing {

@@ -32,7 +32,7 @@ record saying why.
 |---|---|
 | `DispatchID` | UUIDv7, minted by the server |
 | `Namespace`, `Job`, `JobVersion` | What ran. `JobVersion` is `0` for a job file run without registering |
-| `Meta` | The metadata the run's tasks saw: the job's `meta` block, overridden by what the run supplied. A periodic launch supplies none. Kept with the record and returned by the API to anyone who can read the namespace, so a secret belongs in a [template](job-specification.md#template-block), not in metadata |
+| `Meta` | The metadata the run's tasks saw: the job's `meta` block, overridden by what the run supplied. A periodic launch supplies none. Kept with the record and returned by the API to anyone who can read the namespace, except a key marked [secret](job-specification.md#secret-metadata), whose value reads `[redacted]` |
 | `State` | See below |
 | `Error` | Why an `unanswered` run got no answer. Empty otherwise |
 | `Created`, `Ended` | `Ended` is unset while running |
@@ -216,12 +216,13 @@ Job "build" did not run: task "build": internal failure: template 1, line 1: rea
 
 A platform that refuses a submission may quote the request in its error,
 environment and all. Before a provider's `Submit` error is recorded or
-logged, every rendered value of at least four bytes in its text, a file's
-contents included, is replaced with `[rendered]`, longest first, so a value
-inside a longer one never leaves the rest of it behind. Shorter values are
-left as they are, since they would garble any message they happen to appear
-in. The error keeps its class, so it
-reroutes or stops as it would have. Only `Submit` errors are scrubbed.
+logged, every rendered value and every
+[secret metadata](job-specification.md#secret-metadata) value of at least four
+bytes in its text, a file's contents included, is replaced with `[redacted]`,
+longest first, so a value inside a longer one never leaves the rest of it
+behind. Shorter values are left as they are, since they would garble any
+message they happen to appear in. The error keeps its class, so it reroutes or
+stops as it would have. Only `Submit` errors are scrubbed.
 
 ### Revoking the Vault token
 

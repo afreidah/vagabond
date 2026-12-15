@@ -589,10 +589,10 @@ func TestValidate_PeriodicSchedule(t *testing.T) {
 // A periodic job cannot be parameterized, even with optional keys only, since
 // a scheduled launch has no metadata to give it.
 func TestValidate_PeriodicJobIsNotParameterized(t *testing.T) {
-	for _, list := range []string{"meta_required", "meta_optional"} {
-		t.Run(list, func(t *testing.T) {
+	for _, key := range []string{`meta "version" {}`, `meta "version" { optional = true }`} {
+		t.Run(key, func(t *testing.T) {
 			src := strings.Replace(periodic(`crons = ["@daily"]`), `type = "batch"`,
-				"type = \"batch\"\n\n  parameterized {\n    "+list+" = [\"version\"]\n  }", 1)
+				"type = \"batch\"\n\n  parameterized {\n    "+key+"\n  }", 1)
 
 			messages := validate(t, src, map[string]string{"version": "abc123"})
 

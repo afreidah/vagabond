@@ -93,6 +93,12 @@ func Parse(cfg Config) (*Parsed, hcl.Diagnostics) {
 
 	diags = append(diags, gohcl.DecodeBody(source.Body, ctx, &spec)...)
 	diags = append(diags, checkConfigBlocks(&spec)...)
+
+	// Both read the job blocks in file order, so the declarations line up
+	for i := range min(len(spec.Jobs), len(decls)) {
+		spec.Jobs[i].Parameterized = decls[i].Keys
+	}
+
 	diags = append(diags, bindTasks(&spec, ctx, meta)...)
 
 	parsed.Spec = &spec
@@ -119,17 +125,24 @@ func sourceName(cfg Config) string {
 // BINDING
 // -------------------------------------------------------------------------
 
-// bindTasks gives every task what its undecoded blocks are evaluated against
-// and its metadata: the job's meta block, overridden by what was supplied.
+// bindTasks gives every task what its undecoded blocks are evaluated against,
+// its metadata, the job's meta block overridden by what was supplied, and
+// which of its keys are secret.
 func bindTasks(file *job.File, ctx *hcl.EvalContext, meta map[string]string) hcl.Diagnostics {
 	var diags hcl.Diagnostics
 
 	for i := range file.Jobs {
 		j := &file.Jobs[i]
 
+		var secret []string
+		if j.Parameterized != nil {
+			secret = j.Parameterized.Secrets()
+		}
+
 		for k := range j.Tasks {
 			j.Tasks[k].Vars = ctx
 			j.Tasks[k].Meta = meta
+			j.Tasks[k].SecretMeta = secret
 
 			diags = append(diags, checkReferences(&j.Tasks[k])...)
 		}

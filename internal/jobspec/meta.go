@@ -18,6 +18,7 @@ import (
 	"slices"
 
 	"github.com/hashicorp/hcl/v2"
+	"github.com/hashicorp/hcl/v2/gohcl"
 	"github.com/zclconf/go-cty/cty"
 
 	"github.com/afreidah/vagabond/internal/hclx"
@@ -29,7 +30,7 @@ import (
 // -------------------------------------------------------------------------
 
 // MetaNamespace is the accessor a job file uses to reach its metadata, as in
-// meta.version, named to match parameterized.meta_required.
+// meta.version, named to match the meta blocks in parameterized.
 const MetaNamespace = "meta"
 
 // -------------------------------------------------------------------------
@@ -65,7 +66,7 @@ func metaObject(values map[string]cty.Value) cty.Value {
 // DECLARED METADATA
 // -------------------------------------------------------------------------
 
-// The schemas that reach each job's parameterized lists, without decoding
+// The schemas that reach each job's parameterized block, without decoding
 // anything that could reference a value.
 var (
 	jobsSchema = &hcl.BodySchema{
@@ -75,23 +76,15 @@ var (
 	jobBlocksSchema = &hcl.BodySchema{
 		Blocks: []hcl.BlockHeaderSchema{{Type: "meta"}, {Type: "parameterized"}},
 	}
-
-	metaListsSchema = &hcl.BodySchema{
-		Attributes: []hcl.AttributeSchema{{Name: "meta_required"}, {Name: "meta_optional"}},
-	}
 )
 
 // Declaration is what a job's parameterized block says a submission may
-// supply. Parameterized is false for a job with no such block, which takes no
-// metadata at dispatch at all. Range is where meta_required is written, so a
-// message about a missing key points at the line that asked for it. meta is
-// the job's meta block, whose values stand in for keys a submission leaves out.
+// supply. Keys is nil for a job with no such block, which takes no metadata
+// at dispatch at all. meta is the job's meta block, whose values stand in for
+// keys a submission leaves out.
 type Declaration struct {
-	Job           string
-	Parameterized bool
-	Required      []string
-	Optional      []string
-	Range         hcl.Range
+	Job  string
+	Keys *job.Parameterized
 
 	meta *job.RawBlock
 }
@@ -133,8 +126,9 @@ func declarations(body hcl.Body) ([]Declaration, hcl.Diagnostics) {
 	return decls, diags
 }
 
-// declaration reads one job block's name, meta block and parameterized lists.
-// A job with no parameterized block declares nothing.
+// declaration reads one job block's name, meta block and parameterized keys.
+// The keys are decoded against a nil context, since a declaration of the
+// metadata a job needs cannot itself depend on metadata.
 func declaration(block *hcl.Block) (Declaration, hcl.Diagnostics) {
 	var d Declaration
 
@@ -151,61 +145,36 @@ func declaration(block *hcl.Block) (Declaration, hcl.Diagnostics) {
 		d.meta = &job.RawBlock{Body: metas[0].Body}
 	}
 
-	params := content.Blocks.OfType("parameterized")
-	if len(params) == 0 {
-		return d, diags
-	}
-
-	d.Parameterized = true
-
-	attrs, _, attrDiags := params[0].Body.PartialContent(metaListsSchema)
-	diags = append(diags, attrDiags...)
-
-	if attrs == nil {
-		return d, diags
-	}
-
-	if attr, ok := attrs.Attributes["meta_required"]; ok {
-		d.Required, d.Range = stringList(attr, &diags), attr.Range
-	}
-
-	if attr, ok := attrs.Attributes["meta_optional"]; ok {
-		d.Optional = stringList(attr, &diags)
+	if params := content.Blocks.OfType("parameterized"); len(params) > 0 {
+		d.Keys = new(job.Parameterized)
+		diags = append(diags, gohcl.DecodeBody(params[0].Body, nil, d.Keys)...)
+		diags = append(diags, duplicateKeys(d.Job, d.Keys)...)
 	}
 
 	return d, diags
 }
 
-// stringList evaluates a list-of-strings attribute against a nil context, since
-// a declaration of the metadata a job needs cannot itself depend on metadata.
-func stringList(attr *hcl.Attribute, diags *hcl.Diagnostics) []string {
-	value, valueDiags := attr.Expr.Value(nil)
-	*diags = append(*diags, valueDiags...)
+// duplicateKeys refuses a key declared more than once, at each later
+// declaration, since which one's settings apply would be left to chance.
+func duplicateKeys(jobName string, keys *job.Parameterized) hcl.Diagnostics {
+	var diags hcl.Diagnostics
 
-	if value.IsNull() || !value.IsKnown() || !value.CanIterateElements() {
-		return nil
-	}
+	seen := make(map[string]bool, len(keys.Meta))
 
-	var keys []string
-
-	for iter := value.ElementIterator(); iter.Next(); {
-		_, element := iter.Element()
-
-		if element.Type() != cty.String || element.IsNull() {
-			*diags = append(*diags, &hcl.Diagnostic{
+	for _, key := range keys.Meta {
+		if seen[key.Name] {
+			diags = append(diags, &hcl.Diagnostic{
 				Severity: hcl.DiagError,
-				Summary:  "Invalid metadata key",
-				Detail:   fmt.Sprintf("Every entry in %s must be a string.", attr.Name),
-				Subject:  attr.Expr.Range().Ptr(),
+				Summary:  fmt.Sprintf("Duplicate metadata key in job %q", jobName),
+				Detail:   fmt.Sprintf("Key %q is declared more than once. Remove one.", key.Name),
+				Subject:  key.Range.Ptr(),
 			})
-
-			continue
 		}
 
-		keys = append(keys, element.AsString())
+		seen[key.Name] = true
 	}
 
-	return keys
+	return diags
 }
 
 // -------------------------------------------------------------------------
@@ -228,19 +197,23 @@ func (d *Declaration) Metadata(supplied map[string]string) (map[string]string, h
 // References binds each declared key to its own ${meta.key} text, so a job
 // validates at register while an undeclared reference still fails.
 func (d *Declaration) References() map[string]string {
-	refs := make(map[string]string, len(d.Required)+len(d.Optional))
+	if d.Keys == nil {
+		return map[string]string{}
+	}
 
-	for _, key := range append(append([]string(nil), d.Required...), d.Optional...) {
-		refs[key] = "${" + MetaNamespace + "." + key + "}"
+	refs := make(map[string]string, len(d.Keys.Meta))
+
+	for _, key := range d.Keys.Meta {
+		refs[key.Name] = "${" + MetaNamespace + "." + key.Name + "}"
 	}
 
 	return refs
 }
 
 // CheckDispatch refuses metadata a dispatch may not supply: any for a job not
-// parameterized, keys in neither list, and missing required keys.
+// parameterized, undeclared keys, and missing required keys.
 func (d *Declaration) CheckDispatch(supplied map[string]string) error {
-	if !d.Parameterized {
+	if d.Keys == nil {
 		if len(supplied) > 0 {
 			return fmt.Errorf("job %q is not parameterized, so dispatch takes no metadata", d.Job)
 		}
@@ -248,45 +221,45 @@ func (d *Declaration) CheckDispatch(supplied map[string]string) error {
 		return nil
 	}
 
-	var unpermitted []string
+	var undeclared []string
 
 	for key := range supplied {
-		if !slices.Contains(d.Required, key) && !slices.Contains(d.Optional, key) {
-			unpermitted = append(unpermitted, key)
+		if !d.Keys.Declares(key) {
+			undeclared = append(undeclared, key)
 		}
 	}
 
-	if len(unpermitted) > 0 {
-		slices.Sort(unpermitted)
+	if len(undeclared) > 0 {
+		slices.Sort(undeclared)
 
-		return fmt.Errorf("job %q does not declare metadata %s; declare it in meta_required or meta_optional",
-			d.Job, hclx.Join(unpermitted))
+		return fmt.Errorf("job %q does not declare metadata %s; declare each in a meta block in parameterized",
+			d.Job, hclx.Join(undeclared))
 	}
 
-	if missing := missingKeys(d.Required, supplied); len(missing) > 0 {
+	if missing := d.missing(supplied); len(missing) > 0 {
 		return fmt.Errorf("job %q requires metadata that was not supplied: %s",
-			d.Job, hclx.Join(missing))
+			d.Job, hclx.Join(names(missing)))
 	}
 
 	return nil
 }
 
-// checkRequired reports metadata each job declared that the caller did not
-// supply, at the line declaring it, so a submission fails before any provider
-// is contacted.
+// checkRequired reports metadata each job requires that the caller did not
+// supply, at the first missing key's declaration, so a submission fails before
+// any provider is contacted.
 func checkRequired(decls []Declaration, supplied map[string]string) hcl.Diagnostics {
 	var diags hcl.Diagnostics
 
 	for i := range decls {
 		d := &decls[i]
 
-		if missing := missingKeys(d.Required, supplied); len(missing) > 0 {
+		if missing := d.missing(supplied); len(missing) > 0 {
 			diags = append(diags, &hcl.Diagnostic{
 				Severity: hcl.DiagError,
 				Summary:  fmt.Sprintf("Unset metadata for job %q", d.Job),
 				Detail: fmt.Sprintf("This job requires metadata that was not supplied: %s. "+
-					"Pass each one with -meta <key>=<value>.", hclx.Join(missing)),
-				Subject: d.Range.Ptr(),
+					"Pass each one with -meta <key>=<value>.", hclx.Join(names(missing))),
+				Subject: missing[0].Range.Ptr(),
 			})
 		}
 	}
@@ -294,16 +267,31 @@ func checkRequired(decls []Declaration, supplied map[string]string) hcl.Diagnost
 	return diags
 }
 
-// missingKeys returns the required keys absent from supplied, in declaration
+// missing returns the required keys absent from supplied, in declaration
 // order so that an author reading the message sees them as they wrote them.
-func missingKeys(required []string, supplied map[string]string) []string {
-	var missing []string
+func (d *Declaration) missing(supplied map[string]string) []job.MetaKey {
+	if d.Keys == nil {
+		return nil
+	}
 
-	for _, key := range required {
-		if _, ok := supplied[key]; !ok {
+	var missing []job.MetaKey
+
+	for _, key := range d.Keys.Required() {
+		if _, ok := supplied[key.Name]; !ok {
 			missing = append(missing, key)
 		}
 	}
 
 	return missing
+}
+
+// names returns the keys' names, in their order, for a message listing
+// them.
+func names(keys []job.MetaKey) []string {
+	out := make([]string, 0, len(keys))
+	for _, key := range keys {
+		out = append(out, key.Name)
+	}
+
+	return out
 }
