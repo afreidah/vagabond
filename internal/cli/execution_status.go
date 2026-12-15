@@ -137,20 +137,12 @@ func executionTable(executions []api.Execution, withJob bool) string {
 	}
 
 	return columns(func(w io.Writer) {
-		job := func(name string) string {
-			if withJob {
-				return name + "\t"
-			}
-
-			return ""
-		}
-
-		_, _ = fmt.Fprintln(w, "ID\t"+job("JOB")+"TASK\tPROVIDER\tNODE\tATTEMPT\tSTATE\tCREATED")
+		_, _ = fmt.Fprintln(w, "ID\t"+column(withJob, "JOB")+"TASK\tPROVIDER\tNODE\tATTEMPT\tSTATE\tCREATED")
 
 		for i := range executions {
 			e := &executions[i]
 			_, _ = fmt.Fprintf(w, "%s\t%s%s\t%s\t%s\t%d\t%s\t%s\n",
-				e.ID, job(e.Job), e.Task, e.Provider, cmp.Or(e.Node, "-"), e.Attempt, e.State, stamp(e.Created))
+				e.ID, column(withJob, e.Job), e.Task, e.Provider, cmp.Or(e.Node, "-"), e.Attempt, e.State, stamp(e.Created))
 		}
 	})
 }

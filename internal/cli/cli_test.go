@@ -211,7 +211,7 @@ func TestRun_GroupsExplainThemselves(t *testing.T) {
 		{group: "node", want: "vagabond node status"},
 		{group: "provider", want: "vagabond provider status"},
 		{group: "execution", want: "vagabond execution list"},
-		{group: "dispatch", want: "vagabond dispatch status"},
+		{group: "dispatch", want: "vagabond dispatch list"},
 	}
 
 	for _, tt := range tests {

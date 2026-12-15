@@ -33,6 +33,12 @@ var dispatchStates = []DispatchState{DispatchRunning, DispatchSucceeded, Dispatc
 // state name.
 var ErrUnknownDispatchState = errors.New("unknown dispatch state")
 
+// DispatchStates returns the states a run records, in the order it reaches
+// them, as a copy.
+func DispatchStates() []DispatchState {
+	return slices.Clone(dispatchStates)
+}
+
 // ParseDispatchState converts in into a DispatchState, or reports that it is
 // not one, listing those that are.
 func ParseDispatchState(in string) (DispatchState, error) {

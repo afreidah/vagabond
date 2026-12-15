@@ -43,6 +43,7 @@ Available commands are:
 | [`execution list`](#execution-list) | List recent executions | yes |
 | [`execution status`](#execution-status) | Show one execution | yes |
 | [`execution logs`](#execution-logs) | Print an execution's output | yes |
+| [`dispatch list`](#dispatch-list) | List recent dispatches | yes |
 | [`dispatch status`](#dispatch-status) | Show one dispatch and its executions | yes |
 | [`node status`](#node-status) | List the connected agent nodes | yes |
 | [`node disable`](#node-disable-and-node-enable) | Stop new work going to a node | yes |
@@ -691,9 +692,9 @@ ID                                    TASK  PROVIDER       NODE    ATTEMPT  STAT
 ```
 
 `ENDED` is `-` for a dispatch still running. Each dispatch's metadata and
-executions are in [`dispatch status`](#dispatch-status). The executions table
-is the one [`execution list`](#execution-list) prints, without its `JOB`
-column. `NODE` is `-` for a provider not made of nodes. With no dispatches or
+executions are in [`dispatch status`](#dispatch-status). The two tables are
+the ones [`dispatch list`](#dispatch-list) and
+[`execution list`](#execution-list) print, without their `JOB` column. `NODE` is `-` for a provider not made of nodes. With no dispatches or
 no executions the section reads `None.`
 
 A [periodic](job-specification.md#periodic-block) job that is not stopped
@@ -919,7 +920,52 @@ ok  	example.com/service/store	1.087s
 
 A dispatch is one run of a job, started by `job run` or `job dispatch`, which
 print its ID first, or by a periodic job's schedule. It holds every execution
-the run created: each task's attempts.
+the run created: each task's attempts. [`dispatch list`](#dispatch-list) finds
+one afterwards.
+
+### `dispatch list`
+
+```text
+vagabond dispatch list [options]
+```
+
+Lists the namespace's most recent dispatches, newest first, across every job,
+registered or run from a file. The table is the one
+[`job status`](#job-status) prints under `Recent dispatches`, with a `JOB`
+column. Each run's metadata is in [`dispatch status`](#dispatch-status), or in
+the list from [`GET /v1/dispatches?meta=true`](api.md#list-dispatches).
+
+| Flag | Default | Description |
+|---|---|---|
+| `-namespace <name>` | `$VAGABOND_NAMESPACE`, then `default` | Namespace |
+| `-job <name>` | all jobs | Only the job's dispatches |
+| `-state <state>` | all states | Only dispatches in the state: `running`, `succeeded`, `failed` or `unanswered` |
+| `-limit <n>` | `20` | How many to list, at least 1; the server lists at most 1000 |
+
+| Exit | Meaning |
+|---|---|
+| `0` | Listed, including none matching |
+| `1` | Unknown state, `-limit` below 1, an argument, or server error |
+
+```shell
+$ vagabond dispatch list -limit 3
+ID                                    JOB            VERSION  STATE      CREATED               ENDED
+01a27659-a1e5-715e-bfc5-c60fa1ceda0f  github-runner  5        succeeded  2026-12-14 20:58:35Z  2026-12-14 20:58:50Z
+01a27655-5563-7d19-b285-3f7d2666cc12  docker-make    4        succeeded  2026-12-14 20:53:53Z  2026-12-14 20:57:54Z
+01a27654-236c-7e17-b84b-06dcdb1a8692  runner-large   1        succeeded  2026-12-14 20:52:35Z  2026-12-14 20:55:53Z
+
+$ vagabond dispatch list -state failed -limit 3
+ID                                    JOB            VERSION  STATE   CREATED               ENDED
+01a26771-6a31-7ddc-bedc-a5f199cefb28  docker-make    4        failed  2026-12-11 23:30:15Z  2026-12-11 23:35:01Z
+01a261f8-7c9a-79e2-a010-70a27d7d4573  github-runner  5        failed  2026-12-10 22:00:04Z  2026-12-10 22:00:34Z
+01a261f7-916f-7b71-ade1-e4478f481ab1  github-runner  5        failed  2026-12-10 21:59:04Z  2026-12-10 21:59:33Z
+
+$ vagabond dispatch list -state running
+No dispatches match.
+
+$ vagabond dispatch list -state done
+Error: unknown dispatch state "done": valid states are running, succeeded, failed, unanswered
+```
 
 ### `dispatch status`
 

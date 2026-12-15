@@ -459,9 +459,32 @@ func TestExecutionList_FindsARun(t *testing.T) {
 	}
 }
 
-// execution list refuses a state that is not one and a limit that lists
-// nothing, and dispatch status an unknown dispatch.
-func TestExecutionList_Refusals(t *testing.T) {
+// A finished run is found among the namespace's runs without its ID: dispatch
+// list lists it with its job as the flags narrow, and a state no run is in
+// matches nothing.
+func TestDispatchList_FindsARun(t *testing.T) {
+	s := serve(t, functionConfig)
+
+	_, _, stderr := s.at([]string{"job", "run"}, testkit.JobFile(t, functionJob))
+
+	ids := uuid.FindAllString(stderr, -1)
+	if len(ids) == 0 {
+		t.Fatalf("job run named no dispatch:\n%s", stderr)
+	}
+
+	code, list, errs := s.at([]string{"dispatch", "list"}, "-job", "hello", "-state", "succeeded")
+	if code != ExitSuccess || !strings.Contains(list, ids[0]+"  hello  0") || !strings.Contains(list, "JOB") {
+		t.Errorf("dispatch list: exit %d\n%s%s", code, list, errs)
+	}
+
+	if _, none, _ := s.at([]string{"dispatch", "list"}, "-state", "running"); none != "No dispatches match.\n" {
+		t.Errorf("dispatch list -state running = %q, want none", none)
+	}
+}
+
+// Each list refuses a state that is not one of its own, a limit that lists
+// nothing and an argument, and dispatch status an unknown dispatch.
+func TestList_Refusals(t *testing.T) {
 	s := serve(t, functionConfig)
 
 	cases := []struct {
@@ -472,6 +495,9 @@ func TestExecutionList_Refusals(t *testing.T) {
 		{[]string{"execution", "list"}, []string{"-state", "done"}, "valid states are"},
 		{[]string{"execution", "list"}, []string{"-limit", "0"}, "-limit 0 lists nothing"},
 		{[]string{"execution", "list"}, []string{"extra"}, "takes no arguments"},
+		{[]string{"dispatch", "list"}, []string{"-state", "pending"}, "valid states are running"},
+		{[]string{"dispatch", "list"}, []string{"-limit", "-1"}, "-limit -1 lists nothing"},
+		{[]string{"dispatch", "list"}, []string{"extra"}, "takes no arguments"},
 		{[]string{"dispatch", "status"}, []string{"01920000-0000-7000-8000-000000000000"}, "not found"},
 	}
 

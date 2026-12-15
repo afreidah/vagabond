@@ -63,44 +63,23 @@ List Options:
 	return clientHelp(text)
 }
 
-// Run lists the executions the flags pick, or says none match.
+// Run lists the executions the flags pick, each with its job, or says none
+// match.
 func (c *ExecutionListCommand) Run(args []string) int {
-	fs := c.flags()
-
-	client, _ := c.connect(fs, args, noArgs, c.Help())
-	if client == nil {
-		return ExitFailure
-	}
-
-	if flagSet(fs, "limit") && c.filter.Limit < 1 {
-		return c.Errorf("Error: -limit %d lists nothing; give at least 1.", c.filter.Limit)
-	}
-
-	list, err := client.ListExecutions(context.Background(), c.namespace, c.filter)
-	if err != nil {
-		return c.apiFailure(err)
-	}
-
-	if len(list) == 0 {
-		c.Ui.Output("No executions match.")
-
-		return ExitSuccess
-	}
-
-	c.Ui.Output(executionTable(list, true))
-
-	return ExitSuccess
+	return list(c.Meta, c.flags(), args, c.Help(), "executions",
+		func(ctx context.Context, client *api.Client) ([]api.Execution, error) {
+			return client.ListExecutions(ctx, c.namespace, c.filter)
+		},
+		func(found []api.Execution) string { return executionTable(found, true) })
 }
 
 // flags registers what Run parses: -namespace, the filter's -job, -state,
-// -provider and -limit, and the client options.
+// -limit and -provider, and the client options.
 func (c *ExecutionListCommand) flags() *flag.FlagSet {
 	fs := c.FlagSet("execution list")
 	c.namespaceFlag(fs)
-	fs.StringVar(&c.filter.Job, "job", "", "only the job's executions")
-	fs.StringVar(&c.filter.State, "state", "", "only executions in the state")
+	filterFlags(fs, "executions", &c.filter.Job, &c.filter.State, &c.filter.Limit)
 	fs.StringVar(&c.filter.Provider, "provider", "", "only executions on the provider")
-	fs.IntVar(&c.filter.Limit, "limit", 0, "how many to list")
 	c.clientFlags(fs)
 
 	return fs
@@ -114,14 +93,9 @@ func (c *ExecutionListCommand) AutocompleteArgs() complete.Predictor {
 // AutocompleteFlags completes the flags Run parses, with -job and -provider
 // from the server and -state from the states an execution can be in.
 func (c *ExecutionListCommand) AutocompleteFlags() complete.Flags {
-	var states []string
-	for _, s := range execution.States() {
-		states = append(states, s.String())
-	}
-
 	return completeFlags(c.flags(), complete.Flags{
 		"-job":      c.fromServer(c.flags, c.jobNames),
 		"-provider": c.fromServer(c.flags, c.providerList),
-		"-state":    complete.PredictSet(states...),
+		"-state":    states(execution.States()),
 	})
 }

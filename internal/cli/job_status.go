@@ -160,7 +160,7 @@ func (c *JobStatusCommand) show(ctx context.Context, client *api.Client, name st
 		b.WriteString(deploymentTable(status.Deployments))
 	} else {
 		b.WriteString("\n\nRecent dispatches\n")
-		b.WriteString(dispatchTable(status.Dispatches))
+		b.WriteString(dispatchTable(status.Dispatches, false))
 
 		b.WriteString("\n\nRecent executions\n")
 		b.WriteString(executionTable(status.Executions, false))
