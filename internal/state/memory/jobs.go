@@ -138,6 +138,24 @@ func (s *Jobs) Stop(_ context.Context, namespace, name string, now time.Time) er
 	return nil
 }
 
+// Purge deletes a job and every version of it, so registering the name again
+// starts at version 1.
+func (s *Jobs) Purge(_ context.Context, namespace, name string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	key := jobKey{namespace, name}
+
+	if _, ok := s.jobs[key]; !ok {
+		return fmt.Errorf("%w: %q in namespace %q", jobs.ErrNotFound, name, namespace)
+	}
+
+	delete(s.jobs, key)
+	delete(s.versions, key)
+
+	return nil
+}
+
 // -------------------------------------------------------------------------
 // READS
 // -------------------------------------------------------------------------

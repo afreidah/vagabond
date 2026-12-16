@@ -95,6 +95,7 @@ type serverJobs interface {
 	Jobs(ctx context.Context, namespace string) ([]*jobs.Job, error)
 	Versions(ctx context.Context, namespace, name string) ([]*jobs.Version, error)
 	Stop(ctx context.Context, namespace, name string, now time.Time) error
+	Purge(ctx context.Context, namespace, name string) error
 	PeriodicJobs(ctx context.Context) ([]*jobs.Job, error)
 	ServiceJobs(ctx context.Context) ([]*jobs.Job, error)
 	ClaimLaunch(ctx context.Context, j *jobs.Job, now time.Time) (bool, error)

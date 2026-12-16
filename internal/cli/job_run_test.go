@@ -233,17 +233,21 @@ func TestJobRun_RendersTemplates(t *testing.T) {
 	}
 }
 
-// A registered job dispatches by name, and a stopped one is refused.
-func TestJobDispatch_RegisteredAndStopped(t *testing.T) {
+// A registered job dispatches by name, and a stopped one is refused. A purged
+// one is no longer found while its run still reads back, and registering it
+// again starts at version 1.
+func TestJobDispatch_RegisteredStoppedAndPurged(t *testing.T) {
 	s := serve(t, functionConfig)
+	path := testkit.JobFile(t, functionJob)
 
-	code, stdout, stderr := s.at([]string{"job", "register"}, testkit.JobFile(t, functionJob))
+	code, stdout, stderr := s.at([]string{"job", "register"}, path)
 	if code != ExitSuccess || !strings.Contains(stdout, `"hello" registered as version 1`) {
 		t.Fatalf("register: exit %d\n%s%s", code, stdout, stderr)
 	}
 
-	if code, _, stderr := s.at([]string{"job", "dispatch"}, "hello"); code != ExitSuccess {
-		t.Fatalf("dispatch: exit %d\n%s", code, stderr)
+	code, _, dispatched := s.at([]string{"job", "dispatch"}, "hello")
+	if code != ExitSuccess {
+		t.Fatalf("dispatch: exit %d\n%s", code, dispatched)
 	}
 
 	if code, _, stderr := s.at([]string{"job", "stop"}, "hello"); code != ExitSuccess {
@@ -253,6 +257,23 @@ func TestJobDispatch_RegisteredAndStopped(t *testing.T) {
 	code, _, stderr = s.at([]string{"job", "dispatch"}, "hello")
 	if code != ExitFailure || !strings.Contains(stderr, "stopped") {
 		t.Errorf("dispatch of a stopped job: exit %d\n%s", code, stderr)
+	}
+
+	code, stdout, _ = s.at([]string{"job", "stop"}, "-purge", "hello")
+	if code != ExitSuccess || !strings.Contains(stdout, `Job "hello" purged from namespace "default".`) {
+		t.Fatalf("stop -purge: exit %d\n%s", code, stdout)
+	}
+
+	if code, _, stderr := s.at([]string{"job", "status"}, "hello"); code != ExitFailure || !strings.Contains(stderr, `job not registered: "hello"`) {
+		t.Errorf("job status of a purged job: exit %d\n%s", code, stderr)
+	}
+
+	if code, _, stderr := s.at([]string{"dispatch", "status"}, uuid.FindString(dispatched)); code != ExitSuccess {
+		t.Errorf("dispatch status of a purged job's run: exit %d\n%s", code, stderr)
+	}
+
+	if _, stdout, _ := s.at([]string{"job", "register"}, path); !strings.Contains(stdout, "version 1") {
+		t.Errorf("register after a purge:\n%s", stdout)
 	}
 }
 

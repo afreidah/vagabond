@@ -432,6 +432,37 @@ func (q *Queries) PointJobAt(ctx context.Context, arg PointJobAtParams) error {
 	return err
 }
 
+const purgeJob = `-- name: PurgeJob :execrows
+DELETE FROM jobs WHERE namespace = $1 AND name = $2
+`
+
+type PurgeJobParams struct {
+	Namespace string
+	Name      string
+}
+
+func (q *Queries) PurgeJob(ctx context.Context, arg PurgeJobParams) (int64, error) {
+	result, err := q.db.Exec(ctx, purgeJob, arg.Namespace, arg.Name)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const purgeJobVersions = `-- name: PurgeJobVersions :exec
+DELETE FROM job_versions WHERE namespace = $1 AND name = $2
+`
+
+type PurgeJobVersionsParams struct {
+	Namespace string
+	Name      string
+}
+
+func (q *Queries) PurgeJobVersions(ctx context.Context, arg PurgeJobVersionsParams) error {
+	_, err := q.db.Exec(ctx, purgeJobVersions, arg.Namespace, arg.Name)
+	return err
+}
+
 const resetLaunch = `-- name: ResetLaunch :exec
 INSERT INTO periodic_launches (namespace, name, launched_at)
 VALUES ($1, $2, $3)
