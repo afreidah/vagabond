@@ -96,8 +96,8 @@ Usage: vagabond execution <subcommand> [options] [args]
 	dispatchHelp = `
 Usage: vagabond dispatch <subcommand> [options] [args]
 
-  Read dispatches: each one run of a job, started by job run or job dispatch,
-  and the executions it created.
+  Read and cancel dispatches: each one run of a job, started by job run or job
+  dispatch, and the executions it created.
 
   List the most recent dispatches:
 
@@ -106,6 +106,10 @@ Usage: vagabond dispatch <subcommand> [options] [args]
   Show a dispatch and its executions:
 
       $ vagabond dispatch status <id>
+
+  Cancel a running dispatch:
+
+      $ vagabond dispatch cancel <id>
 
   Please see the individual subcommand help for detailed usage information.
 `

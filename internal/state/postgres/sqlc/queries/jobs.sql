@@ -107,3 +107,6 @@ DELETE FROM jobs WHERE namespace = @namespace AND name = @name;
 
 -- name: PurgeJobVersions :exec
 DELETE FROM job_versions WHERE namespace = @namespace AND name = @name;
+
+-- name: PurgeJobLaunch :exec
+DELETE FROM periodic_launches WHERE namespace = @namespace AND name = @name;

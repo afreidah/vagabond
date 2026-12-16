@@ -165,6 +165,11 @@ serializable transaction. When the new version makes the job periodic, and the
 old one was not or the job was stopped, the same transaction writes the
 registration time to `periodic_launches`.
 
+A purge (`DELETE /v1/job/{name}?purge=true`) deletes the job's `jobs` row,
+every `job_versions` row and its `periodic_launches` row in one serializable
+transaction. Its `dispatches` and `executions` name the job as text and stay
+until [garbage collection](background-services.md#garbage-collection).
+
 ### `periodic_launches`
 
 | Column | Meaning |
@@ -177,7 +182,7 @@ the server read to the current time, while `jobs` still has the version the
 server read and the job is not stopped. Of several servers making the same
 launch, only one changes the row, and only that one dispatches. A row stays
 when its job stops or loses its schedule, and is overwritten when the job
-becomes periodic again.
+becomes periodic again; a purge deletes it.
 
 ### `dispatches`
 
@@ -186,7 +191,7 @@ becomes periodic again.
 | `state` | `running`, `succeeded`, `failed`, `unanswered` |
 | `error` | Why an `unanswered` run got no answer; `''` otherwise |
 | `tasks` | Tasks the job declares |
-| `meta` | The metadata the run's tasks saw, a JSONB object of strings: the job's `meta` block overridden by what the run supplied; `'{}'` for none |
+| `meta` | The metadata the run's tasks saw, a JSONB object of strings: the job's `meta` block overridden by what the run supplied, with each [secret](job-specification.md#secret-metadata) key's value stored as `[redacted]`; `'{}'` for none |
 | `owner` | Process holding the lease, `server:<host>:<pid>` |
 | `epoch` | Claims of the lease: `1` when the dispatch starts, one more at each claim. A claim to `7` ends the dispatch rather than resuming it ([Resuming](dispatch.md#resuming)) |
 | `lease_until` | Lease expiry; renewed every 20s to 60s ahead until the dispatch is done |

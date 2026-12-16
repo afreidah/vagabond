@@ -45,6 +45,7 @@ Available commands are:
 | [`execution logs`](#execution-logs) | Print an execution's output | yes |
 | [`dispatch list`](#dispatch-list) | List recent dispatches | yes |
 | [`dispatch status`](#dispatch-status) | Show one dispatch and its executions | yes |
+| [`dispatch cancel`](#dispatch-cancel) | Cancel a running dispatch | yes |
 | [`node status`](#node-status) | List the connected agent nodes | yes |
 | [`node disable`](#node-disable-and-node-enable) | Stop new work going to a node | yes |
 | [`node enable`](#node-disable-and-node-enable) | Let new work go to a disabled node | yes |
@@ -105,7 +106,7 @@ these values:
 | `provider status`, `provider disable`, `provider enable` argument | Provider names |
 | `node disable`, `node enable`, `node drain` argument | Connected node names |
 | `execution status`, `execution logs` argument | The namespace's 20 most recent execution IDs |
-| `dispatch status` argument | The namespace's 20 most recent dispatch IDs |
+| `dispatch status`, `dispatch cancel` argument | The namespace's 20 most recent dispatch IDs |
 | `execution list -job`, `-provider` | Registered job names, provider names |
 | `execution list -state` | The execution states |
 | `-log-level` | `debug`, `info`, `warn`, `error` |
@@ -933,7 +934,7 @@ ok  	example.com/service/store	1.087s
 A dispatch is one run of a job, started by `job run` or `job dispatch`, which
 print its ID first, or by a periodic job's schedule. It holds every execution
 the run created: each task's attempts. [`dispatch list`](#dispatch-list) finds
-one afterwards.
+one afterwards, and [`dispatch cancel`](#dispatch-cancel) stops one.
 
 ### `dispatch list`
 
@@ -946,6 +947,7 @@ registered or run from a file. The table is the one
 [`job status`](#job-status) prints under `Recent dispatches`, with a `JOB`
 column. Each run's metadata is in [`dispatch status`](#dispatch-status), or in
 the list from [`GET /v1/dispatches?meta=true`](api.md#list-dispatches).
+[`dispatch cancel`](#dispatch-cancel) stops one that is running.
 
 | Flag | Default | Description |
 |---|---|---|
@@ -1025,6 +1027,35 @@ ID                                    TASK  PROVIDER       NODE    ATTEMPT  STAT
 |---|---|
 | `0` | Printed |
 | `1` | Not found, server error, or wrong number of arguments |
+
+### `dispatch cancel`
+
+```text
+vagabond dispatch cancel [options] <id>
+```
+
+Cancels a dispatch found with [`dispatch list`](#dispatch-list), as Ctrl-C on
+[`job run`](#job-run) does: its tasks are stopped at their providers and it
+ends `unanswered`. Only the server holding the run stops it: at once when that
+is the server asked, otherwise at its next lease renewal, within 20 seconds
+([Cancel a dispatch](api.md#cancel-a-dispatch)). A dispatch that already ended
+is left as it is, and the command says how it ended. Takes only the
+[client flags](#connecting-to-the-server).
+
+| Output | When |
+|---|---|
+| `Dispatch <id> ended <state>.` | The dispatch has ended: stopped by this request, or already finished |
+| `Cancel of dispatch <id> requested; the server holding it stops it within 20 seconds. Follow it with vagabond dispatch status <id>.` | Another server holds the run, or none does yet |
+
+| Exit | Meaning |
+|---|---|
+| `0` | Cancelled, requested, or already ended |
+| `1` | Not found, server error, or wrong number of arguments |
+
+```shell
+$ vagabond dispatch cancel 01a27c5e-03ac-7b8d-a4ef-d60e49cc4d70
+Dispatch 01a27c5e-03ac-7b8d-a4ef-d60e49cc4d70 ended unanswered.
+```
 
 ## Node commands
 
