@@ -167,9 +167,15 @@ func (c *Client) JobStatus(ctx context.Context, namespace, name string) (*JobSta
 	return call[JobStatus](ctx, c, http.MethodGet, jobPath(name), inNamespace(namespace), nil)
 }
 
-// StopJob deregisters a job so it can no longer be dispatched.
-func (c *Client) StopJob(ctx context.Context, namespace, name string) (*Job, error) {
-	return call[Job](ctx, c, http.MethodDelete, jobPath(name), inNamespace(namespace), nil)
+// StopJob deregisters a job so it can no longer be dispatched, or with purge
+// deletes it and every version of it.
+func (c *Client) StopJob(ctx context.Context, namespace, name string, purge bool) (*Job, error) {
+	query := inNamespace(namespace)
+	if purge {
+		query.Set("purge", "true")
+	}
+
+	return call[Job](ctx, c, http.MethodDelete, jobPath(name), query, nil)
 }
 
 // -------------------------------------------------------------------------

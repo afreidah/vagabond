@@ -5,9 +5,10 @@
 //
 // The rules every store follows for registered jobs: a new version only when
 // the formatted source changed, a stopped job revived by registering it again,
-// and namespaces kept apart. For a periodic job, when its last launch is kept
-// or reset, and that a launch is claimed once and never against a stale read.
-// For a service job, that it is listed while it runs.
+// a purged one gone with its versions, and namespaces kept apart. For a
+// periodic job, when its last launch is kept or reset, and that a launch is
+// claimed once and never against a stale read. For a service job, that it is
+// listed while it runs.
 // -------------------------------------------------------------------------------
 
 package statetest
@@ -32,6 +33,7 @@ import (
 type JobStore interface {
 	Register(ctx context.Context, namespace, name string, source []byte, spec *job.Job, now time.Time) (int64, bool, error)
 	Stop(ctx context.Context, namespace, name string, now time.Time) error
+	Purge(ctx context.Context, namespace, name string) error
 	Job(ctx context.Context, namespace, name string) (*jobs.Job, error)
 	Jobs(ctx context.Context, namespace string) ([]*jobs.Job, error)
 	Version(ctx context.Context, namespace, name string, version int64) (*jobs.Version, error)
@@ -51,6 +53,7 @@ func JobContract(t *testing.T, newStore func(t *testing.T) JobStore) {
 var jobRules = []rule[JobStore]{
 	{"a version is made only on a change, and formatting is not one", versionsOnChange},
 	{"a stopped job is kept, and registering it again revives it", stopThenRevive},
+	{"a purged job is gone with its versions, and registering it again starts at version 1", purgeThenRegister},
 	{"namespaces keep same-named jobs apart, and missing jobs are not found", namespacesAndMissing},
 	{"only an active schedule is listed, from when it was registered", periodicListed},
 	{"a changed version of a periodic job keeps its last launch", launchKept},
@@ -139,6 +142,37 @@ func stopThenRevive(t *testing.T, s JobStore) {
 
 	if readCI(t, s).Stopped {
 		t.Error("registering again left the job stopped")
+	}
+}
+
+// purgeThenRegister: a purged job is neither read nor listed and keeps no
+// versions, registering it again starts over, and purging a job nobody
+// registered is not found.
+func purgeThenRegister(t *testing.T, s JobStore) {
+	registerCI(t, s, ciSource, nil, time.Now())
+	registerCI(t, s, ciChanged, nil, time.Now())
+
+	if err := s.Purge(t.Context(), "default", "ci"); err != nil {
+		t.Fatalf("Purge() = %v", err)
+	}
+
+	if _, err := s.Job(t.Context(), "default", "ci"); !errors.Is(err, jobs.ErrNotFound) {
+		t.Errorf("Job() after a purge = %v, want ErrNotFound", err)
+	}
+
+	listed, err := s.Jobs(t.Context(), "default")
+	versions, verr := s.Versions(t.Context(), "default", "ci")
+
+	if err != nil || verr != nil || len(listed) != 0 || len(versions) != 0 {
+		t.Errorf("after a purge: Jobs() = %+v, %v; Versions() = %+v, %v; want none", listed, err, versions, verr)
+	}
+
+	if version, changed := registerCI(t, s, ciSource, nil, time.Now()); version != 1 || !changed {
+		t.Errorf("Register() after a purge = %d, %t; want 1, true", version, changed)
+	}
+
+	if err := s.Purge(t.Context(), "default", "absent"); !errors.Is(err, jobs.ErrNotFound) {
+		t.Errorf("Purge(absent) = %v, want ErrNotFound", err)
 	}
 }
 

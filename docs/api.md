@@ -388,21 +388,31 @@ every deployment of it, and the proxy stops answering at its hostnames once
 its routes are next built, within 2 s. Each deployment shows `removing` in
 `Deployments` until its removal finishes, then leaves the list.
 
+`?purge=true` deletes the job and every version of it instead, whether
+registered or stopped. Reading it is then a 404, and registering it again
+starts at version 1. Its dispatches and executions are kept until
+[garbage collection](background-services.md#garbage-collection) removes them,
+and a dispatch in progress finishes as usual. A service's deployments are
+removed as for a stop.
+
 | Parameter | In | Description |
 |---|---|---|
 | `name` | path | Job name |
 | `namespace` | query | Default `default` |
+| `purge` | query | `true` deletes the job and its versions. Default `false` |
 
-Response: the [`Job`](#list-jobs) after stopping, `Stopped: true`.
+Response: the [`Job`](#list-jobs) after stopping, `Stopped: true`; after a
+purge, the job as it stood before.
 
 Errors: 400 (namespace), 404, 503.
 
 ```bash
-# Register, list, read, stop
+# Register, list, read, stop, purge
 jq -Rs '{Source: .}' build.hcl | curl -s -X POST --data-binary @- http://127.0.0.1:4747/v1/jobs
 curl -s 'http://127.0.0.1:4747/v1/jobs?namespace=default'
 curl -s http://127.0.0.1:4747/v1/job/build
 curl -s -X DELETE http://127.0.0.1:4747/v1/job/build
+curl -s -X DELETE 'http://127.0.0.1:4747/v1/job/build?purge=true'
 ```
 
 ## Dispatches

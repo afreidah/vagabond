@@ -384,6 +384,25 @@ func TestDispatch_StoppedJob(t *testing.T) {
 	}
 }
 
+// A purge answers with the job as it stood, after which the job is not found,
+// and purging it again is a 404.
+func TestStopJob_Purge(t *testing.T) {
+	h := newHarness(t)
+	registerAt(t, h.jobs, helloJob, time.Now())
+
+	var purged api.Job
+	if status := h.call(t, http.MethodDelete, "/v1/job/hello?purge=true", nil, &purged); status != http.StatusOK ||
+		purged.Name != "hello" || purged.Stopped {
+		t.Fatalf("purge: status %d, job %+v; want 200 with hello as it stood", status, purged)
+	}
+
+	for _, method := range []string{http.MethodGet, http.MethodDelete} {
+		if status := h.call(t, method, "/v1/job/hello?purge=true", nil, nil); status != http.StatusNotFound {
+			t.Errorf("%s after a purge = %d, want 404", method, status)
+		}
+	}
+}
+
 // An unregistered job is a 404.
 func TestDispatch_UnknownJob(t *testing.T) {
 	h := newHarness(t)
