@@ -765,18 +765,29 @@ A [service](services.md)'s deployments are removed, each shown as `removing`
 in [`job status`](#job-status) until it is gone, and its hostnames stop
 answering within 2 seconds, with `404`. `job register` deploys it again.
 
+`-purge` deletes the job and every version of it instead, registered or
+already stopped. It leaves `job status`, and `job register` starts it again at
+version 1. Its dispatches and executions are kept until
+[garbage collection](background-services.md#garbage-collection) removes them,
+and a run in progress finishes as usual. A service's deployments are removed
+as for a stop.
+
 | Flag | Default | Description |
 |---|---|---|
 | `-namespace <name>` | `$VAGABOND_NAMESPACE`, then `default` | Namespace the job is registered in |
+| `-purge` | `false` | Delete the job and every version of it |
 
 | Exit | Meaning |
 |---|---|
-| `0` | Stopped |
+| `0` | Stopped, or purged |
 | `1` | Job not registered, or server error |
 
 ```shell
 $ vagabond job stop nightly-lint
 Job "nightly-lint" stopped in namespace "default".
+
+$ vagabond job stop -purge nightly-lint
+Job "nightly-lint" purged from namespace "default".
 ```
 
 ## Execution commands

@@ -161,7 +161,8 @@ func (s *Server) deploymentsOf(ctx context.Context, ns, name string) ([]api.Depl
 }
 
 // stopJob deregisters a job and answers with its standing. Versions are kept,
-// and registering it again revives it.
+// and registering it again revives it; with ?purge=true the job and its
+// versions are deleted instead, and the answer is its standing before.
 func (s *Server) stopJob(r *http.Request) (any, error) {
 	ns, err := s.namespace(r, nil)
 	if err != nil {
@@ -170,16 +171,23 @@ func (s *Server) stopJob(r *http.Request) (any, error) {
 
 	name := r.PathValue("name")
 
-	if err := s.jobs.Stop(r.Context(), ns, name, s.now()); err != nil {
-		return nil, err
-	}
-
-	s.jobsChanged()
-
 	j, err := s.jobs.Job(r.Context(), ns, name)
 	if err != nil {
 		return nil, err
 	}
+
+	if r.URL.Query().Get("purge") == "true" {
+		err = s.jobs.Purge(r.Context(), ns, name)
+	} else {
+		j.Stopped, j.Updated = true, s.now()
+		err = s.jobs.Stop(r.Context(), ns, name, j.Updated)
+	}
+
+	if err != nil {
+		return nil, err
+	}
+
+	s.jobsChanged()
 
 	return jobOf(j), nil
 }
