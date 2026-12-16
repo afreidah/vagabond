@@ -631,7 +631,7 @@ until [ "$(curl -s http://127.0.0.1:4747/v1/dispatch/$id | jq -r .State)" != run
 Cancels the run wherever it stands, including while it waits out a retry's
 backoff with no execution in flight: it stops its tasks and ends `unanswered`.
 Only the server holding the dispatch calls the provider. `job run` and
-`job dispatch` send it on Ctrl-C.
+`job dispatch` send it on Ctrl-C, and `dispatch cancel` sends it by ID.
 
 | Dispatch | Effect |
 |---|---|

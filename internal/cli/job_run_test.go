@@ -535,8 +535,43 @@ func TestDispatch_SecretMetadataIsWithheld(t *testing.T) {
 	}
 }
 
+// dispatch cancel stops a running run, which then ends unanswered, and on a run
+// that already ended says how it ended.
+func TestDispatchCancel(t *testing.T) {
+	s := serve(t, containerConfig)
+
+	client, err := api.NewClient(s.address, nil, "")
+	if err != nil {
+		t.Fatalf("NewClient() = %v", err)
+	}
+
+	started, err := client.Run(t.Context(), "", containerJob, nil)
+	if err != nil {
+		t.Fatalf("Run() = %v", err)
+	}
+
+	id := started.DispatchID
+	s.firstExecution(t, id)
+
+	if code, stdout, stderr := s.at([]string{"dispatch", "cancel"}, id); code != ExitSuccess || !strings.Contains(stdout, id) {
+		t.Fatalf("dispatch cancel: exit %d\n%s%s", code, stdout, stderr)
+	}
+
+	testkit.Eventually(t, 5*time.Second, "the cancelled run to end", func() bool {
+		d, err := client.DispatchStatus(t.Context(), id)
+
+		return err == nil && d.State == "unanswered"
+	})
+
+	code, stdout, _ := s.at([]string{"dispatch", "cancel"}, id)
+	if code != ExitSuccess || stdout != "Dispatch "+id+" ended unanswered.\n" {
+		t.Errorf("dispatch cancel of an ended run: exit %d, stdout %q", code, stdout)
+	}
+}
+
 // Each list refuses a state that is not one of its own, a limit that lists
-// nothing and an argument, and dispatch status an unknown dispatch.
+// nothing and an argument; dispatch status and dispatch cancel refuse an
+// unknown dispatch, and dispatch cancel a missing ID.
 func TestList_Refusals(t *testing.T) {
 	s := serve(t, functionConfig)
 
@@ -552,6 +587,8 @@ func TestList_Refusals(t *testing.T) {
 		{[]string{"dispatch", "list"}, []string{"-limit", "-1"}, "-limit -1 lists nothing"},
 		{[]string{"dispatch", "list"}, []string{"extra"}, "takes no arguments"},
 		{[]string{"dispatch", "status"}, []string{"01920000-0000-7000-8000-000000000000"}, "not found"},
+		{[]string{"dispatch", "cancel"}, []string{"01920000-0000-7000-8000-000000000000"}, "not found"},
+		{[]string{"dispatch", "cancel"}, nil, "<id>"},
 	}
 
 	for _, c := range cases {

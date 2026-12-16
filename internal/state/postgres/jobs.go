@@ -206,8 +206,9 @@ func (s *Store) Stop(ctx context.Context, namespace, name string, now time.Time)
 	})
 }
 
-// Purge deletes a job and every version of it, so registering the name again
-// starts at version 1. Its dispatches name it as text and are kept.
+// Purge deletes a job, every version of it and its last launch, so
+// registering the name again starts at version 1. Its dispatches name it as
+// text and are kept.
 func (s *Store) Purge(ctx context.Context, namespace, name string) error {
 	return s.serializable(ctx, func(q *db.Queries) error {
 		purged, err := q.PurgeJob(ctx, db.PurgeJobParams{Namespace: namespace, Name: name})
@@ -221,6 +222,10 @@ func (s *Store) Purge(ctx context.Context, namespace, name string) error {
 
 		if err := q.PurgeJobVersions(ctx, db.PurgeJobVersionsParams{Namespace: namespace, Name: name}); err != nil {
 			return fmt.Errorf("purge versions of %s: %w", name, err)
+		}
+
+		if err := q.PurgeJobLaunch(ctx, db.PurgeJobLaunchParams{Namespace: namespace, Name: name}); err != nil {
+			return fmt.Errorf("purge last launch of %s: %w", name, err)
 		}
 
 		return nil

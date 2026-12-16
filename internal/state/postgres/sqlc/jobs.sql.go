@@ -449,6 +449,20 @@ func (q *Queries) PurgeJob(ctx context.Context, arg PurgeJobParams) (int64, erro
 	return result.RowsAffected(), nil
 }
 
+const purgeJobLaunch = `-- name: PurgeJobLaunch :exec
+DELETE FROM periodic_launches WHERE namespace = $1 AND name = $2
+`
+
+type PurgeJobLaunchParams struct {
+	Namespace string
+	Name      string
+}
+
+func (q *Queries) PurgeJobLaunch(ctx context.Context, arg PurgeJobLaunchParams) error {
+	_, err := q.db.Exec(ctx, purgeJobLaunch, arg.Namespace, arg.Name)
+	return err
+}
+
 const purgeJobVersions = `-- name: PurgeJobVersions :exec
 DELETE FROM job_versions WHERE namespace = $1 AND name = $2
 `
