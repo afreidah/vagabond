@@ -403,6 +403,40 @@ func TestStopJob_Purge(t *testing.T) {
 	}
 }
 
+// A job's source answers with the current version by default and any other
+// by ?version=; a version or job that is not registered is a 404, and a
+// version that is not a number a 400.
+func TestJobSource(t *testing.T) {
+	h := newHarness(t)
+	second := strings.Replace(helloJob, "hello-", "hi-", 1)
+
+	registerAt(t, h.jobs, helloJob, time.Now())
+	registerAt(t, h.jobs, second, time.Now())
+
+	for query, want := range map[string]api.JobVersion{
+		"":           {Version: 2, Source: second},
+		"?version=1": {Version: 1, Source: helloJob},
+	} {
+		var got api.JobVersion
+		if status := h.call(t, http.MethodGet, "/v1/job/hello/source"+query, nil, &got); status != http.StatusOK ||
+			got.Version != want.Version || got.Source != want.Source {
+			t.Errorf("source%s: status %d, version %d; want 200 with version %d as registered",
+				query, status, got.Version, want.Version)
+		}
+	}
+
+	for path, want := range map[string]int{
+		"/v1/job/hello/source?version=9":  http.StatusNotFound,
+		"/v1/job/absent/source":           http.StatusNotFound,
+		"/v1/job/hello/source?version=x":  http.StatusBadRequest,
+		"/v1/job/hello/source?version=-1": http.StatusBadRequest,
+	} {
+		if status := h.call(t, http.MethodGet, path, nil, nil); status != want {
+			t.Errorf("GET %s = %d, want %d", path, status, want)
+		}
+	}
+}
+
 // An unregistered job is a 404.
 func TestDispatch_UnknownJob(t *testing.T) {
 	h := newHarness(t)

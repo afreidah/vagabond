@@ -305,6 +305,7 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("POST /v1/jobs/plan", s.route(Read, s.planJob))
 	mux.HandleFunc("GET /v1/job/{name}", s.route(Read, s.jobStatus))
 	mux.HandleFunc("DELETE /v1/job/{name}", s.route(Write, s.stopJob))
+	mux.HandleFunc("GET /v1/job/{name}/source", s.route(Read, s.jobSource))
 	mux.HandleFunc("POST /v1/job/{name}/dispatch", s.route(Write, s.dispatchJob))
 	mux.HandleFunc("GET /v1/dispatches", s.route(Read, s.listDispatches))
 	mux.HandleFunc("GET /v1/dispatch/{id}", s.route(Read, s.dispatchStatus))

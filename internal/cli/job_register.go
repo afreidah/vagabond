@@ -22,6 +22,8 @@ import (
 	"time"
 
 	"github.com/posener/complete"
+
+	"github.com/afreidah/vagabond/internal/api"
 )
 
 // JobRegisterCommand implements `vagabond job register`.
@@ -81,21 +83,27 @@ func (c *JobRegisterCommand) Run(args []string) int {
 		return code
 	}
 
-	registered, err := client.Register(context.Background(), c.namespace, string(src))
+	return c.register(context.Background(), client, string(src))
+}
+
+// register stores src as a job's new version when it changed, and reports the
+// version it is at and, for a periodic job, when it next launches.
+func (m *Meta) register(ctx context.Context, client *api.Client, src string) int {
+	registered, err := client.Register(ctx, m.namespace, src)
 	if err != nil {
-		return c.apiFailure(err)
+		return m.apiFailure(err)
 	}
 
 	if registered.Changed {
-		c.Ui.Output(fmt.Sprintf("Job %q registered as version %d in namespace %q.",
+		m.Ui.Output(fmt.Sprintf("Job %q registered as version %d in namespace %q.",
 			registered.Name, registered.Version, registered.Namespace))
 	} else {
-		c.Ui.Output(fmt.Sprintf("Job %q is unchanged at version %d in namespace %q.",
+		m.Ui.Output(fmt.Sprintf("Job %q is unchanged at version %d in namespace %q.",
 			registered.Name, registered.Version, registered.Namespace))
 	}
 
 	if registered.NextLaunch != nil {
-		c.Ui.Output(fmt.Sprintf("Next launch: %s.", when(*registered.NextLaunch, time.Now())))
+		m.Ui.Output(fmt.Sprintf("Next launch: %s.", when(*registered.NextLaunch, time.Now())))
 	}
 
 	return ExitSuccess

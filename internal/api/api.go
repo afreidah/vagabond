@@ -52,10 +52,12 @@ type Periodic struct {
 	ProhibitOverlap bool
 }
 
-// JobVersion is one registered version, without its source.
+// JobVersion is one registered version, with its source only where
+// GET /v1/job/{name}/source answers with it.
 type JobVersion struct {
 	Version    int64
 	Registered time.Time
+	Source     string `json:",omitempty"`
 }
 
 // JobStatus is GET /v1/job/{name}: the job, its versions newest first, its

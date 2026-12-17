@@ -404,6 +404,40 @@ func TestJobRegister_UnchangedIsNotAVersion(t *testing.T) {
 	}
 }
 
+// job inspect prints a version's source as registered, and job revert
+// registers an earlier one again as a new version, unchanged when it already
+// is current.
+func TestJobInspectAndRevert(t *testing.T) {
+	s := serve(t, functionConfig)
+	second := strings.Replace(functionJob, `type = "batch"`, `type = "batch"
+  namespace = "default"`, 1)
+
+	s.at([]string{"job", "register"}, testkit.JobFile(t, functionJob))
+	s.at([]string{"job", "register"}, testkit.JobFile(t, second))
+
+	if _, stdout, _ := s.at([]string{"job", "inspect"}, "hello"); stdout != second {
+		t.Errorf("job inspect = %q, want version 2 as registered", stdout)
+	}
+
+	if _, stdout, _ := s.at([]string{"job", "inspect"}, "-version", "1", "hello"); stdout != functionJob {
+		t.Errorf("job inspect -version 1 = %q, want version 1 as registered", stdout)
+	}
+
+	for _, revert := range []struct{ version, want string }{
+		{"1", "registered as version 3"},
+		{"3", "unchanged at version 3"},
+	} {
+		code, stdout, stderr := s.at([]string{"job", "revert"}, "-version", revert.version, "hello")
+		if code != ExitSuccess || !strings.Contains(stdout, revert.want) {
+			t.Errorf("job revert -version %s: exit %d\n%s%s", revert.version, code, stdout, stderr)
+		}
+	}
+
+	if _, stdout, _ := s.at([]string{"job", "inspect"}, "hello"); stdout != functionJob {
+		t.Errorf("job inspect after the revert = %q, want version 1's source", stdout)
+	}
+}
+
 // -------------------------------------------------------------------------
 // STATUS AND EXECUTIONS
 // -------------------------------------------------------------------------
@@ -571,7 +605,8 @@ func TestDispatchCancel(t *testing.T) {
 
 // Each list refuses a state that is not one of its own, a limit that lists
 // nothing and an argument; dispatch status and dispatch cancel refuse an
-// unknown dispatch, and dispatch cancel a missing ID.
+// unknown dispatch, and dispatch cancel a missing ID; job inspect refuses an
+// unknown job, and job revert one without -version.
 func TestList_Refusals(t *testing.T) {
 	s := serve(t, functionConfig)
 
@@ -589,6 +624,9 @@ func TestList_Refusals(t *testing.T) {
 		{[]string{"dispatch", "status"}, []string{"01920000-0000-7000-8000-000000000000"}, "not found"},
 		{[]string{"dispatch", "cancel"}, []string{"01920000-0000-7000-8000-000000000000"}, "not found"},
 		{[]string{"dispatch", "cancel"}, nil, "<id>"},
+		{[]string{"job", "inspect"}, []string{"absent"}, "not registered"},
+		{[]string{"job", "revert"}, []string{"absent"}, "-version must name"},
+		{[]string{"job", "revert"}, []string{"-version", "2", "absent"}, "not registered"},
 	}
 
 	for _, c := range cases {

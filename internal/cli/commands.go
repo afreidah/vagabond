@@ -24,6 +24,8 @@ func Commands(meta *Meta) map[string]cli.CommandFactory {
 		"job dispatch":     factory(&JobDispatchCommand{Meta: meta}),
 		"job status":       factory(&JobStatusCommand{Meta: meta}),
 		"job stop":         factory(&JobStopCommand{Meta: meta}),
+		"job inspect":      factory(&JobInspectCommand{Meta: meta}),
+		"job revert":       factory(&JobRevertCommand{Meta: meta}),
 		"agent":            factory(&AgentCommand{Meta: meta}),
 		"node":             factory(&groupCommand{Meta: meta, synopsis: "Interact with agent nodes", help: nodeHelp}),
 		"node status":      factory(&NodeStatusCommand{Meta: meta}),
