@@ -47,6 +47,24 @@ type Dispatch struct {
 	Meta              []byte
 }
 
+type Event struct {
+	Idx        int64
+	CreatedAt  time.Time
+	Topic      string
+	Namespace  string
+	Job        string
+	JobVersion int64
+	Key        string
+	Provider   string
+	State      string
+	Detail     string
+}
+
+type EventHead struct {
+	One  bool
+	Head int64
+}
+
 type Execution struct {
 	ID            string
 	Namespace     string

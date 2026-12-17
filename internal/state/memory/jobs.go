@@ -22,6 +22,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/afreidah/vagabond/internal/events"
 	"github.com/afreidah/vagabond/internal/job"
 	"github.com/afreidah/vagabond/internal/jobs"
 )
@@ -36,11 +37,13 @@ type jobKey struct {
 	name      string
 }
 
-// Jobs holds registered jobs and every version of each.
+// Jobs holds registered jobs and every version of each, and writes an event
+// to events for each register, stop and purge.
 type Jobs struct {
 	mu       sync.Mutex
 	jobs     map[jobKey]jobs.Job
 	versions map[jobKey][]jobs.Version
+	events   *EventLog
 }
 
 // NewJobs returns an empty store.
@@ -94,6 +97,7 @@ func (s *Jobs) Register(
 	}
 
 	s.jobs[key] = next
+	s.events.append(events.OfJob(namespace, name, version, events.Registered))
 
 	return version, true, nil
 }
@@ -134,6 +138,7 @@ func (s *Jobs) Stop(_ context.Context, namespace, name string, now time.Time) er
 
 	j.Stopped, j.Updated = true, now
 	s.jobs[key] = j
+	s.events.append(events.OfJob(namespace, name, j.Version, events.Stopped))
 
 	return nil
 }
@@ -146,12 +151,14 @@ func (s *Jobs) Purge(_ context.Context, namespace, name string) error {
 
 	key := jobKey{namespace, name}
 
-	if _, ok := s.jobs[key]; !ok {
+	j, ok := s.jobs[key]
+	if !ok {
 		return fmt.Errorf("%w: %q in namespace %q", jobs.ErrNotFound, name, namespace)
 	}
 
 	delete(s.jobs, key)
 	delete(s.versions, key)
+	s.events.append(events.OfJob(namespace, name, j.Version, events.Purged))
 
 	return nil
 }

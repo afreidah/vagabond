@@ -348,6 +348,50 @@ func (c *Client) Cancel(ctx context.Context, id string) (*Execution, error) {
 }
 
 // -------------------------------------------------------------------------
+// EVENTS
+// -------------------------------------------------------------------------
+
+// Events hands each event f picks in namespace to each as the server sends
+// it, until the server ends the stream as it shuts down, ctx ends, or each
+// fails. A stream whose next events were collected is refused with 410.
+func (c *Client) Events(ctx context.Context, namespace string, f EventFilter, each func(*Event) error) error {
+	query := listQuery(namespace, map[string]string{"job": f.Job, "topic": strings.Join(f.Topics, ",")}, 0)
+	if f.Index >= 0 {
+		query.Set("index", strconv.FormatInt(f.Index, 10))
+	}
+
+	const path = "/v1/event/stream"
+
+	resp, err := rest.Open(ctx, c.http, c.request(http.MethodGet, path, query, nil))
+	if err != nil {
+		return c.failure(http.MethodGet, path, err)
+	}
+
+	defer func() { _ = resp.Body.Close() }()
+
+	dec := json.NewDecoder(resp.Body)
+
+	for {
+		var e Event
+
+		err := dec.Decode(&e)
+
+		switch {
+		case errors.Is(err, io.EOF):
+			return nil
+		case err != nil:
+			return fmt.Errorf("reading the event stream: %w", err)
+		case e.Index == 0:
+			continue
+		}
+
+		if err := each(&e); err != nil {
+			return err
+		}
+	}
+}
+
+// -------------------------------------------------------------------------
 // NODES
 // -------------------------------------------------------------------------
 

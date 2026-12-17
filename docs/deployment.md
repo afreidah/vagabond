@@ -457,10 +457,12 @@ configured providers, not with registered jobs.
 | Record writes | Execution | One conditional `INSERT` or `UPDATE` per state change, plus one each for the result and the release |
 | Output capture | Running execution | One provider capture, and at most one transaction a second while output arrives, each writing the chunk filling, up to 256 KiB. On Cloud Run and Cloud Build, one open `entries:tail` and one `entries:list` scan, a request per page, each time a tail opens and once at the end, against quotas of 10 open tails and 60 list requests a minute per project |
 | Settle and release | Ended execution | A reservation lookup and a settle; one provider `Release`, retried from 250ms doubling to 10s while it fails |
-| Garbage collection | Server | One transaction every hour: a `DELETE` of output past `log_retention`, and one of dispatches done past `execution_retention` with their executions and output |
+| Garbage collection | Server | One transaction every hour: a `DELETE` of output past `log_retention`, one of dispatches done past `execution_retention` with their executions and output, and one of events past `event_retention` |
 | Signing key read | Server with a `vault` block | One read of `signing_keys` every 10 minutes; an insert every 30 days, a delete a day after |
 | Template rendering | Submission of a task with templates | With a `vault` block: an RSA signature, then a Vault login, one read per `secret` call and a revoke, each with a 30s timeout |
 | Output follow | Followed request | One execution read and one output read per second, from the store |
+| Event stream | Open `event stream` | One transaction a second reading `event_head` and up to 1000 `events` rows |
+| Event writes | Each change of a job, dispatch, execution or deployment | An update of the one `event_head` row and an `INSERT` per event, in the change's transaction. Every such transaction updates that row, so they commit one at a time; contention shows as waits and `40001` retries |
 | Dispatch follow | `job run` / `job dispatch` | One `GET /v1/dispatch/{id}` per second: the dispatch and all of its executions |
 
 - Database connections: pgxpool, at most `pool_max_conns` (default the
@@ -470,8 +472,9 @@ configured providers, not with registered jobs.
   per attempt, a few hundred bytes each, and are deleted
   `execution_retention` (30 days) after the dispatch is done. Output is kept
   apart, up to `max_log_mib` (16 MiB) per attempt, and deleted
-  `log_retention` (7 days) after the execution ends. See
-  [database](database.md#retention).
+  `log_retention` (7 days) after the execution ends. `events` grows by about
+  seven rows per run of one task, and is deleted `event_retention` (7 days)
+  after each is written. See [database](database.md#retention).
 - Request bodies are capped at 1 MiB. Request headers must arrive within 10
   seconds.
 - A reservation holds room on a node for up to 2 minutes after placing a

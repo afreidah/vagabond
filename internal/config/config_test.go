@@ -411,15 +411,16 @@ func TestServerOutput(t *testing.T) {
   max_log_mib         = 4
   log_retention       = "36h"
   execution_retention = "72h"
+  event_retention     = "12h"
 }`).Server
-	if want := (execution.Retention{Logs: 36 * time.Hour, Executions: 72 * time.Hour}); set.MaxLogBytes() != 4<<20 ||
+	if want := (execution.Retention{Logs: 36 * time.Hour, Executions: 72 * time.Hour, Events: 12 * time.Hour}); set.MaxLogBytes() != 4<<20 ||
 		set.Retention() != want {
 		t.Errorf("set: %d bytes for %+v, want 4 MiB for %+v", set.MaxLogBytes(), set.Retention(), want)
 	}
 
 	logsOnly := load(t, `server { log_retention = "36h" }`).Server.Retention()
-	if logsOnly.Executions != execution.DefaultRetention.Executions {
-		t.Errorf("log_retention alone keeps records %s, want the default", logsOnly.Executions)
+	if logsOnly.Executions != execution.DefaultRetention.Executions || logsOnly.Events != execution.DefaultRetention.Events {
+		t.Errorf("log_retention alone keeps records %s and events %s, want the defaults", logsOnly.Executions, logsOnly.Events)
 	}
 }
 
@@ -437,6 +438,7 @@ func TestServerOutputRefusals(t *testing.T) {
 		{src: `server { log_retention = "0s" }`, want: "Invalid log_retention"},
 		{src: `server { execution_retention = "a month" }`, want: "Invalid execution_retention"},
 		{src: `server { execution_retention = "0s" }`, want: "Invalid execution_retention"},
+		{src: `server { event_retention = "0s" }`, want: "Invalid event_retention"},
 	}
 
 	for _, tc := range tests {

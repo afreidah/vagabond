@@ -83,9 +83,10 @@ const (
 // ServerBlock configures vagabond server. Absent means the defaults. TLS
 // covers the API; AgentTLS covers the agent listener at AgentBind. MaxLogMiB
 // is how much of an execution's output is kept, the end of it, LogRetention
-// how long it is kept after the execution ends, and ExecutionRetention how
-// long a done dispatch and its executions are kept. Vault is where tasks that
-// read secrets log in. Proxy serves services' requests; without it the server
+// how long it is kept after the execution ends, ExecutionRetention how long a
+// done dispatch and its executions are kept, and EventRetention how long an
+// event is kept for a stream to resume from. Vault is where tasks that read
+// secrets log in. Proxy serves services' requests; without it the server
 // serves none.
 type ServerBlock struct {
 	Bind               *string       `hcl:"bind,optional"`
@@ -93,6 +94,7 @@ type ServerBlock struct {
 	MaxLogMiB          *int          `hcl:"max_log_mib,optional"`
 	LogRetention       *job.Duration `hcl:"log_retention,optional"`
 	ExecutionRetention *job.Duration `hcl:"execution_retention,optional"`
+	EventRetention     *job.Duration `hcl:"event_retention,optional"`
 	TLS                *TLSBlock     `hcl:"tls,block"`
 	AgentTLS           *TLSBlock     `hcl:"agent_tls,block"`
 	Vault              *VaultBlock   `hcl:"vault,block"`
@@ -156,9 +158,9 @@ func (s *ServerBlock) MaxLogBytes() int64 {
 	return int64(*s.MaxLogMiB) << 20
 }
 
-// Retention returns how long output and the records of done dispatches are
-// kept. A nil block or an unset setting is the default; validation has proved
-// a set one parses.
+// Retention returns how long output, the records of done dispatches and
+// events are kept. A nil block or an unset setting is the default; validation
+// has proved a set one parses.
 func (s *ServerBlock) Retention() execution.Retention {
 	if s == nil {
 		return execution.DefaultRetention
@@ -167,6 +169,7 @@ func (s *ServerBlock) Retention() execution.Retention {
 	return execution.Retention{
 		Logs:       s.LogRetention.StdOr(execution.DefaultRetention.Logs),
 		Executions: s.ExecutionRetention.StdOr(execution.DefaultRetention.Executions),
+		Events:     s.EventRetention.StdOr(execution.DefaultRetention.Events),
 	}
 }
 
@@ -454,6 +457,8 @@ func (s *ServerBlock) validate() hcl.Diagnostics {
 		"how long output is kept after its execution ends")...)
 	diags = append(diags, positiveDuration("execution_retention", s.ExecutionRetention,
 		"how long a done dispatch and its executions are kept")...)
+	diags = append(diags, positiveDuration("event_retention", s.EventRetention,
+		"how long an event is kept for a stream to resume from")...)
 
 	return append(diags, s.Vault.validate()...)
 }

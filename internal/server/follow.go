@@ -51,16 +51,8 @@ func (s *Server) sendLogs(ctx context.Context, rec *execution.Record, out *logsR
 		complete := rec.Terminal()
 
 		err := s.executions.ReadLog(ctx, rec.ID, out.next/execution.LogChunk, execution.Place(out.next, out))
-		if err != nil || complete || !follow {
+		if err != nil || complete || !follow || !s.pause(ctx) {
 			return err
-		}
-
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-s.stopping:
-			return nil
-		case <-time.After(s.followPoll):
 		}
 
 		// A record that cannot be read is tried again; the client going ends this
@@ -70,8 +62,21 @@ func (s *Server) sendLogs(ctx context.Context, rec *execution.Record, out *logsR
 	}
 }
 
-// endStreams ends every followed output as shutdown begins. Safe to call more
-// than once.
+// pause waits followPoll before a followed stream reads again, and reports
+// false when the client went or the server began shutting down first.
+func (s *Server) pause(ctx context.Context) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case <-s.stopping:
+		return false
+	case <-time.After(s.followPoll):
+		return true
+	}
+}
+
+// endStreams ends every followed output and event stream as shutdown begins.
+// Safe to call more than once.
 func (s *Server) endStreams() {
 	s.stopOnce.Do(func() { close(s.stopping) })
 }

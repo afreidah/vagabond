@@ -85,7 +85,7 @@ server under a supervisor that restarts it.
 | Source | `internal/state/postgres/migrations/*.sql`, embedded in the binary |
 | Applied | At every `vagabond server` start, pending ones only |
 | Version table | `goose_db_version`, created by goose |
-| Expected version | `18` in this release (`SchemaVersion`) |
+| Expected version | `19` in this release (`SchemaVersion`) |
 | Connection | A separate `database/sql` connection opened from the DSN as written and closed after; the 5s `connect_timeout` default does not apply to it |
 
 After migrating, the server reads `MAX(version_id)` from `goose_db_version`
@@ -95,8 +95,8 @@ for:
 | Database version | Result |
 |---|---|
 | Equal | Starts |
-| Lower | Refuses: `older than the 18 this binary expects; a migration may have failed partway` |
-| Higher | Refuses: `newer than the 18 this binary expects; upgrade vagabond` |
+| Lower | Refuses: `older than the 19 this binary expects; a migration may have failed partway` |
+| Higher | Refuses: `newer than the 19 this binary expects; upgrade vagabond` |
 
 - There is no command to migrate down. The files carry `Down` sections, but
   the binary never runs them. Rolling back a release means restoring a backup
@@ -126,6 +126,7 @@ for:
 | 16 | `00016_dispatch_and_reaper_indexes.sql` | Indexes `executions_dispatch` and `quota_reservations_created` |
 | 17 | `00017_disabled.sql` | `disabled_providers` renamed `disabled`, with `kind` (`'provider'` for existing rows) and `drain_deadline`; primary key `(kind, name)` |
 | 18 | `00018_deployments.sql` | `jobs.service`, `FALSE` for existing rows; `deployments`, empty, unique on `(namespace, job, version, provider)` |
+| 19 | `00019_events.sql` | `events`, empty; index `events_created_at`; `event_head`, empty until the first event is written |
 
 ## Schema
 
@@ -147,6 +148,8 @@ Interactive version, with columns and indexes on each table:
 | `quota_reservations` | `(execution_id, namespace, pool)` | Usage held by executions not yet settled |
 | `disabled` | `(kind, name)` | Providers and agent nodes an operator turned off with `provider disable`, `node disable` or `node drain`, with when, by whom, and a drain's deadline |
 | `signing_keys` | `id` | The private keys the servers sign workload identity tokens with |
+| `events` | `idx` | One row per change an [event stream](api.md#stream-events) sends: a job registered, stopped or purged, a run started or ended, an execution or deployment changing state |
+| `event_head` | `one` | One row: the index of the newest event written |
 | `goose_db_version` | goose's | Applied migrations |
 
 ### `jobs` and `job_versions`
@@ -348,13 +351,43 @@ index beyond its key; a listing reads it whole, newest first.
   backup of it, can sign tokens Vault accepts for any job; restrict access to
   the database and its backups accordingly.
 
+### `events` and `event_head`
+
+| Column | Meaning |
+|---|---|
+| `events.idx` | The event's index, from 1, across every namespace |
+| `events.created_at` | When the transaction wrote it; garbage collection reads it against `event_retention` |
+| `topic` | `job`, `dispatch`, `execution` or `deployment` |
+| `namespace`, `job`, `job_version` | What the event belongs to; `job_version` is 0 for a run of a job file |
+| `key` | The dispatch, execution or deployment ID, or the job's name |
+| `provider` | Where an execution ran or a deployment is; `''` for jobs and dispatches |
+| `state` | The state reached |
+| `detail` | Why a dispatch, execution or deployment failed; `''` otherwise |
+| `event_head.one` | Always `TRUE`, so the table holds one row |
+| `event_head.head` | The index of the newest event written |
+
+Events are written by the transaction that makes the change, as its last
+statement: it adds the number of events to `event_head.head`, creating the
+row on the first write, and inserts them numbered up to the new head. Every
+such transaction updates that one row, so the next waits for it to commit,
+and indexes follow commit order without gaps. A sequence would not: its
+numbers are handed out before commit and lost on rollback. The price is that
+writes of events never run in parallel; each holds the row only for the
+transaction's last two statements.
+
+A stream reads `event_head` and `events` in one transaction, so the head it
+reports covers every event it could have read. The `events_created_at` index
+serves garbage collection, which deletes every row up to the newest one
+written more than `event_retention` ago, so what is kept never has a gap.
+
 ### Retention
 
-Four things are deleted: settled reservations, signing keys once every token
+Five things are deleted: settled reservations, signing keys once every token
 they signed has expired, `execution_logs` rows of executions that ended more
-than the server's `log_retention` ago (7 days by default), and `dispatches`
+than the server's `log_retention` ago (7 days by default), `dispatches`
 done more than `execution_retention` ago (30 days by default), with their
-`executions` and any `execution_logs` rows those still have
+`executions` and any `execution_logs` rows those still have, and `events`
+written more than `event_retention` ago (7 days by default)
 ([Garbage collection](background-services.md#garbage-collection)).
 `execution_logs` dominates while it is kept: up to `max_log_mib` (16 MiB by
 default) per attempt. `dispatches` and `executions` are a few hundred bytes a
@@ -373,8 +406,8 @@ for it.
 ## Transactions
 
 Every write runs in a `SERIALIZABLE` transaction, except single statements:
-disabling and enabling a provider, claiming a periodic launch, deleting a
-signing key, and every write to `deployments`. Serializable is what makes the quota reservation exact
+disabling and enabling a provider, claiming a periodic launch, and deleting a
+signing key. Serializable is what makes the quota reservation exact
 on Postgres, and a signing key rotation store one key: under its default
 isolation two reservations could both read room, and two rotations could both
 find no recent key and both insert.
@@ -420,6 +453,7 @@ What is lost:
 | Disabled providers | Enabled again at every start |
 | Deployments | Gone at exit; the next start deploys every service again under new IDs, and what the last one deployed to a cloud platform is left behind |
 | Signing keys | Gone at exit |
+| Events | Gone at exit; indexes start again at 1, so a stream resuming across a restart is refused |
 | Running dispatches | Not resumed by the next server; work still running at a provider is left untracked and unsettled |
 | Multiple servers | Each has its own state; nothing is shared |
 | `GET /v1/health` | Always `"Store": "ok"` |

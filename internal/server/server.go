@@ -23,6 +23,7 @@ import (
 
 	"github.com/afreidah/vagabond/internal/deployment"
 	"github.com/afreidah/vagabond/internal/dispatch"
+	"github.com/afreidah/vagabond/internal/events"
 	"github.com/afreidah/vagabond/internal/execution"
 	"github.com/afreidah/vagabond/internal/identity"
 	"github.com/afreidah/vagabond/internal/job"
@@ -119,6 +120,12 @@ type serverDeployments interface {
 	DeleteDeployment(ctx context.Context, id execution.ID) error
 }
 
+// serverEvents is where the events the other stores write beside their
+// changes are read back, in the order they were written.
+type serverEvents interface {
+	Events(ctx context.Context, f events.Filter) (events.Page, error)
+}
+
 // -------------------------------------------------------------------------
 // TYPES
 // -------------------------------------------------------------------------
@@ -130,6 +137,7 @@ type Stores struct {
 	Jobs        serverJobs
 	Disabled    serverDisabled
 	Deployments serverDeployments
+	Events      serverEvents
 }
 
 // Server serves the API over one set of stores. running holds the cancel
@@ -142,6 +150,7 @@ type Server struct {
 	jobs        serverJobs
 	disabled    serverDisabled
 	deployments serverDeployments
+	events      serverEvents
 	dispatcher  *dispatch.Dispatcher
 	owner       string        // who this server's dispatches are leased to
 	leaseTTL    time.Duration // how long a claimed lease runs unrenewed
@@ -156,7 +165,8 @@ type Server struct {
 	retain      execution.Retention // how long output and records are kept once a run is over
 
 	followPoll time.Duration
-	stopping   chan struct{} // closed when shutdown begins, ending every followed output
+	heartbeat  time.Duration // how long an event stream is quiet before it sends an empty line
+	stopping   chan struct{} // closed when shutdown begins, ending every followed output and event stream
 	stopOnce   sync.Once
 
 	// A register or stop on this server sends on both, so the next scheduled
@@ -247,7 +257,7 @@ func WithRenderer(r dispatch.Renderer) Option {
 // connections each log, trace and count through tel under their own name, or
 // keep nothing when it is nil. What the registry, ledger and nodes hold is
 // read into tel's gauges whenever they are scraped.
-func New(reg serverRegistry, ledger serverLedger, stores Stores, tel *telemetry.Telemetry, opts ...Option) *Server {
+func New(reg serverRegistry, ledger serverLedger, stores *Stores, tel *telemetry.Telemetry, opts ...Option) *Server {
 	s := &Server{
 		registry:    reg,
 		ledger:      ledger,
@@ -255,6 +265,7 @@ func New(reg serverRegistry, ledger serverLedger, stores Stores, tel *telemetry.
 		jobs:        stores.Jobs,
 		disabled:    stores.Disabled,
 		deployments: stores.Deployments,
+		events:      stores.Events,
 		owner:       dispatch.ProcessOwner("server"),
 		leaseTTL:    dispatch.LeaseTTL,
 		leaseRenew:  dispatch.LeaseRenew,
@@ -265,6 +276,7 @@ func New(reg serverRegistry, ledger serverLedger, stores Stores, tel *telemetry.
 		maxLogBytes: execution.DefaultMaxLogBytes,
 		retain:      execution.DefaultRetention,
 		followPoll:  defaultFollowPoll,
+		heartbeat:   defaultHeartbeat,
 		stopping:    make(chan struct{}),
 		wake:        make(chan struct{}, 1),
 		redeploy:    make(chan struct{}, 1),
@@ -314,6 +326,7 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("GET /v1/execution/{id}", s.route(Read, s.executionStatus))
 	mux.HandleFunc("GET /v1/execution/{id}/logs", s.authenticate(Read, s.executionLogs))
 	mux.HandleFunc("DELETE /v1/execution/{id}", s.route(Write, s.cancelExecution))
+	mux.HandleFunc("GET /v1/event/stream", s.authenticate(Read, s.eventStream))
 	mux.HandleFunc("GET "+healthPath, s.health)
 	mux.HandleFunc("GET "+jwksPath, s.wrap(s.jwks))
 	mux.HandleFunc("GET /v1/nodes", s.route(Authenticated, s.listNodes))

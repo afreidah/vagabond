@@ -24,7 +24,7 @@ func TestSystemGC_PrintsWhatItDeleted(t *testing.T) {
 		t.Fatalf("system gc: exit %d\n%s%s", code, stdout, stderr)
 	}
 
-	for _, want := range []string{"Output deleted     = 0", "Dispatches deleted = 0", "Executions deleted = 0"} {
+	for _, want := range []string{"Output deleted     = 0", "Dispatches deleted = 0", "Executions deleted = 0", "Events deleted     = 0"} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("stdout = %q, want %q", stdout, want)
 		}

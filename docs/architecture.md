@@ -391,6 +391,7 @@ is sent to Vault once, in the login, and is neither stored nor logged.
 | Dispatches and their leases, until `execution_retention` after done | Store (`dispatches`) | Yes, except under `-dev` |
 | Executions and results, with their dispatch | Store (`executions`) | Yes, except under `-dev` |
 | Execution output, up to `max_log_mib` each, for `log_retention` | Store (`execution_logs`) | Yes, except under `-dev` |
+| Events, for `event_retention` | Store (`events`, `event_head`) | Yes, except under `-dev` |
 | Quota usage and open reservations | Store (`quota_usage`, `quota_reservations`) | Yes, except under `-dev` |
 | Providers and nodes disabled or drained through the API | Store (`disabled`), read into the registry every 5 seconds | Yes, except under `-dev` |
 | Identity signing keys | Store (`signing_keys`), read into the keyring at startup and every 10 minutes | Yes, except under `-dev`, where a restart makes a new key |

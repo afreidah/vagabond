@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/afreidah/vagabond/internal/events"
 	"github.com/afreidah/vagabond/internal/execution"
 )
 
@@ -28,12 +29,14 @@ import (
 // -------------------------------------------------------------------------
 
 // Executions holds dispatches, execution records and their output by ID, the
-// output as chunks by number.
+// output as chunks by number. It writes an event to events as a dispatch is
+// created and ends, and as an execution is created and changes state.
 type Executions struct {
 	mu         sync.Mutex
 	dispatches map[execution.ID]execution.Dispatch
 	records    map[execution.ID]execution.Record
 	logs       map[execution.ID]map[int64][]byte
+	events     *EventLog
 }
 
 // NewExecutions returns an empty store.
@@ -60,6 +63,7 @@ func (s *Executions) CreateDispatch(_ context.Context, d *execution.Dispatch) er
 	}
 
 	s.dispatches[d.ID] = *dispatchCopy(d)
+	s.events.append(events.OfDispatch(d))
 
 	return nil
 }
@@ -77,6 +81,7 @@ func (s *Executions) FinishDispatch(_ context.Context, d *execution.Dispatch) er
 
 	stored.State, stored.Error, stored.Ended = d.State, d.Error, d.Ended
 	s.dispatches[d.ID] = stored
+	s.events.append(events.OfDispatch(&stored))
 
 	return nil
 }
@@ -238,18 +243,24 @@ func (s *Executions) Create(_ context.Context, r *execution.Record, lease execut
 	}
 
 	s.records[r.ID] = clone(r)
+	s.events.append(events.OfExecution(r))
 
 	return nil
 }
 
 // Save writes r over the stored record, whatever its state, while r's
-// dispatch is held under lease; otherwise execution.ErrStale.
+// dispatch is held under lease; otherwise execution.ErrStale. A change of
+// state writes an event.
 func (s *Executions) Save(_ context.Context, r *execution.Record, lease execution.Lease) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	if !s.holds(r.ID, lease) {
 		return stale(r.ID)
+	}
+
+	if s.records[r.ID].State != r.State {
+		s.events.append(events.OfExecution(r))
 	}
 
 	s.records[r.ID] = clone(r)
@@ -382,7 +393,7 @@ func (s *Executions) ReadLog(_ context.Context, id execution.ID, fromSeq int64, 
 
 // Collect deletes the output of executions that ended keep.Logs before now,
 // then every dispatch done keep.Executions before now, with its executions
-// and their output.
+// and their output, and the events written keep.Events before now.
 func (s *Executions) Collect(_ context.Context, now time.Time, keep execution.Retention) (execution.Collected, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -406,6 +417,8 @@ func (s *Executions) Collect(_ context.Context, now time.Time, keep execution.Re
 
 		return !kept
 	})
+
+	c.Events = s.events.prune(now.Add(-keep.Events))
 
 	return c, nil
 }

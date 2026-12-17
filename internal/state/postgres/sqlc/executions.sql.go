@@ -113,6 +113,30 @@ func (q *Queries) CreateExecution(ctx context.Context, arg CreateExecutionParams
 	return result.RowsAffected(), nil
 }
 
+const executionState = `-- name: ExecutionState :many
+SELECT state FROM executions WHERE id = $1
+`
+
+func (q *Queries) ExecutionState(ctx context.Context, id string) ([]string, error) {
+	rows, err := q.db.Query(ctx, executionState, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var state string
+		if err := rows.Scan(&state); err != nil {
+			return nil, err
+		}
+		items = append(items, state)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getExecution = `-- name: GetExecution :one
 SELECT id, namespace, job, job_version, task, provider, attempt, previous_id, state, provider_id, failure, created_at, started_at, ended_at, updated_at, exit_code, duration_ms, billed_cpu, billed_memory, billed_ms, logs_truncated, dispatch_id, cpu, memory, released_at, reason, logs_start, logs_at, timeout_ms, node FROM executions WHERE id = $1
 `

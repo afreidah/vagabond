@@ -12,16 +12,18 @@ VALUES (@id, @namespace, @job, @version, @provider, @state, '', '', @created_at,
 ON CONFLICT (namespace, job, version, provider) DO UPDATE SET id = deployments.id
 RETURNING id, namespace, job, version, provider, state, endpoint, detail, created_at, updated_at;
 
--- name: ChangeDeployment :execrows
+-- name: ChangeDeployment :many
 UPDATE deployments
 SET state = @to_state, endpoint = @endpoint, detail = @detail, updated_at = @updated_at
-WHERE id = @id AND state = @from_state;
+WHERE id = @id AND state = @from_state
+RETURNING id, namespace, job, version, provider, state, endpoint, detail, created_at, updated_at;
 
 -- name: ListDeployments :many
 SELECT id, namespace, job, version, provider, state, endpoint, detail, created_at, updated_at
 FROM deployments
 ORDER BY namespace, job, version, provider;
 
--- name: DeleteDeployment :exec
+-- name: DeleteDeployment :many
 DELETE FROM deployments
-WHERE id = @id;
+WHERE id = @id
+RETURNING id, namespace, job, version, provider, state, endpoint, detail, created_at, updated_at;

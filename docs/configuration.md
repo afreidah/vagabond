@@ -703,6 +703,7 @@ server {
   max_log_mib         = 16      # output kept per execution, the end of it
   log_retention       = "168h"  # how long after an execution ends
   execution_retention = "720h"  # how long after a dispatch is done
+  event_retention     = "168h"  # how long after an event is written
 
   tls {                         # the API
     cert = "/etc/vagabond/tls/server.crt"
@@ -733,6 +734,7 @@ server {
 | `max_log_mib` | number | no | `16` | MiB of each execution's output kept, at least 1. Past it the oldest output is dropped, 256 KiB at a time, so the end is kept. An agent node keeps its own `-max-log-mib`, which should be at least this |
 | `log_retention` | duration | no | `"168h"` | How long output is kept after its execution ends, above zero. Only the output is deleted; the records stay until `execution_retention` ([Garbage collection](background-services.md#garbage-collection)) |
 | `execution_retention` | duration | no | `"720h"` | How long a done dispatch, its executions and any output they still have are kept after the dispatch is done, above zero. A dispatch is done once every execution has ended and released its quota; one still running or releasing is never deleted ([Garbage collection](background-services.md#garbage-collection)) |
+| `event_retention` | duration | no | `"168h"` | How long an event is kept after it is written, above zero: how far back an [event stream](api.md#stream-events) can resume from. Older events are deleted oldest first, whatever the record they name ([Garbage collection](background-services.md#garbage-collection)) |
 | `tls` | block | no | plain HTTP | Certificate for the API, and the CA client certificates must chain to |
 | `agent_tls` | block | when `agent_bind` is not loopback | plain TCP | Mutual TLS for agents |
 | `proxy` | block | no | none: no service answers | Where requests for services are taken; [`proxy` block](#proxy-block) |
@@ -743,7 +745,9 @@ The store's output grows to at most executions ended per day, times
 than the ceiling. Records are a few hundred bytes each, kept for the days in
 `execution_retention`: a periodic job due every minute keeps 1,440 dispatches
 a day. An `execution_retention` shorter than `log_retention` deletes output
-with its record, at the shorter of the two.
+with its record, at the shorter of the two. Events are a few hundred bytes
+each, kept for the days in `event_retention`: a run of one task that
+succeeds first time writes about seven.
 
 `tls` and `agent_tls` take the same attributes, and the proxy's `tls` the same
 without `ca`. A `ca` is a PEM file of one or more CA

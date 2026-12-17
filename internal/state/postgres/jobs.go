@@ -3,10 +3,11 @@
 //
 // Author: Alex Freidah
 //
-// Registering is a read and up to three writes in one serializable
+// Registering is a read and up to four writes in one serializable
 // transaction, retried on conflict, so two registers of the same job cannot
-// take the same version number. A periodic job's launch is claimed in one
-// guarded statement, so two servers cannot both make it.
+// take the same version number; a new version, a stop and a purge each write
+// their event in theirs. A periodic job's launch is claimed in one guarded
+// statement, so two servers cannot both make it.
 // -------------------------------------------------------------------------------
 
 package postgres
@@ -19,6 +20,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/afreidah/vagabond/internal/events"
 	"github.com/afreidah/vagabond/internal/job"
 	"github.com/afreidah/vagabond/internal/jobs"
 	"github.com/afreidah/vagabond/internal/ptr"
@@ -72,33 +74,37 @@ func (s *Store) Register(
 			return fmt.Errorf("insert job %s version %d: %w", name, version, err)
 		}
 
-		point := db.PointJobAtParams{
-			Namespace: namespace, Name: name, Version: version, UpdatedAt: now, Crons: []string{},
-			Service: spec.IsService(),
-		}
-		if schedule != nil {
-			point.Crons, point.TimeZone, point.ProhibitOverlap = schedule.Crons, *schedule.TimeZone, *schedule.ProhibitOverlap
-		}
-
-		if err := q.PointJobAt(ctx, point); err != nil {
+		if err := q.PointJobAt(ctx, pointAt(namespace, name, version, spec, schedule, now)); err != nil {
 			return fmt.Errorf("point job %s at version %d: %w", name, version, err)
 		}
 
 		// A job that has just become periodic waits for the next match after now
 		wasPeriodic := !current.Stopped && len(current.Crons) > 0
-		if schedule == nil || wasPeriodic {
-			return nil
+		if schedule != nil && !wasPeriodic {
+			err = q.ResetLaunch(ctx, db.ResetLaunchParams{Namespace: namespace, Name: name, LaunchedAt: now})
+			if err != nil {
+				return fmt.Errorf("record when job %s became periodic: %w", name, err)
+			}
 		}
 
-		err = q.ResetLaunch(ctx, db.ResetLaunchParams{Namespace: namespace, Name: name, LaunchedAt: now})
-		if err != nil {
-			return fmt.Errorf("record when job %s became periodic: %w", name, err)
-		}
-
-		return nil
+		return appendEvents(ctx, q, events.OfJob(namespace, name, version, events.Registered))
 	})
 
 	return version, changed, err
+}
+
+// pointAt is what points job name in namespace at version as of now, with
+// spec's type and the crons, zone and overlap rule of schedule when it has
+// one.
+func pointAt(namespace, name string, version int64, spec *job.Job, schedule *job.Periodic, now time.Time) db.PointJobAtParams {
+	point := db.PointJobAtParams{
+		Namespace: namespace, Name: name, Version: version, UpdatedAt: now, Crons: []string{}, Service: spec.IsService(),
+	}
+	if schedule != nil {
+		point.Crons, point.TimeZone, point.ProhibitOverlap = schedule.Crons, *schedule.TimeZone, *schedule.ProhibitOverlap
+	}
+
+	return point
 }
 
 // PeriodicJobs returns every job in any namespace that launches on a
@@ -140,7 +146,7 @@ func (s *Store) ClaimLaunch(ctx context.Context, j *jobs.Job, now time.Time) (bo
 func (s *Store) Job(ctx context.Context, namespace, name string) (*jobs.Job, error) {
 	row, err := s.queries.GetJob(ctx, db.GetJobParams{Namespace: namespace, Name: name})
 	if err != nil {
-		return nil, readErr(err, jobs.ErrNotFound, fmt.Sprintf("%q in namespace %q", name, namespace))
+		return nil, readErr(err, jobs.ErrNotFound, jobNamed(namespace, name))
 	}
 
 	return jobOf(&row)
@@ -202,7 +208,11 @@ func (s *Store) Stop(ctx context.Context, namespace, name string, now time.Time)
 			return fmt.Errorf("stop job %s: %w", name, err)
 		}
 
-		return affected(stopped, jobs.ErrNotFound, fmt.Sprintf("%q in namespace %q", name, namespace))
+		if err := affected(int64(len(stopped)), jobs.ErrNotFound, jobNamed(namespace, name)); err != nil {
+			return err
+		}
+
+		return appendEvents(ctx, q, events.OfJob(namespace, name, stopped[0], events.Stopped))
 	})
 }
 
@@ -216,7 +226,7 @@ func (s *Store) Purge(ctx context.Context, namespace, name string) error {
 			return fmt.Errorf("purge job %s: %w", name, err)
 		}
 
-		if err := affected(purged, jobs.ErrNotFound, fmt.Sprintf("%q in namespace %q", name, namespace)); err != nil {
+		if err := affected(int64(len(purged)), jobs.ErrNotFound, jobNamed(namespace, name)); err != nil {
 			return err
 		}
 
@@ -228,8 +238,14 @@ func (s *Store) Purge(ctx context.Context, namespace, name string) error {
 			return fmt.Errorf("purge last launch of %s: %w", name, err)
 		}
 
-		return nil
+		return appendEvents(ctx, q, events.OfJob(namespace, name, purged[0], events.Purged))
 	})
+}
+
+// jobNamed is how an error names job name in namespace, so a missing read and
+// a write to nothing word it the same.
+func jobNamed(namespace, name string) string {
+	return fmt.Sprintf("%q in namespace %q", name, namespace)
 }
 
 // -------------------------------------------------------------------------

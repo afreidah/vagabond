@@ -20,14 +20,17 @@ import (
 	"sync"
 
 	"github.com/afreidah/vagabond/internal/deployment"
+	"github.com/afreidah/vagabond/internal/events"
 	"github.com/afreidah/vagabond/internal/execution"
 )
 
 // Deployments holds every deployment by ID, and hands out copies, so a caller
-// changes nothing it did not write back.
+// changes nothing it did not write back. It writes an event to events as a
+// deployment is created, changes state and is removed.
 type Deployments struct {
 	mu          sync.Mutex
 	deployments map[execution.ID]*deployment.Record
+	events      *EventLog
 }
 
 // NewDeployments returns a store holding no deployments.
@@ -54,6 +57,7 @@ func (s *Deployments) CreateDeployment(_ context.Context, r *deployment.Record) 
 		State: deployment.Deploying, Created: r.Created, Updated: r.Created,
 	}
 	s.deployments[r.ID] = stored
+	s.events.append(events.OfDeployment(stored, string(stored.State), ""))
 
 	return new(*stored), nil
 }
@@ -70,6 +74,10 @@ func (s *Deployments) ChangeDeployment(_ context.Context, id execution.ID, c *de
 	}
 
 	stored.State, stored.Endpoint, stored.Detail, stored.Updated = c.To, c.Endpoint, c.Detail, c.At
+
+	if c.To != c.From {
+		s.events.append(events.OfDeployment(stored, string(c.To), c.Detail))
+	}
 
 	return nil
 }
@@ -101,7 +109,10 @@ func (s *Deployments) DeleteDeployment(_ context.Context, id execution.ID) error
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	delete(s.deployments, id)
+	if stored, ok := s.deployments[id]; ok {
+		delete(s.deployments, id)
+		s.events.append(events.OfDeployment(stored, events.Removed, ""))
+	}
 
 	return nil
 }
