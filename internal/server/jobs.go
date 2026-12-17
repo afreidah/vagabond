@@ -81,17 +81,12 @@ func (s *Server) listJobs(r *http.Request) (any, error) {
 // dispatches, without their metadata, and executions, and a service's
 // deployments.
 func (s *Server) jobStatus(r *http.Request) (any, error) {
-	ns, err := s.namespace(r, nil)
+	j, err := s.namedJob(r)
 	if err != nil {
 		return nil, err
 	}
 
-	name := r.PathValue("name")
-
-	j, err := s.jobs.Job(r.Context(), ns, name)
-	if err != nil {
-		return nil, err
-	}
+	ns, name := j.Namespace, j.Name
 
 	versions, err := s.jobs.Versions(r.Context(), ns, name)
 	if err != nil {
@@ -164,23 +159,16 @@ func (s *Server) deploymentsOf(ctx context.Context, ns, name string) ([]api.Depl
 // and registering it again revives it; with ?purge=true the job and its
 // versions are deleted instead, and the answer is its standing before.
 func (s *Server) stopJob(r *http.Request) (any, error) {
-	ns, err := s.namespace(r, nil)
-	if err != nil {
-		return nil, err
-	}
-
-	name := r.PathValue("name")
-
-	j, err := s.jobs.Job(r.Context(), ns, name)
+	j, err := s.namedJob(r)
 	if err != nil {
 		return nil, err
 	}
 
 	if r.URL.Query().Get("purge") == "true" {
-		err = s.jobs.Purge(r.Context(), ns, name)
+		err = s.jobs.Purge(r.Context(), j.Namespace, j.Name)
 	} else {
 		j.Stopped, j.Updated = true, s.now()
-		err = s.jobs.Stop(r.Context(), ns, name, j.Updated)
+		err = s.jobs.Stop(r.Context(), j.Namespace, j.Name, j.Updated)
 	}
 
 	if err != nil {
@@ -190,4 +178,43 @@ func (s *Server) stopJob(r *http.Request) (any, error) {
 	s.jobsChanged()
 
 	return jobOf(j), nil
+}
+
+// jobSource answers with one version of a job and its source as registered:
+// ?version=, or the current version when it is absent or 0.
+func (s *Server) jobSource(r *http.Request) (any, error) {
+	j, err := s.namedJob(r)
+	if err != nil {
+		return nil, err
+	}
+
+	version, err := count(r, "version", 0)
+	if err != nil {
+		return nil, err
+	}
+
+	if version == 0 {
+		version = j.Version
+	}
+
+	v, err := s.jobs.Version(r.Context(), j.Namespace, j.Name, version)
+	if err != nil {
+		return nil, err
+	}
+
+	out := versionOf(v)
+	out.Source = string(v.Source)
+
+	return out, nil
+}
+
+// namedJob reads the job the {name} path value names, in the namespace the
+// request names, refused to a caller without the route's access there.
+func (s *Server) namedJob(r *http.Request) (*jobs.Job, error) {
+	ns, err := s.namespace(r, nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return s.jobs.Job(r.Context(), ns, r.PathValue("name"))
 }

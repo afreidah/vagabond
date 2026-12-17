@@ -62,7 +62,8 @@ func nextLaunch(p *job.Periodic, last time.Time) *time.Time {
 	return new(next.UTC())
 }
 
-// versionOf converts one registered version, without its source.
+// versionOf converts one registered version, without its source, which only
+// GET /v1/job/{name}/source adds.
 func versionOf(v *jobs.Version) api.JobVersion {
 	return api.JobVersion{Version: v.Version, Registered: v.Created.UTC()}
 }

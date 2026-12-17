@@ -167,6 +167,17 @@ func (c *Client) JobStatus(ctx context.Context, namespace, name string) (*JobSta
 	return call[JobStatus](ctx, c, http.MethodGet, jobPath(name), inNamespace(namespace), nil)
 }
 
+// JobSource reads one version of a registered job with its source, the
+// current version when version is 0.
+func (c *Client) JobSource(ctx context.Context, namespace, name string, version int64) (*JobVersion, error) {
+	query := inNamespace(namespace)
+	if version != 0 {
+		query.Set("version", strconv.FormatInt(version, 10))
+	}
+
+	return call[JobVersion](ctx, c, http.MethodGet, jobPath(name)+"/source", query, nil)
+}
+
 // StopJob deregisters a job so it can no longer be dispatched, or with purge
 // deletes it and every version of it.
 func (c *Client) StopJob(ctx context.Context, namespace, name string, purge bool) (*Job, error) {

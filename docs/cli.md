@@ -40,6 +40,8 @@ Available commands are:
 | [`job dispatch`](#job-dispatch) | Run a registered job by name | yes |
 | [`job status`](#job-status) | List registered jobs, or show one | yes |
 | [`job stop`](#job-stop) | Deregister a job so it can no longer be dispatched | yes |
+| [`job inspect`](#job-inspect) | Print the source of a registered job version | yes |
+| [`job revert`](#job-revert) | Register an earlier version of a job again | yes |
 | [`execution list`](#execution-list) | List recent executions | yes |
 | [`execution status`](#execution-status) | Show one execution | yes |
 | [`execution logs`](#execution-logs) | Print an execution's output | yes |
@@ -102,7 +104,7 @@ these values:
 |---|---|
 | `job validate`, `job run`, `job register` argument | `*.hcl` files, and directories on the way to them |
 | `job plan` argument | `*.hcl` files and registered job names |
-| `job dispatch`, `job status`, `job stop` argument | Registered job names |
+| `job dispatch`, `job status`, `job stop`, `job inspect`, `job revert` argument | Registered job names |
 | `provider status`, `provider disable`, `provider enable` argument | Provider names |
 | `node disable`, `node enable`, `node drain` argument | Connected node names |
 | `execution status`, `execution logs` argument | The namespace's 20 most recent execution IDs |
@@ -789,6 +791,73 @@ Job "nightly-lint" stopped in namespace "default".
 
 $ vagabond job stop -purge nightly-lint
 Job "nightly-lint" purged from namespace "default".
+```
+
+### `job inspect`
+
+```text
+vagabond job inspect [options] <name>
+```
+
+Prints the source of one version of a registered job to standard output,
+byte for byte as it was registered, with nothing added. Without `-version` it
+prints the current version. [`job status`](#job-status) lists the versions.
+A stopped job's versions can still be read; a purged job's cannot.
+
+| Flag | Default | Description |
+|---|---|---|
+| `-version <n>` | the current version | Version to print |
+| `-namespace <name>` | `$VAGABOND_NAMESPACE`, then `default` | Namespace the job is registered in |
+
+| Exit | Meaning |
+|---|---|
+| `0` | Printed |
+| `1` | Job or version not registered, or server error |
+
+Two versions compare with `diff`:
+
+```shell
+$ diff <(vagabond job inspect -version 2 go-test) <(vagabond job inspect go-test)
+14c14
+<     image = "golang:1.26"
+---
+>     image = "golang:1.27"
+```
+
+### `job revert`
+
+```text
+vagabond job revert [options] -version <n> <name>
+```
+
+Registers the source of an earlier version again, as
+[`job register`](#job-register) would the same file. It becomes a new
+version, so the history only moves forward, and the output is `job
+register`'s. When that source is already the current version the job is
+unchanged.
+
+What follows is what any register does: a stopped job is dispatchable
+again, a [service](services.md) is deployed at the new version, and a
+periodic job launches on that version's schedule. The source is validated
+again, so a version written for rules that have since changed is refused
+with its diagnostics, and nothing is registered.
+
+| Flag | Default | Description |
+|---|---|---|
+| `-version <n>` | none, required | Version to register again |
+| `-namespace <name>` | `$VAGABOND_NAMESPACE`, then `default` | Namespace the job is registered in |
+
+| Exit | Meaning |
+|---|---|
+| `0` | Registered, or unchanged |
+| `1` | No `-version`, job or version not registered, invalid job, or server error |
+
+```shell
+$ vagabond job revert -version 2 go-test
+Job "go-test" registered as version 4 in namespace "default".
+
+$ vagabond job revert -version 4 go-test
+Job "go-test" is unchanged at version 4 in namespace "default".
 ```
 
 ## Execution commands

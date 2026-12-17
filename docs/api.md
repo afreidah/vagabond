@@ -70,7 +70,7 @@ nodes, providers and signing keys belong to none.
 | Route | Namespace used |
 |---|---|
 | `POST /v1/jobs`, `POST /v1/jobs/run`, `POST /v1/jobs/plan` with `Source` | The job file's `namespace` attribute, else `?namespace=`, else `default` |
-| `GET /v1/jobs`, `GET` and `DELETE /v1/job/{name}`, `POST /v1/job/{name}/dispatch`, `POST /v1/jobs/plan` with `Name` | `?namespace=`, else `default` |
+| `GET /v1/jobs`, `GET` and `DELETE /v1/job/{name}`, `GET /v1/job/{name}/source`, `POST /v1/job/{name}/dispatch`, `POST /v1/jobs/plan` with `Name` | `?namespace=`, else `default` |
 
 - A job file that names a namespace, sent with a different `?namespace=`, is a
   400: `job "build" names namespace "ci", but "team-a" was requested; remove one`.
@@ -161,6 +161,7 @@ What happens to dispatches already running: [dispatch](dispatch.md).
 | `GET` | `/v1/jobs` | read | [List jobs](#list-jobs) |
 | `GET` | `/v1/job/{name}` | read | [Read a job](#read-a-job) |
 | `DELETE` | `/v1/job/{name}` | write | [Stop a job](#stop-a-job) |
+| `GET` | `/v1/job/{name}/source` | read | [Read a job version's source](#read-a-job-versions-source) |
 | `POST` | `/v1/job/{name}/dispatch` | write | [Dispatch a registered job](#dispatch-a-registered-job) |
 | `POST` | `/v1/jobs/run` | write | [Run a job file](#run-a-job-file) |
 | `GET` | `/v1/dispatches` | read | [List dispatches](#list-dispatches) |
@@ -329,7 +330,7 @@ and `Executions`.
 | Field | Description |
 |---|---|
 | `Versions[].Version` | Version number |
-| `Versions[].Registered` | When it was stored. Sources are not returned |
+| `Versions[].Registered` | When it was stored. Sources are not returned here; [read one](#read-a-job-versions-source) by version |
 | `Dispatches` | [`Dispatch`](#read-a-dispatch) objects as a [listing](#list-dispatches) returns them, newest first, at most 20: no executions and no metadata |
 | `Executions` | [`Execution`](#execution-object) objects, newest first, at most 20 |
 | `Deployments` | For a [service](services.md): every `Deployment` of it, by version, oldest first, then by provider name. Left out for any other job, and for a service with none |
@@ -373,6 +374,40 @@ A service's `Deployment`, one version on one provider:
 
 Errors: 400 (namespace), 404, 503.
 
+### Read a job version's source
+
+`GET /v1/job/{name}/source`
+
+One version of a job with its source exactly as it was registered. A stopped
+job's versions can still be read. Reverting a job to an earlier version is
+this read followed by [registering](#register-a-job) the `Source` it returns,
+which is what `job revert` does.
+
+| Parameter | In | Description |
+|---|---|---|
+| `name` | path | Job name |
+| `version` | query | Version to read. Absent or `0` reads the current version |
+| `namespace` | query | Default `default` |
+
+Response, `JobVersion`:
+
+```json
+{
+  "Version": 2,
+  "Registered": "2026-09-27T09:12:40.1Z",
+  "Source": "job \"build\" {\n  task \"compile\" {\n    driver = \"container\"\n    ...\n  }\n}\n"
+}
+```
+
+| Field | Description |
+|---|---|
+| `Version` | Version number |
+| `Registered` | When it was stored |
+| `Source` | The job file's HCL as it was sent to register |
+
+Errors: 400 (namespace, a `version` that is not a whole number of at least
+zero), 404 (job or version not registered), 503.
+
 ### Stop a job
 
 `DELETE /v1/job/{name}`
@@ -407,10 +442,12 @@ purge, the job as it stood before.
 Errors: 400 (namespace), 404, 503.
 
 ```bash
-# Register, list, read, stop, purge
+# Register, list, read, read version 2's source, revert to it, stop, purge
 jq -Rs '{Source: .}' build.hcl | curl -s -X POST --data-binary @- http://127.0.0.1:4747/v1/jobs
 curl -s 'http://127.0.0.1:4747/v1/jobs?namespace=default'
 curl -s http://127.0.0.1:4747/v1/job/build
+curl -s 'http://127.0.0.1:4747/v1/job/build/source?version=2'
+curl -s 'http://127.0.0.1:4747/v1/job/build/source?version=2' | jq '{Source}' | curl -s -X POST --data-binary @- http://127.0.0.1:4747/v1/jobs
 curl -s -X DELETE http://127.0.0.1:4747/v1/job/build
 curl -s -X DELETE 'http://127.0.0.1:4747/v1/job/build?purge=true'
 ```
