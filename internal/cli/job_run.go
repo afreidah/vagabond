@@ -85,7 +85,7 @@ func (c *JobRunCommand) Run(args []string) int {
 		return ExitFailure
 	}
 
-	src, code := c.checkJob(paths[0])
+	src, _, code := c.checkJob(paths[0])
 	if src == nil {
 		return code
 	}

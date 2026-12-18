@@ -1,0 +1,193 @@
+// -------------------------------------------------------------------------------
+// Job Documents
+//
+// Author: Alex Freidah
+//
+// A loaded job as JSON, the form a program outside Vagabond reads and changes.
+// Keys are the job file's own names and values are evaluated, with metadata
+// filled in. A changed document goes back by being written out as a job file
+// and loaded as one, so it passes every check a job file does.
+// -------------------------------------------------------------------------------
+
+package jobs
+
+import (
+	"fmt"
+	"maps"
+	"slices"
+
+	"github.com/hashicorp/hcl/v2"
+	"github.com/hashicorp/hcl/v2/gohcl"
+	"github.com/hashicorp/hcl/v2/hclsyntax"
+	"github.com/hashicorp/hcl/v2/hclwrite"
+	"github.com/zclconf/go-cty/cty"
+	ctyjson "github.com/zclconf/go-cty/cty/json"
+
+	"github.com/afreidah/vagabond/internal/hclx"
+	"github.com/afreidah/vagabond/internal/job"
+	"github.com/afreidah/vagabond/internal/jobspec"
+)
+
+// -------------------------------------------------------------------------
+// TYPES
+// -------------------------------------------------------------------------
+
+// Document is a loaded job as JSON. Meta is the metadata every task sees, the
+// job's meta block with what was supplied laid over it, secret values
+// included; the parameterized keys mark which are secret.
+type Document struct {
+	job.Job
+
+	Meta  map[string]string `json:"meta,omitempty"`
+	Tasks []DocumentTask    `json:"task"`
+}
+
+// DocumentTask is one task of a Document, its config and env evaluated.
+type DocumentTask struct {
+	job.Task
+
+	Config map[string]ctyjson.SimpleJSONValue `json:"config,omitempty"`
+	Env    map[string]string                  `json:"env,omitempty"`
+}
+
+// -------------------------------------------------------------------------
+// ENCODING
+// -------------------------------------------------------------------------
+
+// DocumentOf is j as a Document. A config or env value that does not evaluate
+// is an error rather than left out, since a document missing it would load as
+// a different job.
+func DocumentOf(j *job.Job) (*Document, hcl.Diagnostics) {
+	d := &Document{Job: *j, Tasks: make([]DocumentTask, 0, len(j.Tasks))}
+
+	var diags hcl.Diagnostics
+
+	for i := range j.Tasks {
+		t := &j.Tasks[i]
+
+		config, configDiags := configOf(t)
+		env, envDiags := t.Env.Attributes(t.Vars)
+		diags = append(diags, configDiags...)
+		diags = append(diags, envDiags...)
+
+		d.Tasks = append(d.Tasks, DocumentTask{Task: *t, Config: config, Env: env})
+	}
+
+	// Every task sees the same metadata, so the first one's is the job's
+	if len(j.Tasks) > 0 {
+		d.Meta = maps.Clone(j.Tasks[0].Meta)
+	}
+
+	return d, diags
+}
+
+// configOf evaluates each attribute of a task's config against its Vars, any
+// type a driver reads: strings, numbers, lists, objects and null.
+func configOf(t *job.Task) (map[string]ctyjson.SimpleJSONValue, hcl.Diagnostics) {
+	if t.Config == nil || t.Config.Body == nil {
+		return nil, nil
+	}
+
+	attrs, diags := t.Config.Body.JustAttributes()
+	config := make(map[string]ctyjson.SimpleJSONValue, len(attrs))
+
+	for name, attr := range attrs {
+		value, valueDiags := attr.Expr.Value(t.Vars)
+		diags = append(diags, valueDiags...)
+
+		if !valueDiags.HasErrors() {
+			config[name] = ctyjson.SimpleJSONValue{Value: value}
+		}
+	}
+
+	return config, diags
+}
+
+// -------------------------------------------------------------------------
+// DECODING
+// -------------------------------------------------------------------------
+
+// Load writes d out as a job file and loads it as one, with Meta as the
+// supplied metadata, so a changed document passes every check a job file does.
+// Diagnostics name filename.
+func (d *Document) Load(filename string) (*jobspec.Parsed, hcl.Diagnostics) {
+	block, diags := d.block()
+	if diags.HasErrors() {
+		return nil, diags
+	}
+
+	file := hclwrite.NewEmptyFile()
+	file.Body().AppendBlock(block)
+
+	parsed, loadDiags := Load(filename, file.Bytes(), d.Meta)
+
+	return parsed, append(diags, loadDiags...)
+}
+
+// block is the document's job block. gohcl writes the decoded fields and skips
+// the raw blocks, so the parameterized keys and each task are added here; the
+// metadata goes to Load as supplied rather than as a meta block.
+func (d *Document) block() (*hclwrite.Block, hcl.Diagnostics) {
+	j := d.Job
+	j.Meta, j.ParameterizedBlock, j.Tasks = nil, nil, nil
+
+	block := gohcl.EncodeAsBlock(&j, "job")
+
+	if j.Parameterized != nil {
+		block.Body().AppendBlock(gohcl.EncodeAsBlock(j.Parameterized, "parameterized"))
+	}
+
+	var diags hcl.Diagnostics
+
+	for i := range d.Tasks {
+		task, taskDiags := d.Tasks[i].block()
+		diags = append(diags, taskDiags...)
+		block.Body().AppendBlock(task)
+	}
+
+	return block, diags
+}
+
+// block is the task's block, with its config and env written from the
+// document's values.
+func (t *DocumentTask) block() (*hclwrite.Block, hcl.Diagnostics) {
+	task := t.Task
+	task.Config, task.Env = nil, nil
+
+	block := gohcl.EncodeAsBlock(&task, "task")
+
+	diags := appendAttributes(block.Body(), t.Name, "config", t.Config,
+		func(v ctyjson.SimpleJSONValue) cty.Value { return v.Value })
+	diags = append(diags, appendAttributes(block.Body(), t.Name, "env", t.Env, cty.StringVal)...)
+
+	return block, diags
+}
+
+// appendAttributes appends a block named kind holding attrs in name order,
+// none when attrs is empty. A name HCL cannot hold as an attribute is an
+// error, so no key can change the structure of the file it is written into.
+func appendAttributes[V any](
+	body *hclwrite.Body, task, kind string, attrs map[string]V, value func(V) cty.Value,
+) hcl.Diagnostics {
+	if len(attrs) == 0 {
+		return nil
+	}
+
+	var diags hcl.Diagnostics
+
+	raw := body.AppendNewBlock(kind, nil).Body()
+
+	for _, name := range slices.Sorted(maps.Keys(attrs)) {
+		if !hclsyntax.ValidIdentifier(name) {
+			diags = append(diags, hclx.Error(fmt.Sprintf("Invalid %s key in task %q", kind, task),
+				fmt.Sprintf("Key %q is not an attribute name. Use letters, digits, underscores and dashes, "+
+					"starting with a letter.", name)))
+
+			continue
+		}
+
+		raw.SetAttributeValue(name, value(attrs[name]))
+	}
+
+	return diags
+}

@@ -57,16 +57,17 @@ func (m *Meta) readSource(path string) ([]byte, error) {
 // -------------------------------------------------------------------------
 
 // checkJob reads a job file and validates it with -meta, as it would run, and
-// returns its source to send.
-func (m *Meta) checkJob(path string) ([]byte, int) {
+// returns its source to send and the job as it loaded.
+func (m *Meta) checkJob(path string) ([]byte, *jobspec.Parsed, int) {
 	src, err := m.readSource(path)
 	if err != nil {
-		return nil, m.Errorf("%s", err)
+		return nil, nil, m.Errorf("%s", err)
 	}
 
 	parsed, diags := jobs.Load(filename(path), src, m.jobMeta)
+	src, code := m.checked(src, parsed, diags)
 
-	return m.checked(src, parsed, diags)
+	return src, parsed, code
 }
 
 // checkRegister reads a job file and validates it as register does, with its

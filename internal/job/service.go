@@ -57,19 +57,19 @@ func (a Access) Valid() bool {
 // Service is how a service job's task answers requests. Hostnames are names
 // the proxy answers for beyond the one it generates for every service.
 type Service struct {
-	Port         int      `hcl:"port"`
-	Concurrency  *int     `hcl:"concurrency,optional"`
-	MaxInstances *int     `hcl:"max_instances,optional"`
-	Access       *Access  `hcl:"access,optional"`
-	Hostnames    []string `hcl:"hostnames,optional"`
-	Check        *Check   `hcl:"check,block"`
+	Port         int      `hcl:"port" json:"port"`
+	Concurrency  *int     `hcl:"concurrency,optional" json:"concurrency,omitempty"`
+	MaxInstances *int     `hcl:"max_instances,optional" json:"max_instances,omitempty"`
+	Access       *Access  `hcl:"access,optional" json:"access,omitempty"`
+	Hostnames    []string `hcl:"hostnames,optional" json:"hostnames,omitempty"`
+	Check        *Check   `hcl:"check,block" json:"check,omitempty"`
 }
 
 // Check is what an instance must answer before it takes traffic: a status
 // below 400 on Path. A service with none is ready once its port accepts a
 // connection.
 type Check struct {
-	Path string `hcl:"path"`
+	Path string `hcl:"path" json:"path"`
 }
 
 // -------------------------------------------------------------------------

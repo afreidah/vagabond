@@ -50,17 +50,17 @@ var TaskDirs = []string{"local", "secrets"}
 // Vault asks for a Vault login for the task when it is submitted. Role, when
 // set, is the Vault role logged in as in place of the server's default.
 type Vault struct {
-	Role *string `hcl:"role,optional"`
+	Role *string `hcl:"role,optional" json:"role,omitempty"`
 }
 
 // Template is text rendered at submit, either into the task's environment,
 // read as KEY=value lines, when Env is true, or into a file at Destination
 // under the task directory with Perms, an octal string.
 type Template struct {
-	Data        string  `hcl:"data"`
-	Env         bool    `hcl:"env,optional"`
-	Destination *string `hcl:"destination,optional"`
-	Perms       *string `hcl:"perms,optional"`
+	Data        string  `hcl:"data" json:"data"`
+	Env         bool    `hcl:"env,optional" json:"env,omitempty"`
+	Destination *string `hcl:"destination,optional" json:"destination,omitempty"`
+	Perms       *string `hcl:"perms,optional" json:"perms,omitempty"`
 }
 
 // Rendered is what a task's templates produced for one submission: the

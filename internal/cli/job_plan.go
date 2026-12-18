@@ -104,7 +104,7 @@ func (c *JobPlanCommand) Run(args []string) int {
 	req := api.PlanRequest{Name: paths[0], Meta: c.jobMeta}
 
 	if isFile(paths[0]) {
-		src, code := c.checkJob(paths[0])
+		src, _, code := c.checkJob(paths[0])
 		if src == nil {
 			return code
 		}
