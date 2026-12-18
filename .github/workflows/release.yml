@@ -5,14 +5,16 @@
 #
 # Releases every push to main: munchbox's docker-make job builds and pushes the
 # images in a Firecracker microVM, then the Grafana dashboard is published, the
-# version recorded in Consul, and munchbox's deploy started. Images are tagged
-# from .version and latest, so a merge without a bump republishes that tag.
+# version recorded in Consul, and every munchbox Nomad job that runs it rolled
+# out at once. Images are tagged from .version and latest, so a merge without a
+# bump republishes that tag.
 #
 # It runs on the vagabond-lan runner, the homelab github-runner, because the
-# Vagabond API, Consul and Forgejo are reachable only on the LAN. That runner has
-# no Docker, so the CLI is built from this commit. The homelab pool has one build
-# slot and Vagabond does not queue, so a dispatch refused for room is tried again
-# every 30s for up to 30 minutes. munchbox's github-secrets leaf syncs the
+# Vagabond API, Consul and Nomad are reachable only on the LAN. That runner has
+# no Docker, so the CLI is built from this commit, and it reads its Nomad
+# address, CA and token from Vault. The homelab pool has one build slot and
+# Vagabond does not queue, so a dispatch refused for room is tried again every
+# 30s for up to 30 minutes. munchbox's github-secrets leaf syncs the workflow's
 # secrets from Vault.
 # -------------------------------------------------------------------------------
 
@@ -93,17 +95,43 @@ jobs:
             echo "recorded ${app} ${got}"
           done
 
-      - name: Start the deployments
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+        with:
+          repository: afreidah/munchbox
+          path: munchbox
+          persist-credentials: false
+
+      - name: Deploy the released version
+        working-directory: munchbox/nomad
         env:
-          RELEASE_DISPATCH_TOKEN: ${{ secrets.RELEASE_DISPATCH_TOKEN }}
-          DEPLOY_URL: http://forgejo.service.consul:30028/api/v1/repos/alex/munchbox/actions/workflows/deploy-version.yml/dispatches
+          CONSUL_HTTP_TOKEN: ${{ secrets.CONSUL_HTTP_TOKEN }}
         run: |
           set -euo pipefail
 
-          for app in vagabond vagabond-agent; do
-            curl -fsS --max-time 30 -X POST \
-              -H "Authorization: token ${RELEASE_DISPATCH_TOKEN}" \
-              -H "Content-Type: application/json" \
-              -d "{\"ref\":\"main\",\"inputs\":{\"app\":\"${app}\"}}" \
-              "$DEPLOY_URL"
+          # The jobs declaring a version recorded above, by the name make run takes
+          jobs=$(grep -rlE '^variable "(vagabond|vagabond_agent)_version"' jobs \
+            --include='*.nomad.hcl' --exclude-dir=deprecated \
+            | sed 's|.*/||; s|\.nomad\.hcl$||' | sort -u || true)
+          if [ -z "$jobs" ]; then
+            echo "::error::no munchbox job declares a vagabond version variable"
+            exit 1
+          fi
+
+          # Every rollout at once; make run reads the version from Consul and waits
+          declare -A pid
+          for job in $jobs; do
+            make run JOB="$job" > "$RUNNER_TEMP/deploy-$job.log" 2>&1 &
+            pid[$job]=$!
           done
+
+          # Each job's output in its own group, and a failed rollout fails the step
+          rc=0
+          for job in $jobs; do
+            ok=yes
+            wait "${pid[$job]}" || ok=no
+            echo "::group::$job"
+            cat "$RUNNER_TEMP/deploy-$job.log"
+            echo "::endgroup::"
+            [ "$ok" = yes ] || { echo "::error::$job did not deploy"; rc=1; }
+          done
+          exit "$rc"
