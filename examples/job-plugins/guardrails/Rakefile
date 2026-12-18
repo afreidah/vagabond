@@ -1,0 +1,18 @@
+# frozen_string_literal: true
+
+# -------------------------------------------------------------------------------
+# Guardrails Tasks
+#
+# Author: Alex Freidah
+#
+# rake test runs every test under test/, rake lint runs rubocop, and rake on
+# its own runs both. Run them through bundle exec.
+# -------------------------------------------------------------------------------
+
+require 'minitest/test_task'
+require 'rubocop/rake_task'
+
+Minitest::TestTask.create
+RuboCop::RakeTask.new(:lint)
+
+task default: %i(test lint)

@@ -17,8 +17,8 @@ JOIN job_versions v
 WHERE j.namespace = @namespace AND j.name = @name;
 
 -- name: InsertJobVersion :exec
-INSERT INTO job_versions (namespace, name, version, source, fingerprint, created_at)
-VALUES (@namespace, @name, @version, @source, @fingerprint, @created_at);
+INSERT INTO job_versions (namespace, name, version, source, patches, fingerprint, created_at)
+VALUES (@namespace, @name, @version, @source, @patches, @fingerprint, @created_at);
 
 -- name: PointJobAt :exec
 -- Makes version current with its schedule and type, and the job dispatchable
@@ -87,12 +87,12 @@ WHERE p.namespace = @namespace AND p.name = @name AND p.launched_at = @last
   );
 
 -- name: GetJobVersion :one
-SELECT namespace, name, version, source, fingerprint, created_at
+SELECT namespace, name, version, source, patches, fingerprint, created_at
 FROM job_versions
 WHERE namespace = @namespace AND name = @name AND version = @version;
 
 -- name: ListJobVersions :many
--- Newest first, without the source.
+-- Newest first, without the source or patches.
 SELECT namespace, name, version, fingerprint, created_at
 FROM job_versions
 WHERE namespace = @namespace AND name = @name

@@ -372,7 +372,7 @@ check: fmt-check vet lint test govulncheck rust-fmt-check rust-lint rust-test ru
 # CODE GENERATION
 # -------------------------------------------------------------------------
 
-generate: ## Generate the agent and executor protocol bindings
+generate: ## Generate the agent, executor and job plugin protocol bindings
 	$(GO) tool buf generate
 
 # CI runs this to catch bindings that were not regenerated after their protocol

@@ -25,6 +25,7 @@ import (
 	"github.com/afreidah/vagabond/internal/events"
 	"github.com/afreidah/vagabond/internal/execution"
 	"github.com/afreidah/vagabond/internal/job"
+	"github.com/afreidah/vagabond/internal/jobs"
 )
 
 // -------------------------------------------------------------------------
@@ -34,7 +35,9 @@ import (
 // EventStore is the part of a store whose writes are events, and where they
 // are read back and collected.
 type EventStore interface {
-	Register(ctx context.Context, namespace, name string, source []byte, spec *job.Job, now time.Time) (int64, bool, error)
+	Register(
+		ctx context.Context, namespace, name string, source []byte, patches []jobs.Patch, spec *job.Job, now time.Time,
+	) (int64, bool, error)
 	Stop(ctx context.Context, namespace, name string, now time.Time) error
 	Purge(ctx context.Context, namespace, name string) error
 	CreateDispatch(ctx context.Context, d *execution.Dispatch) error
@@ -262,7 +265,7 @@ func seenIn(page events.Page) []seen {
 func register(t *testing.T, s EventStore, namespace, name string) {
 	t.Helper()
 
-	_, _, err := s.Register(t.Context(), namespace, name, []byte(`job "`+name+`" {}`), &job.Job{}, instant())
+	_, _, err := s.Register(t.Context(), namespace, name, []byte(`job "`+name+`" {}`), nil, &job.Job{}, instant())
 	if err != nil {
 		t.Errorf("Register(%s) = %v", name, err)
 	}

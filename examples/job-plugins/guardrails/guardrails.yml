@@ -1,0 +1,22 @@
+# -------------------------------------------------------------------------------
+# Guardrails Policy
+#
+# Author: Alex Freidah
+#
+# mirror applies to every job: Docker Hub images are pulled through it instead,
+# away from Docker Hub's pull limits. Credentials in a job and unpinned images
+# are refused everywhere. Each namespace listed adds its own rules; a namespace
+# not listed gets only those.
+# -------------------------------------------------------------------------------
+
+mirror: registry.internal:5000
+
+namespaces:
+  ci:
+    # --- given to each task of a batch job that sets no timeout ---
+    timeout: 30m
+    # --- a task's source block may only check out these ---
+    repositories:
+      - https://github.com/afreidah/
+    # --- tasks may not ask for the nodes' private networks ---
+    deny_private_network: true

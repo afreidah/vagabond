@@ -14,6 +14,7 @@ package postgres
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -31,22 +32,27 @@ import (
 // REGISTRY
 // -------------------------------------------------------------------------
 
-// Register stores source as the job's next version when it differs from the
-// current one, with the schedule and type spec declares, and reports the job's
-// version afterwards and whether it changed. Registering a stopped job always
-// makes a new version.
+// Register stores source and the patches job plugins made to it as the job's
+// next version when they differ from the current one, with the schedule and
+// type spec declares, and reports the job's version afterwards and whether it
+// changed. Registering a stopped job always makes a new version.
 func (s *Store) Register(
-	ctx context.Context, namespace, name string, source []byte, spec *job.Job, now time.Time,
+	ctx context.Context, namespace, name string, source []byte, patches []jobs.Patch, spec *job.Job, now time.Time,
 ) (int64, bool, error) {
-	fingerprint := jobs.Fingerprint(source)
+	fingerprint := jobs.Fingerprint(source, patches)
 	schedule := jobs.Schedule(spec.Periodic)
+
+	encoded, err := json.Marshal(append([]jobs.Patch{}, patches...))
+	if err != nil {
+		return 0, false, fmt.Errorf("encode job %s's patches: %w", name, err)
+	}
 
 	var (
 		version int64
 		changed bool
 	)
 
-	err := s.serializable(ctx, func(q *db.Queries) error {
+	err = s.serializable(ctx, func(q *db.Queries) error {
 		current, err := q.CurrentJobVersion(ctx, db.CurrentJobVersionParams{Namespace: namespace, Name: name})
 
 		switch {
@@ -67,6 +73,7 @@ func (s *Store) Register(
 			Name:        name,
 			Version:     version,
 			Source:      string(source),
+			Patches:     string(encoded),
 			Fingerprint: fingerprint,
 			CreatedAt:   now,
 		})
@@ -171,17 +178,24 @@ func (s *Store) Version(ctx context.Context, namespace, name string, version int
 		return nil, readErr(err, jobs.ErrNotFound, fmt.Sprintf("%q version %d", name, version))
 	}
 
+	var patches []jobs.Patch
+	if err := json.Unmarshal([]byte(row.Patches), &patches); err != nil {
+		return nil, fmt.Errorf("decode the patches of %q version %d: %w", name, version, err)
+	}
+
 	return &jobs.Version{
 		Namespace:   row.Namespace,
 		Name:        row.Name,
 		Version:     row.Version,
 		Source:      []byte(row.Source),
+		Patches:     patches,
 		Fingerprint: row.Fingerprint,
 		Created:     row.CreatedAt,
 	}, nil
 }
 
-// Versions returns every version of a job, newest first, without source.
+// Versions returns every version of a job, newest first, without source or
+// patches.
 func (s *Store) Versions(ctx context.Context, namespace, name string) ([]*jobs.Version, error) {
 	rows, err := s.queries.ListJobVersions(ctx, db.ListJobVersionsParams{Namespace: namespace, Name: name})
 	if err != nil {

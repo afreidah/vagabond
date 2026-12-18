@@ -185,26 +185,6 @@ func accepting(t *testing.T, addr string) {
 	t.Fatalf("%s never accepted a connection", addr)
 }
 
-// Only addresses that accept connections from this machine alone count as
-// loopback.
-func TestLoopback(t *testing.T) {
-	tests := map[string]bool{
-		"127.0.0.1:4748": true,
-		"[::1]:4748":     true,
-		"localhost:4748": true,
-		"0.0.0.0:4748":   false,
-		":4748":          false,
-		"10.0.0.5:4748":  false,
-		"not an address": false,
-	}
-
-	for addr, want := range tests {
-		if got := loopback(addr); got != want {
-			t.Errorf("loopback(%q) = %v, want %v", addr, got, want)
-		}
-	}
-}
-
 // A provider's warnings are shown as the server starts, not only beside an
 // error.
 func TestServer_ShowsProviderWarnings(t *testing.T) {

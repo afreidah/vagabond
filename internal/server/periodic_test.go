@@ -160,7 +160,7 @@ func registerAt(t *testing.T, store *memory.Jobs, source string, now time.Time) 
 
 	j := &parsed.Spec.Jobs[0]
 
-	if _, _, err := store.Register(t.Context(), "default", j.Name, []byte(source), j, now); err != nil {
+	if _, _, err := store.Register(t.Context(), "default", j.Name, []byte(source), nil, j, now); err != nil {
 		t.Fatalf("Register() = %v", err)
 	}
 }
@@ -258,7 +258,7 @@ func TestLaunchDue_OneFailureDoesNotHoldUpOthers(t *testing.T) {
 	registerAt(t, store, minutelyJob, registeredAt)
 
 	broken := &job.Job{Periodic: &job.Periodic{Crons: []string{"* * * * *"}}}
-	if _, _, err := store.Register(t.Context(), "default", "broken", []byte(`job "broken" {}`), broken, registeredAt); err != nil {
+	if _, _, err := store.Register(t.Context(), "default", "broken", []byte(`job "broken" {}`), nil, broken, registeredAt); err != nil {
 		t.Fatalf("Register(broken) = %v", err)
 	}
 

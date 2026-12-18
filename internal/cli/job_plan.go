@@ -117,6 +117,8 @@ func (c *JobPlanCommand) Run(args []string) int {
 		return c.apiFailure(err)
 	}
 
+	c.warnAll(plan.Warnings)
+
 	return c.render(plan, c.verbose)
 }
 

@@ -47,11 +47,11 @@ type testServer struct {
 }
 
 // serve starts a server over the providers cfg configures, with every store in
-// memory, and stops it when the test ends.
-func serve(t *testing.T, cfg string) *testServer {
+// memory and opts besides, and stops it when the test ends.
+func serve(t *testing.T, cfg string, opts ...server.Option) *testServer {
 	t.Helper()
 
-	srv, reg := devFixture(t, cfg)
+	srv, reg := devFixture(t, cfg, opts...)
 
 	httpServer := httptest.NewServer(srv.Handler())
 	t.Cleanup(httpServer.Close)
@@ -136,9 +136,10 @@ func listen(t *testing.T, srv *server.Server, tlsConfig *tls.Config) (string, fu
 }
 
 // devFixture builds the providers cfg configures and a server over them with
-// every store in memory, as server -dev does, and clears the environment the
-// client commands read so a developer's own settings cannot leak in.
-func devFixture(t *testing.T, cfg string) (*server.Server, *registry.Registry) {
+// every store in memory, as server -dev does, with extra options besides, and
+// clears the environment the client commands read so a developer's own
+// settings cannot leak in.
+func devFixture(t *testing.T, cfg string, extra ...server.Option) (*server.Server, *registry.Registry) {
 	t.Helper()
 
 	ctx := context.Background()
@@ -164,7 +165,7 @@ func devFixture(t *testing.T, cfg string) (*server.Server, *registry.Registry) {
 		t.Fatalf("serverOptions() = %v", err)
 	}
 
-	srv, err := devServer(ctx, reg, vaultClient, nil, opts...)
+	srv, err := devServer(ctx, reg, vaultClient, nil, append(opts, extra...)...)
 	if err != nil {
 		t.Fatalf("devServer() = %v", err)
 	}

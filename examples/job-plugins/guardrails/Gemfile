@@ -1,0 +1,23 @@
+# frozen_string_literal: true
+
+# -------------------------------------------------------------------------------
+# Guardrails Gems
+#
+# Author: Alex Freidah
+#
+# gRPC and protobuf for serving the job plugin protocol, at the versions the
+# stubs in lib/ are generated for. The development group runs the tests and
+# lint.
+# -------------------------------------------------------------------------------
+
+source 'https://rubygems.org'
+
+gem 'google-protobuf', '~> 4.37'
+gem 'grpc', '~> 1.86'
+gem 'logger', '~> 1.7'
+
+group :development do
+  gem 'minitest', '~> 5.27'
+  gem 'rake', '~> 13.3'
+  gem 'rubocop', '~> 1.84'
+end

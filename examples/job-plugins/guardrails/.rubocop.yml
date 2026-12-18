@@ -1,0 +1,37 @@
+# -------------------------------------------------------------------------------
+# Guardrails Lint
+#
+# Author: Alex Freidah
+#
+# Rubocop's defaults, with the conventions the munchbox cinc style guide sets:
+# trailing commas on multi-line literals, %w() with parentheses, and section
+# boxes rather than a comment glued to each class. A test's table of cases may
+# run past the method length limit. The stubs in lib/ are generated, so they
+# are left alone.
+# -------------------------------------------------------------------------------
+
+AllCops:
+  TargetRubyVersion: 3.4
+  NewCops: enable
+  SuggestExtensions: false
+  Exclude:
+    - lib/**/*
+
+Style/TrailingCommaInArrayLiteral:
+  EnforcedStyleForMultiline: comma
+
+Style/TrailingCommaInHashLiteral:
+  EnforcedStyleForMultiline: comma
+
+Style/PercentLiteralDelimiters:
+  PreferredDelimiters:
+    default: ()
+    "%i": ()
+    "%w": ()
+
+Style/Documentation:
+  Enabled: false
+
+Metrics/MethodLength:
+  Exclude:
+    - test/**/*

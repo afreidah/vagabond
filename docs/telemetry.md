@@ -115,6 +115,14 @@ services. They are not counted in the API's families.
 A namespace's share of a provider is not exported, only the provider's own
 pools.
 
+### Job plugins
+
+| Name | Type | Labels | Meaning |
+|---|---|---|---|
+| `vagabond_job_plugin_call_seconds` | histogram | `plugin`, `call` | How long calls to a [job plugin](job-plugins.md) took, `call` being `describe`, `mutate` or `validate` |
+| `vagabond_job_plugin_call_errors_total` | counter | `plugin`, `call` | Calls that got no usable answer, under either `failure_policy` |
+| `vagabond_job_plugin_refusals_total` | counter | `plugin` | Jobs a plugin refused |
+
 ### Store
 
 | Name | Type | Labels | Meaning |
@@ -174,6 +182,7 @@ ahead of time, so none goes stale between scrapes.
 | A service has no provider that can answer | `increase(vagabond_proxy_requests_total{code="503"}[5m]) > 0` |
 | A pool is nearly spent | `vagabond_quota_used / vagabond_quota_limit > 0.9` |
 | A provider is unhealthy | `vagabond_provider_healthy == 0` |
+| A job plugin is not answering | `increase(vagabond_job_plugin_call_errors_total[5m]) > 0` |
 | A pool has no nodes | `absent(vagabond_nodes_connected{pool="homelab"})` |
 | An agent lost its server | `vagabond_agent_connected == 0` |
 | The store is slow | `histogram_quantile(0.95, sum by (le) (rate(vagabond_store_query_seconds_bucket[5m]))) > 0.5` |
@@ -218,6 +227,10 @@ dispatch                        vagabond.dispatch_id, vagabond.namespace, vagabo
 - A call to a provider, Vault or the store is a client span carrying
   `peer.service`: the provider's configured name, `vault` or `postgres`.
   The collector's service graph draws an edge to each.
+- A request that registers, dispatches, runs or plans a job holds a
+  `job_plugin.describe`, `job_plugin.mutate` or `job_plugin.validate` client
+  span for each call to a [job plugin](job-plugins.md), its `peer.service` the
+  plugin's declared name, with the gRPC client span beneath it.
 - A span that ends in an error is marked failed with it. A panic ends its
   span failed as `panicked`.
 - Each span is sent when it ends. A run's steps show up while it runs; the

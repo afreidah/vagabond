@@ -1,0 +1,105 @@
+// -----------------------------------------------------------------------------
+// Job Plugin Protocol
+//
+// Author: Alex Freidah
+//
+// What vagabond server asks a job plugin while a job is submitted. The server
+// calls Describe on every connection, then Mutate and Validate for the hooks
+// and operations the plugin described. Each call carries the job in its JSON
+// form, the one vagabond job validate -json prints.
+// -----------------------------------------------------------------------------
+
+syntax = "proto3";
+
+package vagabond.jobplugin.v1;
+
+option go_package = "github.com/afreidah/vagabond/jobplugin/v1;jobpluginv1";
+
+// -----------------------------------------------------------------------------
+// SERVICE: served by the plugin, called by the server
+// -----------------------------------------------------------------------------
+
+// JobPlugin is one job plugin. The server calls it concurrently, so a plugin
+// answers several calls at once.
+service JobPlugin {
+  // Describe names the plugin and the hooks and operations it takes.
+  rpc Describe(DescribeRequest) returns (DescribeResponse);
+
+  // Mutate answers with the plugin's change to the job, as a JSON patch.
+  rpc Mutate(HookRequest) returns (MutateResponse);
+
+  // Validate answers with what the plugin refuses the job for.
+  rpc Validate(HookRequest) returns (ValidateResponse);
+}
+
+// -----------------------------------------------------------------------------
+// DESCRIBING
+// -----------------------------------------------------------------------------
+
+// Hook is a call a plugin takes. A hook this server does not know is ignored,
+// with a warning in its log.
+enum Hook {
+  HOOK_UNSPECIFIED = 0;
+  HOOK_MUTATE = 1;
+  HOOK_VALIDATE = 2;
+}
+
+// Operation is what the submitter asked the server to do with the job. PLAN is
+// a dry run: nothing is registered or run.
+enum Operation {
+  OPERATION_UNSPECIFIED = 0;
+  OPERATION_REGISTER = 1;
+  OPERATION_DISPATCH = 2;
+  OPERATION_RUN = 3;
+  OPERATION_PLAN = 4;
+}
+
+// DescribeRequest asks a plugin to describe itself.
+message DescribeRequest {}
+
+// DescribeResponse is a plugin's account of itself: its name and version, for
+// the server's log, the hooks it takes, and the operations it is called for,
+// none meaning every one.
+message DescribeResponse {
+  string name = 1;
+  string version = 2;
+  repeated Hook hooks = 3;
+  repeated Operation operations = 4;
+}
+
+// -----------------------------------------------------------------------------
+// HOOKS
+// -----------------------------------------------------------------------------
+
+// HookRequest is one submitted job: the operation, the namespace the job goes
+// to, who submitted it (their API token's name, else their client
+// certificate's, empty when the server knows neither), and the job's JSON
+// form, as vagabond job validate -json prints it.
+message HookRequest {
+  Operation operation = 1;
+  string namespace = 2;
+  string caller = 3;
+  bytes job = 4;
+}
+
+// MutateResponse is the plugin's change to the job, an RFC 6902 JSON patch
+// against the job it was sent, empty for no change, and warnings the
+// submitter is shown.
+message MutateResponse {
+  bytes patch = 1;
+  repeated string warnings = 2;
+}
+
+// ValidateResponse is what the plugin refuses the job for, none to allow it,
+// and warnings the submitter is shown.
+message ValidateResponse {
+  repeated Violation violations = 1;
+  repeated string warnings = 2;
+}
+
+// Violation is one reason a plugin refuses a job: a code that stays the same
+// across the plugin's releases, for scripts, and a message for people.
+message Violation {
+  string code = 1;
+  string message = 2;
+}

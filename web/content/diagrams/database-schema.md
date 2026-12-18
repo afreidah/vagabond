@@ -99,16 +99,17 @@ window.vagabondDiagram = {
     job_versions: {
       title: 'job_versions',
       badge: 'registry', badgeText: 'job registry',
-      body: '<p>Every version of every registered job, kept after a stop and deleted by a purge (PurgeJobVersions). The source is stored as submitted; the fingerprint is the SHA-256 of its <code>hclwrite</code>-formatted form, so a register that only reformats the file creates no version. Register reads the current version and inserts the next in one serializable transaction, so two registers racing cannot take the same number: they conflict and one is retried whole.</p>' +
+      body: '<p>Every version of every registered job, kept after a stop and deleted by a purge (PurgeJobVersions). The source is stored as submitted, with the job plugins&rsquo; patches to it beside it; the fingerprint is the SHA-256 of its <code>hclwrite</code>-formatted form followed by the patches, so a register that only reformats the file creates no version. Register reads the current version and inserts the next in one serializable transaction, so two registers racing cannot take the same number: they conflict and one is retried whole.</p>' +
         '<table class="dg-cols"><tr><th>Column</th><th>Type</th><th>Notes</th></tr>' +
         '<tr><td class="pk">namespace</td><td>TEXT</td><td>PRIMARY KEY (composite)</td></tr>' +
         '<tr><td class="pk">name</td><td>TEXT</td><td>PRIMARY KEY (composite)</td></tr>' +
         '<tr><td class="pk">version</td><td>BIGINT</td><td>PRIMARY KEY (composite); counts from 1 per job</td></tr>' +
         '<tr><td>source</td><td>TEXT</td><td>Job file as submitted</td></tr>' +
-        '<tr><td>fingerprint</td><td>TEXT</td><td>Hex SHA-256 of the formatted source; compared with the new one on register</td></tr>' +
+        '<tr><td>patches</td><td>TEXT</td><td>JSON array of the job plugins&rsquo; RFC 6902 patches, applied in order after each parse; <code>[]</code> for none</td></tr>' +
+        '<tr><td>fingerprint</td><td>TEXT</td><td>Hex SHA-256 of the formatted source and the patches; compared with the new one on register</td></tr>' +
         '<tr><td>created_at</td><td>TIMESTAMPTZ</td><td>Register time</td></tr></table>' +
         '<div class="dg-idx"><b>Indexes:</b> PK (namespace, name, version), which serves the join in CurrentJobVersion, the single-version read, and the listing newest first</div>' +
-        '<p>Used by: <code>Store.Register</code> (CurrentJobVersion joins <code>jobs</code> to its current row for the fingerprint; InsertJobVersion) &bull; <code>Store.Version</code> (GetJobVersion: <code>jobs.Current</code> loads the current source to dispatch it through <code>POST /v1/job/{name}/dispatch</code>; the deploy pass loads each service version it deploys, once a pass, and the proxy each version it routes, once while it runs) &bull; <code>Store.Versions</code> (ListJobVersions, without the source, for <code>GET /v1/job/{name}</code>).</p>' +
+        '<p>Used by: <code>Store.Register</code> (CurrentJobVersion joins <code>jobs</code> to its current row for the fingerprint; InsertJobVersion) &bull; <code>Store.Version</code> (GetJobVersion: <code>jobs.Current</code> loads the current source to dispatch it through <code>POST /v1/job/{name}/dispatch</code>; the deploy pass loads each service version it deploys, once a pass, and the proxy each version it routes, once while it runs) &bull; <code>Store.Versions</code> (ListJobVersions, without the source or patches, for <code>GET /v1/job/{name}</code>).</p>' +
         '<p class="dg-metric">Key queries: CurrentJobVersion, InsertJobVersion, GetJobVersion, ListJobVersions</p>'
     },
     dispatches: {

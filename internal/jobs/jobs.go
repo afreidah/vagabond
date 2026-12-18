@@ -46,22 +46,34 @@ type Job struct {
 	Service   bool
 }
 
-// Version is one registered version of a job.
+// Version is one registered version of a job: its source as it was sent, and
+// the changes job plugins made to it, applied in order after each parse.
 type Version struct {
 	Namespace   string
 	Name        string
 	Version     int64
 	Source      []byte
+	Patches     []Patch
 	Fingerprint string
 	Created     time.Time
 }
 
-// Fingerprint identifies source by its formatted form, so reformatting a file
-// does not register a new version.
-func Fingerprint(source []byte) string {
-	sum := sha256.Sum256(hclwrite.Format(source))
+// Fingerprint identifies source by its formatted form, with the patches job
+// plugins made to it, so reformatting a file does not register a new version
+// but a plugin's new change does. Without patches it is the formatted source's
+// alone.
+func Fingerprint(source []byte, patches []Patch) string {
+	h := sha256.New()
+	h.Write(hclwrite.Format(source))
 
-	return hex.EncodeToString(sum[:])
+	for _, p := range patches {
+		h.Write([]byte{0})
+		h.Write([]byte(p.Plugin))
+		h.Write([]byte{0})
+		h.Write(p.Ops)
+	}
+
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // Schedule returns the schedule a store keeps for a periodic block: its crons,

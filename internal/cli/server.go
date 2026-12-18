@@ -32,6 +32,7 @@ import (
 	"github.com/afreidah/vagabond/internal/server"
 	"github.com/afreidah/vagabond/internal/state/memory"
 	"github.com/afreidah/vagabond/internal/state/postgres"
+	"github.com/afreidah/vagabond/internal/submission"
 	"github.com/afreidah/vagabond/internal/telemetry"
 	"github.com/afreidah/vagabond/internal/tlsconfig"
 	"github.com/afreidah/vagabond/internal/vault"
@@ -139,6 +140,15 @@ func (c *ServerCommand) Run(args []string) int {
 		return c.Errorf("%s", err)
 	}
 
+	plugins, pluginPairs, err := submission.New(cfg.JobPlugins, tel)
+	if err != nil {
+		return c.Errorf("%s", err)
+	}
+
+	defer func() { _ = plugins.Close() }()
+
+	opts = append(opts, server.WithPlugins(plugins))
+
 	switch {
 	case c.dev:
 		if cfg.Store != nil {
@@ -176,7 +186,8 @@ func (c *ServerCommand) Run(args []string) int {
 	}
 
 	// A renewed certificate is presented from the next handshake on
-	onHangup(ctx, func() { srv.ReloadCertificates(ctx, apiPair, agentPair, proxyPair) }, apiPair, agentPair, proxyPair)
+	pairs := append([]*tlsconfig.Pair{apiPair, agentPair, proxyPair}, pluginPairs...)
+	onHangup(ctx, func() { srv.ReloadCertificates(ctx, pairs...) }, pairs...)
 
 	if err := runServer(ctx, srv, cfg.Server.Address(), tlsConfig, beside); err != nil {
 		return c.Errorf("%s", err)
@@ -431,7 +442,7 @@ func agentListener(ctx context.Context, block *config.ServerBlock) (net.Listener
 		if tlsConfig, pair, err = tlsconfig.Server(t.Cert, t.Key, t.CA, tls.RequireAndVerifyClientCert); err != nil {
 			return nil, nil, err
 		}
-	} else if !loopback(addr) {
+	} else if !config.Loopback(addr) {
 		return nil, nil, fmt.Errorf("agent_bind %s is reachable beyond this machine: add an agent_tls block "+
 			"to the server block so agents must present a certificate, or bind to 127.0.0.1", addr)
 	}
@@ -484,23 +495,6 @@ func proxyListener(
 	return listener, tlsConfig, pair, nil
 }
 
-// loopback reports whether addr only accepts connections from this machine.
-// An empty host listens on every interface.
-func loopback(addr string) bool {
-	host, _, err := net.SplitHostPort(addr)
-	if err != nil || host == "" {
-		return false
-	}
-
-	if host == "localhost" {
-		return true
-	}
-
-	ip := net.ParseIP(host)
-
-	return ip != nil && ip.IsLoopback()
-}
-
 // apiTLS is the API's TLS from the server block's tls block, with the Pair
 // that reloads its certificate, or nil to serve plain HTTP. With a ca, a client
 // certificate is verified when one is given, so the health check still
@@ -519,7 +513,7 @@ func apiTLS(block *config.ServerBlock) (*tls.Config, *tlsconfig.Pair, error) {
 // checks neither tokens nor client certificates, so anyone who can reach it
 // can use it.
 func (c *ServerCommand) warnOpenAPI(addr string, tlsConfig *tls.Config, tokens bool) {
-	if tokens || (tlsConfig != nil && tlsConfig.ClientCAs != nil) || loopback(addr) {
+	if tokens || (tlsConfig != nil && tlsConfig.ClientCAs != nil) || config.Loopback(addr) {
 		return
 	}
 

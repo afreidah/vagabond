@@ -17,7 +17,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,6 +24,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"go.opentelemetry.io/otel/trace"
 	"go.opentelemetry.io/otel/trace/noop"
+
+	"github.com/afreidah/vagabond/internal/rest"
 )
 
 // -------------------------------------------------------------------------
@@ -69,7 +70,7 @@ func (o *Options) check() error {
 		return nil
 	}
 
-	if u, err := url.Parse(o.Endpoint); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+	if _, ok := rest.HTTPURL(o.Endpoint); !ok {
 		return fmt.Errorf("-trace-endpoint %q is not a URL with http:// for plain text or https:// for TLS, "+
 			"such as http://tempo:4317", o.Endpoint)
 	}

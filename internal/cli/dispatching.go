@@ -90,10 +90,12 @@ func (m *Meta) newFollower(client *api.Client, noLogs bool) *follower {
 	}
 }
 
-// follow waits for a started run, reporting as it goes, and returns the exit
-// code for the whole. An interrupt stops the run on the server; a server that
-// stays unreachable past the retries ends the follow, not the run.
+// follow waits for a started run, reporting what the job plugins warned of
+// and then the run as it goes, and returns the exit code for the whole. An
+// interrupt stops the run on the server; a server that stays unreachable
+// past the retries ends the follow, not the run.
 func (m *Meta) follow(ctx context.Context, client *api.Client, started *api.DispatchResponse, noLogs bool) int {
+	m.warnAll(started.Warnings)
 	m.Ui.Error(fmt.Sprintf("==> dispatch %s of %q", started.DispatchID, started.Job))
 
 	f := m.newFollower(client, noLogs)

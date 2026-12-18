@@ -4,13 +4,17 @@
 // Author: Alex Freidah
 //
 // Covers the fingerprint that decides whether registering a job again creates
-// a new version. Reformatting must not; a change to any value must. Also the
-// schedule a store keeps for a periodic block.
+// a new version. Reformatting must not; a change to any value or to a job
+// plugin's patch must. Also the schedule a store keeps for a periodic block.
 // -------------------------------------------------------------------------------
 
 package jobs
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"slices"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -27,8 +31,27 @@ const tidy = `job "ci" {
 func TestFingerprint_IgnoresFormatting(t *testing.T) {
 	messy := "job   \"ci\"   {\n      type=\"batch\"\n}\n"
 
-	if Fingerprint([]byte(tidy)) != Fingerprint([]byte(messy)) {
+	if Fingerprint([]byte(tidy), nil) != Fingerprint([]byte(messy), nil) {
 		t.Error("reformatting the same job changed its fingerprint")
+	}
+}
+
+// A plugin's patch is part of the fingerprint, and without one the
+// fingerprint is the formatted source's alone, as stored before patches were.
+func TestFingerprint_SeesPatches(t *testing.T) {
+	team := []Patch{{Plugin: "ci-rules", Ops: json.RawMessage(`[{"op":"add","path":"/meta","value":{"team":"ops"}}]`)}}
+	sum := sha256.Sum256([]byte(tidy))
+
+	if got := Fingerprint([]byte(tidy), nil); got != hex.EncodeToString(sum[:]) {
+		t.Errorf("Fingerprint without patches = %s, want the source's own %x", got, sum)
+	}
+
+	if Fingerprint([]byte(tidy), team) == Fingerprint([]byte(tidy), nil) {
+		t.Error("a patch did not change the fingerprint")
+	}
+
+	if Fingerprint([]byte(tidy), team) != Fingerprint([]byte(tidy), slices.Clone(team)) {
+		t.Error("the same patch changed the fingerprint")
 	}
 }
 
@@ -39,7 +62,7 @@ func TestFingerprint_SeesAChange(t *testing.T) {
 }
 `
 
-	if Fingerprint([]byte(tidy)) == Fingerprint([]byte(changed)) {
+	if Fingerprint([]byte(tidy), nil) == Fingerprint([]byte(changed), nil) {
 		t.Error("a changed job kept its fingerprint")
 	}
 }

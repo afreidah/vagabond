@@ -62,6 +62,7 @@ provider "gcp-cloud-run" {
 | `namespace` | namespace name | yes | no | [`namespace` block](#namespace-block) |
 | `token` | token name | yes | no | [`token` block](#token-block) |
 | `scheduling` | none | no | no | [`scheduling` block](#scheduling-block) |
+| `job_plugin` | plugin name | yes | no | [`job_plugin` block](#job_plugin-block) |
 
 Any other block or attribute at the top level is an error (`Unsupported block
 type`, `Unsupported argument`), reported with its line and column.
@@ -113,6 +114,7 @@ Merge rules:
 |---|---|
 | `provider` | Concatenated. The same name in two files is `Duplicate provider`. |
 | `namespace` | Concatenated. The same name in two files is `Duplicate namespace`. |
+| `job_plugin` | Concatenated in file order, which is the order plugins are called in. The same name in two files is `Duplicate job plugin`. |
 | `store` | At most one across all files. A second is `Duplicate store`. |
 | `server` | At most one across all files. A second is `Duplicate server`. |
 | `scheduling` | At most one across all files. A second is `Duplicate scheduling`. |
@@ -128,9 +130,9 @@ Configuration is read at startup only. `SIGINT` and `SIGTERM` stop the
 server; restart it to apply a change. Credentials are also resolved once at
 startup (see [`credentials` block](#credentials-block)).
 
-`SIGHUP` reads the [`tls`](#tls-block), [`agent_tls`](#agent_tls-block) and
-[`proxy`](#proxy-block) `tls` certificates and keys again, so a renewal needs
-no restart:
+`SIGHUP` reads the [`tls`](#tls-block), [`agent_tls`](#agent_tls-block),
+[`proxy`](#proxy-block) `tls` and every [`job_plugin`](#job_plugin-block)
+`tls` certificate and key again, so a renewal needs no restart:
 
 - Open connections keep their sessions; the next handshake presents the new
   pair.
@@ -142,7 +144,7 @@ no restart:
   is counted as the `certificates` upkeep task
   ([Telemetry](telemetry.md#upkeep)).
 - A `ca` is read at startup only.
-- A server with none of the three blocks does not catch `SIGHUP`, and the
+- A server with none of the four blocks does not catch `SIGHUP`, and the
   signal stops it.
 - Under Nomad, render the certificate and key with `change_mode = "signal"`
   and `change_signal = "SIGHUP"`.
@@ -915,6 +917,64 @@ unit or container.
 | `ca` missing, or holding no PEM certificate | `vault ca: loading the CA from <path>: ...`, exit 1 |
 | A malformed `VAULT_*` variable | `vault client for <address>: ...`, exit 1 |
 
+## `job_plugin` block
+
+One job plugin: a gRPC server outside Vagabond that a job passes through when
+it is registered, dispatched, run or planned, which may change the job or
+refuse it. The block says where the plugin listens and how it is called; the
+plugin says which hooks it takes. What a plugin is sent, what it answers and
+when it is called: [Job plugins](job-plugins.md).
+
+```hcl
+job_plugin "guardrails" {
+  address = "127.0.0.1:9000"
+}
+
+job_plugin "images" {
+  address         = "policy.internal:8443"
+  timeout         = "2s"
+  failure_policy  = "ignore"
+  skip_namespaces = ["ops"]
+
+  tls {
+    cert = "/etc/vagabond/tls/plugins.pem"
+    key  = "/etc/vagabond/tls/plugins-key.pem"
+    ca   = "/etc/vagabond/tls/policy-ca.pem"
+  }
+}
+```
+
+| Name | Type | Required | Default | Description |
+|---|---|---|---|---|
+| `address` | string | yes | none | `host:port` the plugin serves gRPC on |
+| `timeout` | duration | no | `"5s"` | How long each call may take, above zero |
+| `failure_policy` | string | no | `"fail"` | What a call that gets no usable answer does: `fail` refuses the submission with a 503, `ignore` skips the plugin with a warning |
+| `skip_namespaces` | list of strings | no | `[]` | Namespaces whose jobs are never sent to the plugin |
+| `tls` | block | unless `address` is loopback | plain text | The `cert` and `key` the server presents to the plugin, and the `ca` the plugin's certificate must chain to, the system trust store when unset |
+
+- Plugins are called in the order declared.
+- The label names the plugin in log lines, metrics, warnings and refusals, so
+  two plugins may not share one.
+- A plugin is sent every job submitted to the namespaces it covers, secret
+  metadata included, so only an address on this machine (`localhost`,
+  `127.0.0.0/8` or `::1`) may be called without `tls`. The plugin's
+  certificate must name the host in `address`.
+- The server connects at the first call, not at startup, so a plugin that is
+  down does not stop the server starting.
+- `SIGHUP` reads `cert` and `key` again ([Reloading](#reloading)).
+- `skip_namespaces` names that are not declared are not checked, and skip
+  nothing.
+
+| Condition | Diagnostic or startup error |
+|---|---|
+| `address` missing | `Missing required argument` |
+| `address` not a host and port | `Invalid job plugin address` |
+| `address` not on loopback, and no `tls` block | `Job plugin without TLS` |
+| Two plugins with one name | `Duplicate job plugin` |
+| `failure_policy` other than `fail` or `ignore` | `Unknown failure_policy` |
+| `timeout` that does not parse, or is not above zero | `Invalid timeout` |
+| A `tls` block whose files cannot be read | `job plugin "<name>" tls: ...`, exit 1 |
+
 ## `store` block
 
 The database holding jobs, dispatches, executions and quota usage. Schema,
@@ -992,7 +1052,7 @@ Configuration is decoded with the same HCL machinery job files use.
 
 - Problems are reported in two passes. Decoding and validation (syntax,
   unknown blocks, duplicates, server settings and its `vault` block, tiers,
-  pools, credential sources, namespace quotas, tokens) report every problem
+  pools, credential sources, namespace quotas, tokens, job plugins) report every problem
   at once; any error exits
   before a provider is
   built. Building then reports every provider's problems at once: `meta`
@@ -1067,6 +1127,11 @@ server {
     ca      = "/etc/vagabond/tls/vault-ca.pem"
     role    = "vagabond-workloads"
   }
+}
+
+# examples/job-plugins/guardrails, beside the server.
+job_plugin "guardrails" {
+  address = "127.0.0.1:9000"
 }
 
 store {

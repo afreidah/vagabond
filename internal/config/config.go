@@ -13,6 +13,7 @@ package config
 import (
 	"fmt"
 	"maps"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -41,6 +42,7 @@ type File struct {
 	Providers  []Provider       `hcl:"provider,block"`
 	Namespaces []Namespace      `hcl:"namespace,block"`
 	Tokens     []Token          `hcl:"token,block"`
+	JobPlugins []JobPluginBlock `hcl:"job_plugin,block"`
 	sources    map[string]*hcl.File
 }
 
@@ -120,9 +122,10 @@ func (p *ProxyBlock) Address() string {
 	return *p.Bind
 }
 
-// TLSBlock is one listener's TLS: the certificate and key the server presents,
-// and the CA its clients' certificates must chain to. The API verifies clients
-// only when CA is set; the agent listener always does, so agent_tls needs one.
+// TLSBlock is the certificate and key the server presents, and the CA the
+// other side's certificate must chain to: a listener's clients, or a job
+// plugin it calls. The API verifies clients only when CA is set; the agent
+// listener always does, so agent_tls needs one.
 type TLSBlock struct {
 	Cert string `hcl:"cert"`
 	Key  string `hcl:"key"`
@@ -300,6 +303,7 @@ func loadDir(dir string) (*File, hcl.Diagnostics) {
 		merged.Providers = append(merged.Providers, file.Providers...)
 		merged.Namespaces = append(merged.Namespaces, file.Namespaces...)
 		merged.Tokens = append(merged.Tokens, file.Tokens...)
+		merged.JobPlugins = append(merged.JobPlugins, file.JobPlugins...)
 
 		// A second singleton block is refused rather than chosen by file order
 		switch {
@@ -399,17 +403,14 @@ func (f *File) validate() hcl.Diagnostics {
 			"sets tiers to %q. Valid modes are %s.", mode, hclx.Join(job.TierModes()))))
 	}
 
-	seen := make(map[string]bool, len(f.Providers))
+	diags = append(diags, duplicates(f.Providers, func(p *Provider) string { return p.Name }, "Duplicate provider",
+		"Two providers are named %q. The name is what a job's provider list refers to, so it must identify one.")...)
+
+	providers := make(map[string]bool, len(f.Providers))
 
 	for i := range f.Providers {
 		p := &f.Providers[i]
-
-		if seen[p.Name] {
-			diags = append(diags, hclx.Error("Duplicate provider", fmt.Sprintf("Two providers are "+
-				"named %q. The name is what a job's provider list refers to, so it must identify one.", p.Name)))
-		}
-
-		seen[p.Name] = true
+		providers[p.Name] = true
 
 		diags = append(diags, p.validate()...)
 
@@ -420,7 +421,8 @@ func (f *File) validate() hcl.Diagnostics {
 		}
 	}
 
-	diags = append(diags, f.validateNamespaces(seen)...)
+	diags = append(diags, f.validateNamespaces(providers)...)
+	diags = append(diags, f.validateJobPlugins()...)
 
 	return append(diags, f.validateTokens()...)
 }
@@ -453,19 +455,21 @@ func (s *ServerBlock) validate() hcl.Diagnostics {
 			"must be at least 1.", *s.MaxLogMiB)))
 	}
 
-	diags = append(diags, positiveDuration("log_retention", s.LogRetention,
+	const owner = "The server block"
+
+	diags = append(diags, positiveDuration(owner, "log_retention", s.LogRetention,
 		"how long output is kept after its execution ends")...)
-	diags = append(diags, positiveDuration("execution_retention", s.ExecutionRetention,
+	diags = append(diags, positiveDuration(owner, "execution_retention", s.ExecutionRetention,
 		"how long a done dispatch and its executions are kept")...)
-	diags = append(diags, positiveDuration("event_retention", s.EventRetention,
+	diags = append(diags, positiveDuration(owner, "event_retention", s.EventRetention,
 		"how long an event is kept for a stream to resume from")...)
 
 	return append(diags, s.Vault.validate()...)
 }
 
-// positiveDuration reports the server setting key when it is set to d and d
-// does not parse or keeps nothing, saying it is what means.
-func positiveDuration(key string, d *job.Duration, means string) hcl.Diagnostics {
+// positiveDuration reports the setting key of owner when it is set to d and d
+// does not parse or is not above zero, saying it is what means.
+func positiveDuration(owner, key string, d *job.Duration, means string) hcl.Diagnostics {
 	if d == nil {
 		return nil
 	}
@@ -474,26 +478,37 @@ func positiveDuration(key string, d *job.Duration, means string) hcl.Diagnostics
 		return nil
 	}
 
-	return hcl.Diagnostics{hclx.Error("Invalid "+key, fmt.Sprintf("The server block sets %s to %q. "+
-		"It is %s, a duration above zero such as \"168h\".", key, *d, means))}
+	return hcl.Diagnostics{hclx.Error("Invalid "+key, fmt.Sprintf("%s sets %s to %q. "+
+		"It is %s, a duration above zero such as \"30s\" or \"168h\".", owner, key, *d, means))}
+}
+
+// duplicates reports each of blocks named as an earlier one is, as summary
+// with detail formatted around the name, for blocks whose name must be unique.
+func duplicates[T any](blocks []T, name func(*T) string, summary, detail string) hcl.Diagnostics {
+	var diags hcl.Diagnostics
+
+	seen := make(map[string]bool, len(blocks))
+
+	for i := range blocks {
+		n := name(&blocks[i])
+		if seen[n] {
+			diags = append(diags, hclx.Error(summary, fmt.Sprintf(detail, n)))
+		}
+
+		seen[n] = true
+	}
+
+	return diags
 }
 
 // validateNamespaces reports namespaces declared twice, and shares of
 // providers that do not exist or are declared twice.
 func (f *File) validateNamespaces(providers map[string]bool) hcl.Diagnostics {
-	var diags hcl.Diagnostics
-
-	seen := make(map[string]bool, len(f.Namespaces))
+	diags := duplicates(f.Namespaces, func(ns *Namespace) string { return ns.Name },
+		"Duplicate namespace", "Two namespaces are named %q.")
 
 	for i := range f.Namespaces {
 		ns := &f.Namespaces[i]
-
-		if seen[ns.Name] {
-			diags = append(diags, hclx.Error("Duplicate namespace", fmt.Sprintf("Two namespaces are named %q.", ns.Name)))
-		}
-
-		seen[ns.Name] = true
-
 		shares := make(map[string]bool, len(ns.Quotas))
 
 		for j := range ns.Quotas {
@@ -612,4 +627,22 @@ func poolSpecs(pools []PoolBlock) []quota.PoolSpec {
 	}
 
 	return specs
+}
+
+// Loopback reports whether addr, a host and port, only reaches this machine,
+// for a listener or a plugin that may go without TLS. An empty host is every
+// interface.
+func Loopback(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil || host == "" {
+		return false
+	}
+
+	if host == "localhost" {
+		return true
+	}
+
+	ip := net.ParseIP(host)
+
+	return ip != nil && ip.IsLoopback()
 }

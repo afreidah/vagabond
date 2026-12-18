@@ -198,6 +198,17 @@ func build(ctx context.Context, req *Request) (*http.Request, error) {
 	return httpReq, nil
 }
 
+// HTTPURL parses raw as an http or https URL naming a host, the only kind of
+// address a call can be sent to; anything else is false.
+func HTTPURL(raw string) (*url.URL, bool) {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return nil, false
+	}
+
+	return u, true
+}
+
 // Excerpt shows a refusal's body that matched none of its platform's error
 // shapes, cut short so a page of HTML cannot flood the error it goes into. The
 // cut falls between characters, so the excerpt stays valid UTF-8.

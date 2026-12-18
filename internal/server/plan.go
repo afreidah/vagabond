@@ -14,8 +14,8 @@ import (
 	"net/http"
 
 	"github.com/afreidah/vagabond/internal/api"
-	"github.com/afreidah/vagabond/internal/job"
 	"github.com/afreidah/vagabond/internal/scheduler"
+	"github.com/afreidah/vagabond/internal/submission"
 )
 
 // planJob answers with where each task of a job file or registered job would
@@ -27,13 +27,14 @@ func (s *Server) planJob(r *http.Request) (any, error) {
 		return nil, err
 	}
 
-	j, ns, err := s.planned(r, &req)
+	res, ns, err := s.planned(r, &req)
 	if err != nil {
 		return nil, err
 	}
 
+	j := res.Job
 	inputs := s.registry.Inputs(ns, s.ledger.Standing)
-	plan := api.Plan{Tasks: make([]api.TaskPlan, 0, len(j.Tasks))}
+	plan := api.Plan{Tasks: make([]api.TaskPlan, 0, len(j.Tasks)), Warnings: res.Warnings}
 
 	for i := range j.Tasks {
 		task := &j.Tasks[i]
@@ -55,20 +56,20 @@ func (s *Server) planJob(r *http.Request) (any, error) {
 }
 
 // planned loads the job a plan request names, from its Source or its registered
-// Name, and resolves the namespace it plans in.
-func (s *Server) planned(r *http.Request, req *api.PlanRequest) (*job.Job, string, error) {
+// Name, as the job plugins left it, and resolves the namespace it plans in.
+func (s *Server) planned(r *http.Request, req *api.PlanRequest) (*submission.Result, string, error) {
 	switch {
 	case req.Source != "" && req.Name != "":
 		return nil, "", badRequest(errors.New("a plan names a Source or a Name, not both"))
 
 	case req.Name != "":
-		j, origin, err := s.registered(r, req.Name, req.Meta)
+		res, origin, err := s.registered(r, submission.Plan, req.Name, req.Meta)
 
-		return j, origin.Namespace, err
+		return res, origin.Namespace, err
 
 	default:
-		j, origin, err := s.fromSource(r, req.Source, req.Meta)
+		res, origin, err := s.fromSource(r, submission.Plan, req.Source, req.Meta)
 
-		return j, origin.Namespace, err
+		return res, origin.Namespace, err
 	}
 }
