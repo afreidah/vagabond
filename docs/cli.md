@@ -2,7 +2,7 @@
 title: "Command Line Interface"
 linkTitle: "CLI"
 seoTitle: "CLI Reference: Commands and Flags"
-description: "Every vagabond command and flag: job, execution, dispatch, node and provider commands, the server and the agent, environment variables and exit codes."
+description: "Every vagabond command and flag: job, execution, dispatch, event, node, provider and system commands, the server and the agent, environment variables and exit codes."
 weight: 220
 ---
 
@@ -23,6 +23,7 @@ Usage: vagabond [-version] [-help] <command> [<args>]
 Available commands are:
     agent            Run the agent that executes workloads on this node
     dispatch         Interact with dispatches
+    event            Follow events
     execution        Interact with executions
     job              Interact with jobs
     node             Interact with agent nodes
@@ -48,6 +49,7 @@ Available commands are:
 | [`dispatch list`](#dispatch-list) | List recent dispatches | yes |
 | [`dispatch status`](#dispatch-status) | Show one dispatch and its executions | yes |
 | [`dispatch cancel`](#dispatch-cancel) | Cancel a running dispatch | yes |
+| [`event stream`](#event-stream) | Print events as they happen | yes |
 | [`node status`](#node-status) | List the connected agent nodes | yes |
 | [`node disable`](#node-disable-and-node-enable) | Stop new work going to a node | yes |
 | [`node enable`](#node-disable-and-node-enable) | Let new work go to a disabled node | yes |
@@ -109,8 +111,9 @@ these values:
 | `node disable`, `node enable`, `node drain` argument | Connected node names |
 | `execution status`, `execution logs` argument | The namespace's 20 most recent execution IDs |
 | `dispatch status`, `dispatch cancel` argument | The namespace's 20 most recent dispatch IDs |
-| `execution list -job`, `-provider` | Registered job names, provider names |
-| `execution list -state` | The execution states |
+| `execution list -job`, `-provider`; `dispatch list -job`; `event stream -job` | Registered job names, provider names |
+| `execution list -state`, `dispatch list -state` | The execution states, the dispatch states |
+| `event stream -topic` | `job`, `dispatch`, `execution`, `deployment` |
 | `-log-level` | `debug`, `info`, `warn`, `error` |
 | `-config`, `-containerd`, `-tls-ca`, `-tls-cert`, `-tls-key` | Files |
 | `-data-dir`, `-cni-path` | Directories |
@@ -1126,6 +1129,60 @@ $ vagabond dispatch cancel 01a27c5e-03ac-7b8d-a4ef-d60e49cc4d70
 Dispatch 01a27c5e-03ac-7b8d-a4ef-d60e49cc4d70 ended unanswered.
 ```
 
+## Event commands
+
+### `event stream`
+
+```text
+vagabond event stream [options]
+```
+
+Prints the namespace's events as they happen, one line each, until
+interrupted or the server shuts down: jobs registered, stopped and purged,
+runs started and ended, executions and deployments changing state. Events
+from every server sharing the store arrive in one order. What each topic
+writes, and how long events are kept, is in
+[Stream events](api.md#stream-events).
+
+| Flag | Default | Description |
+|---|---|---|
+| `-namespace <name>` | `$VAGABOND_NAMESPACE`, then `default` | Namespace |
+| `-topic <topics>` | every topic | Only these topics, comma-separated: `job`, `dispatch`, `execution`, `deployment` |
+| `-job <name>` | all jobs | Only the job's events |
+| `-index <n>` | from now on | Start after index `n`; `0` prints every event still kept |
+| `-json` | off | Print each event as a JSON object, as the API sends it |
+
+Each line is the index, time, topic, job, key, state and, for a failure, why.
+The key is the dispatch, execution or deployment ID, or the job's name.
+Indexes count every event in the store, so a filtered stream skips some.
+
+| Exit | Meaning |
+|---|---|
+| `0` | Interrupted, or the server shut down |
+| `1` | Unknown topic, an `-index` whose next events were collected, an argument, or server error |
+
+```shell
+$ vagabond event stream -topic dispatch,execution -job build
+4182  2026-12-17 14:02:41Z  dispatch  build  01a27c5e-03ac-7b8d-a4ef-d60e49cc4d70  running
+4183  2026-12-17 14:02:41Z  execution  build  01a27c5e-03b2-7e14-9c3a-5d8f1b2e4a60  pending
+4185  2026-12-17 14:02:42Z  execution  build  01a27c5e-03b2-7e14-9c3a-5d8f1b2e4a60  accepted
+4186  2026-12-17 14:03:09Z  execution  build  01a27c5e-03b2-7e14-9c3a-5d8f1b2e4a60  succeeded
+4187  2026-12-17 14:03:09Z  dispatch  build  01a27c5e-03ac-7b8d-a4ef-d60e49cc4d70  succeeded
+```
+
+A stream that was cut off resumes from the last index it printed:
+
+```shell
+$ vagabond event stream -index 4187
+```
+
+An index older than the server's `event_retention` is refused:
+
+```shell
+$ vagabond event stream -index 12
+Error: events after index 12 were collected; the oldest kept is 3071
+```
+
 ## Node commands
 
 ### `node status`
@@ -1380,20 +1437,22 @@ Has the server run its hourly garbage collection at once, in every
 namespace, under its configured retention. It deletes the output of
 executions that ended more than `log_retention` ago (7 days by default),
 then every dispatch done more than `execution_retention` ago (30 days by
-default), with its executions. A dispatch still running, or with an
-execution still releasing, is never deleted. Takes only the
+default), with its executions, then every event written more than
+`event_retention` ago (7 days by default). A dispatch still running, or with
+an execution still releasing, is never deleted. Takes only the
 [client flags](#connecting-to-the-server); on a server that declares tokens
 it needs a management token. See
 [Background services](background-services.md#garbage-collection).
 
-It prints how many executions lost their output, and how many dispatches
-and executions were deleted.
+It prints how many executions lost their output, and how many dispatches,
+executions and events were deleted.
 
 ```shell
 $ vagabond system gc
 Output deleted     = 12
 Dispatches deleted = 3
 Executions deleted = 4
+Events deleted     = 5120
 ```
 
 | Exit | Meaning |

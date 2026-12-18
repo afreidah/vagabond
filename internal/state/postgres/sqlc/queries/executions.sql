@@ -63,6 +63,9 @@ SELECT EXISTS (
 -- name: GetExecution :one
 SELECT * FROM executions WHERE id = @id;
 
+-- name: ExecutionState :many
+SELECT state FROM executions WHERE id = @id;
+
 -- name: ListDispatchExecutions :many
 -- Every execution of one dispatch, in the order they were created. created_at
 -- is the ID's millisecond, so the ID, a UUIDv7, orders a tie.

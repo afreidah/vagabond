@@ -224,6 +224,7 @@ func loggedHarness(t *testing.T, tel *telemetry.Telemetry, opts ...Option) *harn
 
 	s := New(reg, led, stores, tel, opts...)
 	s.followPoll = 10 * time.Millisecond
+	s.heartbeat = 50 * time.Millisecond
 
 	srv := httptest.NewServer(s.Handler())
 	t.Cleanup(srv.Close)
@@ -236,12 +237,13 @@ func loggedHarness(t *testing.T, tel *telemetry.Telemetry, opts ...Option) *harn
 	}
 }
 
-// memoryStores is a fresh in-memory store for each of a server's stores, for
-// a test to replace the one it fakes.
-func memoryStores() Stores {
-	return Stores{
-		Executions: memory.NewExecutions(), Jobs: memory.NewJobs(),
-		Disabled: memory.NewDisabled(), Deployments: memory.NewDeployments(),
+// memoryStores is a fresh in-memory store for each of a server's stores,
+// sharing one event log, for a test to replace the one it fakes.
+func memoryStores() *Stores {
+	mem := memory.NewStores()
+
+	return &Stores{
+		Executions: mem.Executions, Jobs: mem.Jobs, Disabled: mem.Disabled, Deployments: mem.Deployments, Events: mem.Events,
 	}
 }
 
@@ -250,14 +252,22 @@ func memoryStores() Stores {
 func (h *harness) openLogs(t *testing.T, id, query string) (int, *bufio.Reader) {
 	t.Helper()
 
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, h.url+"/v1/execution/"+id+"/logs?"+query, nil)
+	return h.open(t, "/v1/execution/"+id+"/logs?"+query)
+}
+
+// open requests a streamed response at path and returns the status and the
+// body, which is closed when the test ends.
+func (h *harness) open(t *testing.T, path string) (int, *bufio.Reader) {
+	t.Helper()
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, h.url+path, nil)
 	if err != nil {
 		t.Fatalf("request: %v", err)
 	}
 
 	resp, err := h.send(req)
 	if err != nil {
-		t.Fatalf("GET logs: %v", err)
+		t.Fatalf("GET %s: %v", path, err)
 	}
 
 	t.Cleanup(func() { _ = resp.Body.Close() })

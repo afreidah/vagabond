@@ -4,10 +4,9 @@
 // Author: Alex Freidah
 //
 // The words that only group subcommands: job, node, provider, execution,
-// dispatch and system. Each is
-// registered as a command so it carries a synopsis in the top-level listing.
-// Without one the library synthesises a placeholder, and help shows a bare word
-// that tells a reader nothing.
+// dispatch, event and system. Each is registered as a command so it carries a
+// synopsis in the top-level listing. Without one the library synthesises a
+// placeholder, and help shows a bare word that tells a reader nothing.
 // -------------------------------------------------------------------------------
 
 package cli
@@ -110,6 +109,19 @@ Usage: vagabond dispatch <subcommand> [options] [args]
   Cancel a running dispatch:
 
       $ vagabond dispatch cancel <id>
+
+  Please see the individual subcommand help for detailed usage information.
+`
+
+	eventHelp = `
+Usage: vagabond event <subcommand> [options] [args]
+
+  Follow what happens in a namespace as it happens: jobs registered and
+  stopped, runs started and ended, executions and deployments changing state.
+
+  Print every run's start and end:
+
+      $ vagabond event stream -topic dispatch
 
   Please see the individual subcommand help for detailed usage information.
 `

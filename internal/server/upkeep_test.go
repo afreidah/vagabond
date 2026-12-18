@@ -84,12 +84,13 @@ func TestReloadCertificates(t *testing.T) {
 }
 
 // POST /v1/system/gc collects at once under the server's retention and answers
-// with what it deleted: under an hour for output and a day for records, the
-// output of an execution that ended two hours ago, and a dispatch done two
-// days ago with its execution. Output that ended now stays.
+// with what it deleted: under an hour for output and a day for records and
+// events, the output of an execution that ended two hours ago, and a dispatch
+// done two days ago with its execution. Output that ended now, and the events
+// written now, stay.
 func TestSystemGC(t *testing.T) {
 	now := time.Now()
-	h := loggedHarness(t, nil, WithRetention(execution.Retention{Logs: time.Hour, Executions: 24 * time.Hour}))
+	h := loggedHarness(t, nil, WithRetention(execution.Retention{Logs: time.Hour, Executions: 24 * time.Hour, Events: 24 * time.Hour}))
 
 	old, oldLease := ended(t, h.executions, now.Add(-2*time.Hour), 0)
 	recent, recentLease := ended(t, h.executions, now, 0)

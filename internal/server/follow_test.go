@@ -390,8 +390,8 @@ func TestLogsResponse_StartsAt(t *testing.T) {
 	}
 }
 
-// A server stopping with a follow open ends it rather than waiting out its
-// shutdown timeout.
+// A server stopping with a follow and an event stream open ends both rather
+// than waiting out its shutdown timeout.
 func TestServeListener_ShutdownEndsFollows(t *testing.T) {
 	listener := testkit.Loopback(t)
 
@@ -407,7 +407,8 @@ func TestServeListener_ShutdownEndsFollows(t *testing.T) {
 	h := &harness{url: "http://" + listener.Addr().String(), box: box.(*plugin.FakeContainerProvider)}
 
 	exec := h.startSleepy(t)
-	stream, _ := h.firstLine(t, &exec, "follow=true")
+	follow, _ := h.firstLine(t, &exec, "follow=true")
+	_, stream := h.open(t, "/v1/event/stream")
 
 	cancel()
 
@@ -417,11 +418,13 @@ func TestServeListener_ShutdownEndsFollows(t *testing.T) {
 			t.Errorf("ServeListener() = %v", err)
 		}
 	case <-time.After(shutdownTimeout / 2):
-		t.Fatal("the server waited on the open follow")
+		t.Fatal("the server waited on an open stream")
 	}
 
-	if _, err := io.ReadAll(stream); err != nil {
-		t.Errorf("the follow ended with %v, want a closed stream", err)
+	for name, r := range map[string]*bufio.Reader{"follow": follow, "event stream": stream} {
+		if _, err := io.ReadAll(r); err != nil {
+			t.Errorf("the %s ended with %v, want a closed stream", name, err)
+		}
 	}
 }
 

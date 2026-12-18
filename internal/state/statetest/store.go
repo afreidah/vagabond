@@ -84,7 +84,11 @@ func newID(t *testing.T) execution.ID {
 
 // dispatched records a running dispatch leased to owner under its first epoch
 // until leaseUntil, after each of changes, and returns it.
-func dispatched(t *testing.T, s Store, leaseUntil time.Time, changes ...func(*execution.Dispatch)) *execution.Dispatch {
+func dispatched(
+	t *testing.T, s interface {
+		CreateDispatch(ctx context.Context, d *execution.Dispatch) error
+	}, leaseUntil time.Time, changes ...func(*execution.Dispatch),
+) *execution.Dispatch {
 	t.Helper()
 
 	now := time.Now().UTC().Truncate(time.Microsecond)
@@ -115,7 +119,9 @@ func dispatched(t *testing.T, s Store, leaseUntil time.Time, changes ...func(*ex
 // recorded records an execution of d under d's lease, ended at ended when
 // that is set and running otherwise, after each of changes, and returns it.
 func recorded(
-	t *testing.T, s Store, d *execution.Dispatch, ended time.Time, changes ...func(*execution.Record),
+	t *testing.T, s interface {
+		Create(ctx context.Context, r *execution.Record, lease execution.Lease) error
+	}, d *execution.Dispatch, ended time.Time, changes ...func(*execution.Record),
 ) *execution.Record {
 	t.Helper()
 

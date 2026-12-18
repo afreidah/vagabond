@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -107,6 +108,17 @@ func serveTLS(t *testing.T, cfg string, ca *tlstest.CA) *testServer {
 		t.Fatalf("Server() = %v", err)
 	}
 
+	address, _ := listen(t, srv, tlsConfig)
+
+	return &testServer{address: "https://" + address, registry: reg, srv: srv}
+}
+
+// listen serves srv on a loopback port, over TLS when tlsConfig is set, and
+// returns its address and a stop that shuts it down and waits, which also
+// runs when the test ends.
+func listen(t *testing.T, srv *server.Server, tlsConfig *tls.Config) (string, func()) {
+	t.Helper()
+
 	listener := testkit.Loopback(t)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -114,12 +126,13 @@ func serveTLS(t *testing.T, cfg string, ca *tlstest.CA) *testServer {
 
 	go func() { done <- srv.ServeListener(ctx, listener, tlsConfig) }()
 
-	t.Cleanup(func() {
+	stop := sync.OnceFunc(func() {
 		cancel()
 		<-done
 	})
+	t.Cleanup(stop)
 
-	return &testServer{address: "https://" + listener.Addr().String(), registry: reg, srv: srv}
+	return listener.Addr().String(), stop
 }
 
 // devFixture builds the providers cfg configures and a server over them with

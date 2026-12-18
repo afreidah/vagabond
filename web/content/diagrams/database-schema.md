@@ -5,7 +5,7 @@ description: "Interactive map of the Postgres store's tables and how they relate
 weight: 11
 ---
 
-The tables of the Postgres store. CockroachDB runs the same migrations against the same schema; fifteen of them run outside a transaction so CockroachDB applies each schema change on its own, and `execution_logs.data` reads back as `BYTES` there. Under `-dev` in-memory stores replace the database and none of these tables exist. **Hover over any table** for column details and usage context.
+The tables of the Postgres store. CockroachDB runs the same migrations against the same schema; sixteen of them run outside a transaction so CockroachDB applies each schema change on its own, and `execution_logs.data` reads back as `BYTES` there. Under `-dev` in-memory stores replace the database and none of these tables exist. **Hover over any table** for column details and usage context.
 
 {{< diagram >}}
 
@@ -15,7 +15,7 @@ window.vagabondDiagram = {
   // columns, keys and indexes are in its hover panel.
   roles: {
     registry: 'storage', runs: 'entry', ledger: 'filter', operators: 'decision', identity: 'process', schema: 'background',
-    services: 'success',
+    services: 'success', events: 'background',
   },
 
   source: [
@@ -43,6 +43,10 @@ window.vagabondDiagram = {
     '    subgraph IDENTITY [Workload identity]',
     '        signing_keys[signing_keys]:::identity',
     '    end',
+    '    subgraph EVENTS [Event log]',
+    '        events[events]:::events',
+    '        event_head[event_head]:::events',
+    '    end',
     '    subgraph SCHEMA [Migrations]',
     '        goose_db_version[goose_db_version]:::schema',
     '    end',
@@ -57,7 +61,8 @@ window.vagabondDiagram = {
     '    jobs -.->|namespace, job| dispatches',
     '    jobs -.->|namespace, job| executions',
     '    executions -->|execution_id| quota_reservations',
-    '    quota_reservations -->|namespace, provider, pool, period| quota_usage'
+    '    quota_reservations -->|namespace, provider, pool, period| quota_usage',
+    '    event_head -->|head, the newest idx| events'
   ].join('\n'),
 
   info: {
@@ -168,7 +173,7 @@ window.vagabondDiagram = {
         '<tr><td>timeout_ms</td><td>BIGINT</td><td>Declared timeout, what an execution that never answered is charged for. DEFAULT 0, the value on rows from before migration 10</td></tr></table>' +
         '<div class="dg-idx"><b>Indexes:</b> PK on id &bull; executions_job (namespace, job, created_at) for the job\'s newest executions &bull; executions_dispatch (dispatch_id, created_at), which ListDispatchExecutions reads oldest first</div>' +
         '<p>Used by: the dispatcher (CreateExecution after the quota reservation and before Submit, where a failure means nothing is submitted) &bull; execution runners (SaveExecution at every step, retried until the store takes it: each state change, the result with <code>logs_at</code> once the output is stored, then <code>released_at</code>; <a href="../task-path/">task path</a>, <a href="../execution-states/">execution states</a>) &bull; resume (ListDispatchExecutions on a claimed dispatch, restoring a runner for every row not yet terminal, collected and released) &bull; the API (GetExecution for <code>GET /v1/execution/{id}</code>, where its stored logs begin, and a cancel; ListExecutions, the newest 20 narrowed by job, for <code>GET /v1/job/{name}</code> and narrowed by job, state and provider for <code>GET /v1/executions</code>; ListDispatchExecutions for <code>GET /v1/dispatch/{id}</code>) &bull; the <a href="../background-services/">reservation reaper</a> (GetExecution, to find reservations with no record) &bull; <a href="../live-output/">live output</a> (GetExecution every second, to see the execution end) &bull; <a href="../background-services/">garbage collection</a> (CollectDispatches deletes a dispatch&rsquo;s rows with it, through <code>executions_dispatch</code>, <code>execution_retention</code> after the dispatch is done). See <a href="../../docs/database/#executions">Database</a>.</p>' +
-        '<p class="dg-metric">Key queries: CreateExecution and SaveExecution (each applied only under the dispatch\'s lease; zero rows is ErrStale), HoldsExecution, GetExecution, ListDispatchExecutions, ListExecutions</p>'
+        '<p class="dg-metric">Key queries: CreateExecution and SaveExecution (each applied only under the dispatch\'s lease; zero rows is ErrStale), ExecutionState (read before each save, so a change of state writes an event), HoldsExecution, GetExecution, ListDispatchExecutions, ListExecutions</p>'
     },
     execution_logs: {
       title: 'execution_logs',
@@ -185,7 +190,7 @@ window.vagabondDiagram = {
     deployments: {
       title: 'deployments',
       badge: 'services', badgeText: 'services',
-      body: '<p>One row per version of a service job on one provider: where it stands, and where the platform serves it. The deployer inserts a row before asking the platform to deploy, and deletes it once the platform no longer holds the deployment, so the table holds only what is deploying, ready, failed or being removed. A service&rsquo;s instances on an agent pool have no rows; their nodes report them. Every write is a single statement outside a transaction.</p>' +
+      body: '<p>One row per version of a service job on one provider: where it stands, and where the platform serves it. The deployer inserts a row before asking the platform to deploy, and deletes it once the platform no longer holds the deployment, so the table holds only what is deploying, ready, failed or being removed. A service&rsquo;s instances on an agent pool have no rows; their nodes report them. Every write is one statement in a serializable transaction, which also writes the <code>events</code> row for a new row, a change of state, or a delete.</p>' +
         '<table class="dg-cols"><tr><th>Column</th><th>Type</th><th>Notes</th></tr>' +
         '<tr><td class="pk">id</td><td>TEXT</td><td>PRIMARY KEY; UUIDv7, the deployment&rsquo;s name on the platform</td></tr>' +
         '<tr><td>namespace</td><td>TEXT</td><td>UNIQUE (composite); namespace of the service job</td></tr>' +
@@ -260,17 +265,47 @@ window.vagabondDiagram = {
         '<p>Used by: ListSigningKeys, which every server runs at startup and every 10 minutes, keeping the keys to sign with and to publish at <code>/.well-known/jwks.json</code> &bull; SigningKeySince and InsertSigningKey, in one serializable transaction, when the newest key is older than 30 days, so servers rotating together insert one &bull; DeleteSigningKey, for every key older than the newest key more than a day old; deleting one already gone is not an error. See <a href="../../docs/database/#signing_keys">Database</a>.</p>' +
         '<p class="dg-metric">Key queries: ListSigningKeys, SigningKeySince, InsertSigningKey, DeleteSigningKey</p>'
     },
+    events: {
+      title: 'events',
+      badge: 'events', badgeText: 'event log',
+      body: '<p>One row per change an <a href="../../docs/api/#stream-events">event stream</a> sends: a job registered as a new version, stopped or purged; a dispatch started or ended; an execution created or changing state; a deployment created, changing state or deleted. The transaction that makes the change writes the row as its last statement, numbered from <code>event_head</code>, so indexes follow commit order without gaps. <code>key</code> holds a job&rsquo;s name or a dispatch, execution or deployment ID by <code>topic</code>, so no join is drawn.</p>' +
+        '<table class="dg-cols"><tr><th>Column</th><th>Type</th><th>Notes</th></tr>' +
+        '<tr><td class="pk">idx</td><td>BIGINT</td><td>PRIMARY KEY; from 1, across every namespace</td></tr>' +
+        '<tr><td>created_at</td><td>TIMESTAMPTZ</td><td>The database&rsquo;s <code>now()</code> in the writing transaction</td></tr>' +
+        '<tr><td>topic</td><td>TEXT</td><td><code>job</code>, <code>dispatch</code>, <code>execution</code>, <code>deployment</code></td></tr>' +
+        '<tr><td>namespace</td><td>TEXT</td><td>Namespace of the job</td></tr>' +
+        '<tr><td>job</td><td>TEXT</td><td>Job name</td></tr>' +
+        '<tr><td>job_version</td><td>BIGINT</td><td>Version the change belongs to; 0 for a run of a job file</td></tr>' +
+        '<tr><td>key</td><td>TEXT</td><td>The job&rsquo;s name, or the dispatch, execution or deployment ID</td></tr>' +
+        '<tr><td>provider</td><td>TEXT</td><td>Where an execution ran or a deployment is; <code>\'\'</code> for jobs and dispatches</td></tr>' +
+        '<tr><td>state</td><td>TEXT</td><td>The state reached: a record&rsquo;s state, or <code>registered</code>, <code>stopped</code>, <code>purged</code>, <code>removed</code></td></tr>' +
+        '<tr><td>detail</td><td>TEXT</td><td>Why a dispatch, execution or deployment failed; <code>\'\'</code> otherwise</td></tr></table>' +
+        '<div class="dg-idx"><b>Indexes:</b> PK on idx, which serves the stream&rsquo;s read from an index on &bull; events_created_at (created_at), for the newest row past <code>event_retention</code></div>' +
+        '<p>Used by: every store write that changes a job, dispatch, execution or deployment (InsertEvent, after AdvanceEventHead) &bull; the API (EventBounds and ListEvents in one transaction, every second for each open <code>GET /v1/event/stream</code>, up to 1000 rows a read) &bull; <a href="../background-services/">garbage collection</a> (PruneEvents every hour and on <code>POST /v1/system/gc</code>: every row up to the newest written over <code>event_retention</code> ago, so what is kept has no gap). See <a href="../../docs/database/#events-and-event_head">Database</a>.</p>' +
+        '<p class="dg-metric">Key queries: InsertEvent, ListEvents, EventBounds, PruneEvents</p>'
+    },
+    event_head: {
+      title: 'event_head',
+      badge: 'events', badgeText: 'event log',
+      body: '<p>One row: the index of the newest event written. Every transaction that writes events adds their number to it, creating the row on the first, and numbers them up to the new head. All such transactions update this one row, so each waits for the one before to commit, which is what keeps indexes in commit order without gaps; a sequence hands out numbers before commit and loses them on rollback.</p>' +
+        '<table class="dg-cols"><tr><th>Column</th><th>Type</th><th>Notes</th></tr>' +
+        '<tr><td class="pk">one</td><td>BOOLEAN</td><td>PRIMARY KEY; DEFAULT TRUE, CHECK (one), so the table holds one row</td></tr>' +
+        '<tr><td>head</td><td>BIGINT</td><td>The newest index written; never goes back, as garbage collection deletes events and leaves it</td></tr></table>' +
+        '<div class="dg-idx"><b>Indexes:</b> PK on one</div>' +
+        '<p>Used by: AdvanceEventHead (<code>INSERT ... ON CONFLICT DO UPDATE ... RETURNING head</code>) in every transaction that writes events &bull; EventBounds, which reads the head with the oldest <code>events.idx</code> kept, 0 before any event, so a stream knows how far it read and whether the events after its index are still kept.</p>' +
+        '<p class="dg-metric">Key queries: AdvanceEventHead, EventBounds</p>'
+    },
     goose_db_version: {
       title: 'goose_db_version',
       badge: 'schema', badgeText: 'migrations',
       body: '<p>goose\'s record of applied migrations. goose creates it on the first migrate; no migration defines it, and its layout is the goose v3.29 Postgres dialect\'s.</p>' +
         '<table class="dg-cols"><tr><th>Column</th><th>Type</th><th>Notes</th></tr>' +
         '<tr><td class="pk">id</td><td>INTEGER</td><td>PRIMARY KEY, GENERATED BY DEFAULT AS IDENTITY</td></tr>' +
-        '<tr><td>version_id</td><td>BIGINT</td><td>Migration number, 1 to 18 in this release</td></tr>' +
+        '<tr><td>version_id</td><td>BIGINT</td><td>Migration number, 1 to 19 in this release</td></tr>' +
         '<tr><td>is_applied</td><td>BOOLEAN</td><td>Whether the migration is applied</td></tr>' +
         '<tr><td>tstamp</td><td>TIMESTAMP</td><td>DEFAULT now(); no time zone</td></tr></table>' +
         '<div class="dg-idx"><b>Indexes:</b> PK on id</div>' +
-        '<p>Used by: <code>Store.Migrate</code> (goose applies the embedded migrations not yet recorded, at every server start, over a <code>database/sql</code> connection opened for it) &bull; <code>Store.VerifySchema</code> (reads <code>MAX(version_id)</code> where <code>is_applied</code> and requires it to equal <code>SchemaVersion</code>, 18; lower means a migration failed partway, higher means the binary is older than the database, and either stops the server from starting). See <a href="../../docs/database/#migrations">Migrations</a>.</p>'
+        '<p>Used by: <code>Store.Migrate</code> (goose applies the embedded migrations not yet recorded, at every server start, over a <code>database/sql</code> connection opened for it) &bull; <code>Store.VerifySchema</code> (reads <code>MAX(version_id)</code> where <code>is_applied</code> and requires it to equal <code>SchemaVersion</code>, 19; lower means a migration failed partway, higher means the binary is older than the database, and either stops the server from starting). See <a href="../../docs/database/#migrations">Migrations</a>.</p>'
     }
   }
 };
@@ -286,9 +321,9 @@ window.vagabondDiagram = {
 | <span class="dg-swatch dg-filter"></span> | Quota ledger |
 | <span class="dg-swatch dg-decision"></span> | Operator switches |
 | <span class="dg-swatch dg-process"></span> | Workload identity |
-| <span class="dg-swatch dg-background"></span> | Migrations |
+| <span class="dg-swatch dg-background"></span> | Event log, migrations |
 
-An arrow joins two tables on the columns in its label, from the table that holds the key to the one that carries it. The schema has no foreign keys, so nothing enforces these joins. The dotted arrows are the job status read, which goes from a job straight to its most recent dispatches and executions. The arrow from `quota_reservations` to `quota_usage` is settlement, which moves a reservation's amounts into the counter with the same key. In a table's hover panel, every column is `NOT NULL` unless its notes say nullable, and a column holding another table's key has no constraint behind it.
+An arrow joins two tables on the columns in its label, from the table that holds the key to the one that carries it. The schema has no foreign keys, so nothing enforces these joins. The dotted arrows are the job status read, which goes from a job straight to its most recent dispatches and executions. The arrow from `quota_reservations` to `quota_usage` is settlement, which moves a reservation's amounts into the counter with the same key. The arrow from `event_head` to `events` is numbering: each event's `idx` is taken from the head as it advances. In a table's hover panel, every column is `NOT NULL` unless its notes say nullable, and a column holding another table's key has no constraint behind it.
 
 ### Table Summary
 
@@ -305,6 +340,8 @@ An arrow joins two tables on the columns in its label, from the table that holds
 | **quota_usage** | Settled usage per pool per period | `(namespace, provider, pool, period)` |
 | **disabled** | Providers and agent nodes an operator turned off with `provider disable`, `node disable` or `node drain`, with when, by whom, and a drain's deadline | `(kind, name)` |
 | **signing_keys** | The private keys every server signs task identity tokens with | `id` |
+| **events** | One row per change an event stream sends, for `event_retention` | `idx` |
+| **event_head** | One row: the index of the newest event written | `one` |
 | **goose_db_version** | Applied migrations, written by goose | `id` |
 
 ### Schema Migrations
@@ -329,3 +366,4 @@ An arrow joins two tables on the columns in its label, from the table that holds
 | `00016_dispatch_and_reaper_indexes` | Indexes `executions_dispatch` and `quota_reservations_created`. Outside a transaction |
 | `00017_disabled` | `disabled_providers` renamed `disabled`, with `kind` (`'provider'` for existing rows) and `drain_deadline`; primary key `(kind, name)`. Outside a transaction |
 | `00018_deployments` | `jobs.service` (`FALSE` for existing rows); `deployments`, empty, unique on `(namespace, job, version, provider)`. Outside a transaction |
+| `00019_events` | `events` and its index `events_created_at`; `event_head`, empty until the first event is written. Outside a transaction |

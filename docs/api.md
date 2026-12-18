@@ -172,6 +172,7 @@ What happens to dispatches already running: [dispatch](dispatch.md).
 | `GET` | `/v1/execution/{id}` | read | [Read an execution](#read-an-execution) |
 | `GET` | `/v1/execution/{id}/logs` | read | [Read execution logs](#read-execution-logs) |
 | `DELETE` | `/v1/execution/{id}` | write | [Cancel an execution](#cancel-an-execution) |
+| `GET` | `/v1/event/stream` | read | [Stream events](#stream-events) |
 | `GET` | `/v1/nodes` | any token | [List nodes](#list-nodes) |
 | `POST` | `/v1/node/{name}/disable` | management | [Disable a node](#disable-and-enable-a-node) |
 | `POST` | `/v1/node/{name}/enable` | management | [Enable a node](#disable-and-enable-a-node) |
@@ -1024,6 +1025,91 @@ curl -s 'http://127.0.0.1:4747/v1/execution/0192a4c8-8a01-7c55-a1b2-c3d4e5f60718
 curl -s -X DELETE http://127.0.0.1:4747/v1/execution/0192a4c8-8a01-7c55-a1b2-c3d4e5f60718
 ```
 
+## Events
+
+### Stream events
+
+`GET /v1/event/stream`
+
+The namespace's events as the store writes them, as newline-delimited JSON
+(`application/x-ndjson`), one object per line, until the client disconnects or
+the server begins shutting down. Each change below writes one event in the
+same transaction as the change itself:
+
+| Topic | Key | Written when | State |
+|---|---|---|---|
+| `job` | The job's name | A register that makes a new version; a stop; a purge | `registered`, `stopped`, `purged` |
+| `dispatch` | Dispatch ID | A run starts; it ends | `running`; then `succeeded`, `failed` or `unanswered` |
+| `execution` | Execution ID | An execution is created; its state changes | `pending`, then each state it reaches; see [Execution object](#execution-object) |
+| `deployment` | Deployment ID | A deployment is created; its state changes; it is deleted | `deploying`, `ready`, `failed`, `removing`; `removed` once deleted |
+
+A register of unchanged source, and a save that only moves an execution's
+output or billing along, write nothing.
+
+| Parameter | In | Default | Description |
+|---|---|---|---|
+| `namespace` | query | `default` | See [Namespaces](#namespaces) |
+| `topic` | query | Every topic | Only these topics, comma-separated |
+| `job` | query | Every job | Only the job's events |
+| `index` | query | The head | Send the events after this index; `0` sends every event still kept. Without it, only events written after the request |
+
+**Event object:**
+
+| Field | Description |
+|---|---|
+| `Index` | Position in the store's one sequence of events, across every namespace, from 1 |
+| `Time` | When the store wrote it, UTC |
+| `Topic` | `job`, `dispatch`, `execution` or `deployment` |
+| `Namespace`, `Job`, `JobVersion` | What the event belongs to. A run of a job file has version 0 |
+| `Key` | The dispatch, execution or deployment ID, or the job's name |
+| `Provider` | Where an execution ran or a deployment is; omitted for jobs and dispatches |
+| `State` | The state reached |
+| `Detail` | Why a dispatch, execution or deployment failed; omitted otherwise |
+
+```json
+{"Index":4182,"Time":"2026-12-17T14:03:09.52Z","Topic":"dispatch","Namespace":"default","Job":"build","JobVersion":3,"Key":"01a27c5e-03ac-7b8d-a4ef-d60e49cc4d70","State":"succeeded"}
+```
+
+**Order.** Indexes follow the order the store committed the changes, without
+gaps: each transaction that writes events advances one counter row, so the
+next waits for it to commit. Every server reads the same table, so a stream on
+any server sends what every server wrote, in the same order. A stream skips
+the indexes of events it does not pick, other namespaces' included.
+
+**Delivery.**
+
+- The server reads the table every second, up to 1000 events at a time. A
+  client behind catches up in reads of 1000, without the wait between them.
+- A stream that has sent nothing for 10 seconds sends `{}`, so a proxy that
+  closes idle connections leaves it open. A client skips a line with no
+  `Index`.
+- A read that fails while the stream is open is tried again a second later.
+- To resume after a disconnect, ask again with `index` set to the last `Index`
+  received. Nothing still kept is missed.
+
+**Retention.** Garbage collection deletes events older than `event_retention`
+(7 days by default), oldest first; see
+[Background services](background-services.md#garbage-collection). A request
+whose `index` is before the oldest event kept is refused with 410, since the
+events after it are gone. A stream that falls that far behind while open
+ends, and asking again is refused the same way. Ask again without `index`, or
+with `index=0` for everything still kept.
+
+Errors are answered before the stream begins:
+
+| Status | Cause |
+|---|---|
+| 400 | `unknown topic "<topic>": valid topics are job, dispatch, execution, deployment`; `index "<value>" is not a whole number of at least zero` |
+| 403 | The token cannot read the namespace |
+| 410 | `events after index <n> were collected; the oldest kept is <m>` |
+| 503 | Store unreachable |
+
+```bash
+curl -sN http://127.0.0.1:4747/v1/event/stream
+curl -sN 'http://127.0.0.1:4747/v1/event/stream?topic=dispatch,execution&job=build'
+curl -sN 'http://127.0.0.1:4747/v1/event/stream?index=4182'
+```
+
 ## Nodes
 
 ### List nodes
@@ -1298,19 +1384,20 @@ Runs the server's hourly garbage collection at once, in every namespace,
 under its configured retention: deletes the output of executions that ended
 more than `log_retention` ago, then every dispatch done more than
 `execution_retention` ago, with its executions and any output they still
-have. A dispatch still running, or with an execution still releasing, is
-never deleted. See
+have, then every event written more than `event_retention` ago. A dispatch
+still running, or with an execution still releasing, is never deleted. See
 [Background services](background-services.md#garbage-collection).
 
-No body. Response: how many executions lost their output (`Logs`), and how
-many dispatches were deleted (`Dispatches`) with how many executions
-(`Executions`).
+No body. Response: how many executions lost their output (`Logs`), how many
+dispatches were deleted (`Dispatches`) with how many executions
+(`Executions`), and how many events were deleted (`Events`).
 
 ```json
 {
   "Logs": 12,
   "Dispatches": 3,
-  "Executions": 4
+  "Executions": 4,
+  "Events": 5120
 }
 ```
 
@@ -1320,7 +1407,7 @@ many dispatches were deleted (`Dispatches`) with how many executions
 | 503 | The store is unreachable; nothing was deleted |
 
 A pass that deleted anything is logged at `info` as
-`collected old executions`, with the three counts.
+`collected old executions`, with the four counts.
 
 ```bash
 curl -s -X POST http://127.0.0.1:4747/v1/system/gc
@@ -1454,7 +1541,7 @@ The namespace checked:
 
 | Route | Namespace |
 |---|---|
-| Job routes and `GET /v1/executions` | The one the request resolves to; see [Namespaces](#namespaces) |
+| Job routes, `GET /v1/dispatches`, `GET /v1/executions` and `GET /v1/event/stream` | The one the request resolves to; see [Namespaces](#namespaces) |
 | `GET` and `DELETE /v1/dispatch/{id}` | The dispatch's |
 | `GET` and `DELETE /v1/execution/{id}`, `GET /v1/execution/{id}/logs` | The execution's |
 
@@ -1670,10 +1757,12 @@ client retries: a connection failure, or one of those four statuses.
 | `Register(ctx, namespace, source)` | `POST /v1/jobs` |
 | `Jobs(ctx, namespace)` | `GET /v1/jobs` |
 | `JobStatus(ctx, namespace, name)` | `GET /v1/job/{name}` |
-| `StopJob(ctx, namespace, name)` | `DELETE /v1/job/{name}` |
+| `JobSource(ctx, namespace, name, version)` | `GET /v1/job/{name}/source`; `version` 0 is not sent |
+| `StopJob(ctx, namespace, name, purge)` | `DELETE /v1/job/{name}`, with `?purge=true` when `purge` is set |
 | `Dispatch(ctx, namespace, name, meta)` | `POST /v1/job/{name}/dispatch` |
 | `Run(ctx, namespace, source, meta)` | `POST /v1/jobs/run` |
 | `Plan(ctx, namespace, PlanRequest)` | `POST /v1/jobs/plan` |
+| `ListDispatches(ctx, namespace, DispatchFilter)` | `GET /v1/dispatches`; a filter field left empty, or `Limit` 0, is not sent |
 | `DispatchStatus(ctx, id)` | `GET /v1/dispatch/{id}` |
 | `CancelDispatch(ctx, id)` | `DELETE /v1/dispatch/{id}` |
 | `ListExecutions(ctx, namespace, ExecutionFilter)` | `GET /v1/executions`; a filter field left empty, or `Limit` 0, is not sent |
@@ -1681,6 +1770,7 @@ client retries: a connection failure, or one of those four statuses.
 | `Logs(ctx, id, offset, w)` | `GET /v1/execution/{id}/logs?offset=`, copied to `w`, an `api.LogWriter` told through `StartsAt` where the body begins when that is past `offset` |
 | `FollowLogs(ctx, id, offset, w)` | `GET /v1/execution/{id}/logs?follow=true&offset=`, copied to `w` as `Logs` does until the server ends the response. An error means it broke |
 | `Cancel(ctx, id)` | `DELETE /v1/execution/{id}` |
+| `Events(ctx, namespace, EventFilter, each)` | `GET /v1/event/stream`, each event handed to `each` until the server ends the stream, `ctx` ends, or `each` returns an error. `Index` below 0 sends no `?index=`, starting at the head. Heartbeats are skipped |
 | `Nodes(ctx)` | `GET /v1/nodes` |
 | `DisableNode(ctx, name)` | `POST /v1/node/{name}/disable` |
 | `EnableNode(ctx, name)` | `POST /v1/node/{name}/enable` |
@@ -1688,6 +1778,7 @@ client retries: a connection failure, or one of those four statuses.
 | `Providers(ctx)` | `GET /v1/providers` |
 | `DisableProvider(ctx, name)` | `POST /v1/provider/{name}/disable` |
 | `EnableProvider(ctx, name)` | `POST /v1/provider/{name}/enable` |
+| `CollectGarbage(ctx)` | `POST /v1/system/gc` |
 | `Health(ctx)` | `GET /v1/health` |
 | `Address()` | The server's address, as the client parsed it |
 

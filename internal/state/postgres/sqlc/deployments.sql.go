@@ -10,10 +10,11 @@ import (
 	"time"
 )
 
-const changeDeployment = `-- name: ChangeDeployment :execrows
+const changeDeployment = `-- name: ChangeDeployment :many
 UPDATE deployments
 SET state = $1, endpoint = $2, detail = $3, updated_at = $4
 WHERE id = $5 AND state = $6
+RETURNING id, namespace, job, version, provider, state, endpoint, detail, created_at, updated_at
 `
 
 type ChangeDeploymentParams struct {
@@ -25,8 +26,8 @@ type ChangeDeploymentParams struct {
 	FromState string
 }
 
-func (q *Queries) ChangeDeployment(ctx context.Context, arg ChangeDeploymentParams) (int64, error) {
-	result, err := q.db.Exec(ctx, changeDeployment,
+func (q *Queries) ChangeDeployment(ctx context.Context, arg ChangeDeploymentParams) ([]Deployment, error) {
+	rows, err := q.db.Query(ctx, changeDeployment,
 		arg.ToState,
 		arg.Endpoint,
 		arg.Detail,
@@ -35,9 +36,32 @@ func (q *Queries) ChangeDeployment(ctx context.Context, arg ChangeDeploymentPara
 		arg.FromState,
 	)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return result.RowsAffected(), nil
+	defer rows.Close()
+	items := []Deployment{}
+	for rows.Next() {
+		var i Deployment
+		if err := rows.Scan(
+			&i.ID,
+			&i.Namespace,
+			&i.Job,
+			&i.Version,
+			&i.Provider,
+			&i.State,
+			&i.Endpoint,
+			&i.Detail,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const createDeployment = `-- name: CreateDeployment :one
@@ -91,14 +115,41 @@ func (q *Queries) CreateDeployment(ctx context.Context, arg CreateDeploymentPara
 	return i, err
 }
 
-const deleteDeployment = `-- name: DeleteDeployment :exec
+const deleteDeployment = `-- name: DeleteDeployment :many
 DELETE FROM deployments
 WHERE id = $1
+RETURNING id, namespace, job, version, provider, state, endpoint, detail, created_at, updated_at
 `
 
-func (q *Queries) DeleteDeployment(ctx context.Context, id string) error {
-	_, err := q.db.Exec(ctx, deleteDeployment, id)
-	return err
+func (q *Queries) DeleteDeployment(ctx context.Context, id string) ([]Deployment, error) {
+	rows, err := q.db.Query(ctx, deleteDeployment, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Deployment{}
+	for rows.Next() {
+		var i Deployment
+		if err := rows.Scan(
+			&i.ID,
+			&i.Namespace,
+			&i.Job,
+			&i.Version,
+			&i.Provider,
+			&i.State,
+			&i.Endpoint,
+			&i.Detail,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listDeployments = `-- name: ListDeployments :many

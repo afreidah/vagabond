@@ -98,12 +98,14 @@ FROM job_versions
 WHERE namespace = @namespace AND name = @name
 ORDER BY version DESC;
 
--- name: StopJob :execrows
+-- name: StopJob :many
 UPDATE jobs SET stopped = TRUE, updated_at = @updated_at
-WHERE namespace = @namespace AND name = @name;
+WHERE namespace = @namespace AND name = @name
+RETURNING version;
 
--- name: PurgeJob :execrows
-DELETE FROM jobs WHERE namespace = @namespace AND name = @name;
+-- name: PurgeJob :many
+DELETE FROM jobs WHERE namespace = @namespace AND name = @name
+RETURNING version;
 
 -- name: PurgeJobVersions :exec
 DELETE FROM job_versions WHERE namespace = @namespace AND name = @name;

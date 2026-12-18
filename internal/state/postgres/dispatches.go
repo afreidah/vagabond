@@ -5,8 +5,9 @@
 //
 // One row per run of a job. The owner's writes are conditional on the row
 // still held under the caller's lease, its owner and epoch, so how a run ended
-// is written once, by whoever holds it. The lease is held until the dispatch
-// is done; a lapsed one is claimed in one statement, under the next epoch.
+// is written once, by whoever holds it, with its event. The lease is held
+// until the dispatch is done; a lapsed one is claimed in one statement, under
+// the next epoch.
 // -------------------------------------------------------------------------------
 
 package postgres
@@ -21,6 +22,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/afreidah/vagabond/internal/events"
 	"github.com/afreidah/vagabond/internal/execution"
 	"github.com/afreidah/vagabond/internal/ptr"
 	db "github.com/afreidah/vagabond/internal/state/postgres/sqlc"
@@ -61,7 +63,7 @@ func (s *Store) CreateDispatch(ctx context.Context, d *execution.Dispatch) error
 			return fmt.Errorf("create dispatch %s: %w", d.ID, err)
 		}
 
-		return nil
+		return appendEvents(ctx, q, events.OfDispatch(d))
 	})
 }
 
@@ -81,7 +83,11 @@ func (s *Store) FinishDispatch(ctx context.Context, d *execution.Dispatch) error
 			return fmt.Errorf("finish dispatch %s: %w", d.ID, err)
 		}
 
-		return affected(finished, execution.ErrStale, dispatchNamed(d.ID))
+		if err := affected(finished, execution.ErrStale, dispatchNamed(d.ID)); err != nil {
+			return err
+		}
+
+		return appendEvents(ctx, q, events.OfDispatch(d))
 	})
 }
 
@@ -264,7 +270,8 @@ func dispatchNamed(id execution.ID) string {
 
 // Collect deletes the output of executions that ended keep.Logs before now,
 // then every dispatch done keep.Executions before now, with its executions
-// and their output, in one transaction.
+// and their output, then the events written keep.Events before now, in one
+// transaction.
 func (s *Store) Collect(ctx context.Context, now time.Time, keep execution.Retention) (execution.Collected, error) {
 	var c execution.Collected
 
@@ -279,7 +286,14 @@ func (s *Store) Collect(ctx context.Context, now time.Time, keep execution.Reten
 			return fmt.Errorf("collect dispatches: %w", err)
 		}
 
-		c = execution.Collected{Logs: int(logs), Dispatches: int(gone.Dispatches), Executions: int(gone.Executions)}
+		pruned, err := q.PruneEvents(ctx, now.Add(-keep.Events))
+		if err != nil {
+			return fmt.Errorf("collect events: %w", err)
+		}
+
+		c = execution.Collected{
+			Logs: int(logs), Dispatches: int(gone.Dispatches), Executions: int(gone.Executions), Events: int(pruned),
+		}
 
 		return nil
 	})

@@ -359,15 +359,47 @@ type Health struct {
 }
 
 // -------------------------------------------------------------------------
+// EVENTS
+// -------------------------------------------------------------------------
+
+// Event is one line of GET /v1/event/stream: a job, dispatch, execution or
+// deployment reaching State. Key is the dispatch, execution or deployment ID,
+// or the job's name. A line with Index 0 keeps an idle stream open and
+// carries nothing.
+type Event struct {
+	Index      int64
+	Time       time.Time
+	Topic      string
+	Namespace  string
+	Job        string
+	JobVersion int64
+	Key        string
+	Provider   string `json:",omitempty"`
+	State      string
+	Detail     string `json:",omitempty"`
+}
+
+// EventFilter picks the events a stream sends: of Topics when any are named
+// and of Job when it is set, after Index, or from the head when Index is
+// below 0.
+type EventFilter struct {
+	Topics []string
+	Job    string
+	Index  int64
+}
+
+// -------------------------------------------------------------------------
 // SYSTEM
 // -------------------------------------------------------------------------
 
-// Collected is POST /v1/system/gc: how many executions lost their output, and
-// how many done dispatches were deleted with how many executions.
+// Collected is POST /v1/system/gc: how many executions lost their output, how
+// many done dispatches were deleted with how many executions, and how many
+// events were deleted.
 type Collected struct {
 	Logs       int
 	Dispatches int
 	Executions int
+	Events     int
 }
 
 // -------------------------------------------------------------------------

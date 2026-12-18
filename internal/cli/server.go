@@ -335,9 +335,9 @@ func devServer(
 
 	opts = append(opts, secretOptions(vaultClient, memory.NewSigningKeys(), tel)...)
 
-	stores := server.Stores{
-		Executions: memory.NewExecutions(), Jobs: memory.NewJobs(),
-		Disabled: memory.NewDisabled(), Deployments: memory.NewDeployments(),
+	mem := memory.NewStores()
+	stores := &server.Stores{
+		Executions: mem.Executions, Jobs: mem.Jobs, Disabled: mem.Disabled, Deployments: mem.Deployments, Events: mem.Events,
 	}
 
 	return server.New(reg, led, stores, tel, opts...), nil
@@ -375,7 +375,7 @@ func storeServer(
 
 	opts = append(opts, secretOptions(vaultClient, db, tel)...)
 
-	stores := server.Stores{Executions: db, Jobs: db, Disabled: db, Deployments: db}
+	stores := &server.Stores{Executions: db, Jobs: db, Disabled: db, Deployments: db, Events: db}
 
 	return server.New(reg, led, stores, tel, opts...), db.Close, nil
 }

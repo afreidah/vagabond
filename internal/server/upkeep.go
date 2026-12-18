@@ -166,13 +166,13 @@ func (s *Server) reap(ctx context.Context) error {
 	return err
 }
 
-// collect deletes output and done dispatches past the retention, logging
-// what it deleted. The hourly task and POST /v1/system/gc both run it.
+// collect deletes output, done dispatches and events past the retention,
+// logging what it deleted. The hourly task and POST /v1/system/gc both run it.
 func (s *Server) collect(ctx context.Context) (execution.Collected, error) {
 	c, err := s.executions.Collect(ctx, s.now(), s.retain)
 	if c != (execution.Collected{}) {
 		s.tel.InfoContext(ctx, "collected old executions",
-			"logs", c.Logs, "dispatches", c.Dispatches, "executions", c.Executions)
+			"logs", c.Logs, "dispatches", c.Dispatches, "executions", c.Executions, "events", c.Events)
 	}
 
 	return c, err
@@ -186,7 +186,7 @@ func (s *Server) collectGarbage(r *http.Request) (any, error) {
 		return nil, err
 	}
 
-	return &api.Collected{Logs: c.Logs, Dispatches: c.Dispatches, Executions: c.Executions}, nil
+	return &api.Collected{Logs: c.Logs, Dispatches: c.Dispatches, Executions: c.Executions, Events: c.Events}, nil
 }
 
 // ReloadCertificates reads each pair's certificate and key again as an upkeep

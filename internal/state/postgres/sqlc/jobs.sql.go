@@ -432,8 +432,9 @@ func (q *Queries) PointJobAt(ctx context.Context, arg PointJobAtParams) error {
 	return err
 }
 
-const purgeJob = `-- name: PurgeJob :execrows
+const purgeJob = `-- name: PurgeJob :many
 DELETE FROM jobs WHERE namespace = $1 AND name = $2
+RETURNING version
 `
 
 type PurgeJobParams struct {
@@ -441,12 +442,24 @@ type PurgeJobParams struct {
 	Name      string
 }
 
-func (q *Queries) PurgeJob(ctx context.Context, arg PurgeJobParams) (int64, error) {
-	result, err := q.db.Exec(ctx, purgeJob, arg.Namespace, arg.Name)
+func (q *Queries) PurgeJob(ctx context.Context, arg PurgeJobParams) ([]int64, error) {
+	rows, err := q.db.Query(ctx, purgeJob, arg.Namespace, arg.Name)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return result.RowsAffected(), nil
+	defer rows.Close()
+	items := []int64{}
+	for rows.Next() {
+		var version int64
+		if err := rows.Scan(&version); err != nil {
+			return nil, err
+		}
+		items = append(items, version)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const purgeJobLaunch = `-- name: PurgeJobLaunch :exec
@@ -496,9 +509,10 @@ func (q *Queries) ResetLaunch(ctx context.Context, arg ResetLaunchParams) error 
 	return err
 }
 
-const stopJob = `-- name: StopJob :execrows
+const stopJob = `-- name: StopJob :many
 UPDATE jobs SET stopped = TRUE, updated_at = $1
 WHERE namespace = $2 AND name = $3
+RETURNING version
 `
 
 type StopJobParams struct {
@@ -507,10 +521,22 @@ type StopJobParams struct {
 	Name      string
 }
 
-func (q *Queries) StopJob(ctx context.Context, arg StopJobParams) (int64, error) {
-	result, err := q.db.Exec(ctx, stopJob, arg.UpdatedAt, arg.Namespace, arg.Name)
+func (q *Queries) StopJob(ctx context.Context, arg StopJobParams) ([]int64, error) {
+	rows, err := q.db.Query(ctx, stopJob, arg.UpdatedAt, arg.Namespace, arg.Name)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return result.RowsAffected(), nil
+	defer rows.Close()
+	items := []int64{}
+	for rows.Next() {
+		var version int64
+		if err := rows.Scan(&version); err != nil {
+			return nil, err
+		}
+		items = append(items, version)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

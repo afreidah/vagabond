@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/afreidah/vagabond/internal/api"
+	"github.com/afreidah/vagabond/internal/events"
 	"github.com/afreidah/vagabond/internal/execution"
 	"github.com/afreidah/vagabond/internal/job"
 	"github.com/afreidah/vagabond/internal/jobs"
@@ -243,4 +244,16 @@ func rejectionOf(r *scheduler.Rejection) api.Rejection {
 	}
 
 	return out
+}
+
+// -------------------------------------------------------------------------
+// EVENTS
+// -------------------------------------------------------------------------
+
+// eventOf converts one event as a stream sends it.
+func eventOf(e *events.Event) api.Event {
+	return api.Event{
+		Index: e.Index, Time: e.Time.UTC(), Topic: string(e.Topic), Namespace: e.Namespace, Job: e.Job,
+		JobVersion: e.JobVersion, Key: e.Key, Provider: e.Provider, State: e.State, Detail: e.Detail,
+	}
 }

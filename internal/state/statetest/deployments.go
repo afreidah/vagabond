@@ -122,7 +122,11 @@ func deleteForgets(t *testing.T, s DeploymentStore) {
 
 // createDeployment creates version of job web in default on provider, failing
 // the test if the store refuses.
-func createDeployment(t *testing.T, s DeploymentStore, version int64, provider string) *deployment.Record {
+func createDeployment(
+	t *testing.T, s interface {
+		CreateDeployment(ctx context.Context, r *deployment.Record) (*deployment.Record, error)
+	}, version int64, provider string,
+) *deployment.Record {
 	t.Helper()
 
 	created, err := s.CreateDeployment(t.Context(), &deployment.Record{

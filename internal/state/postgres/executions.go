@@ -3,9 +3,10 @@
 //
 // Author: Alex Freidah
 //
-// One row per attempt, written only under its dispatch's lease. Each write is
-// one statement under the ledger's serializable retry and carries the whole
-// record, so repeating one changes nothing.
+// One row per attempt, written only under its dispatch's lease. Each write
+// carries the whole record under the serializable retry, so repeating one
+// changes nothing, and writes an event when it creates the record or changes
+// its state.
 // -------------------------------------------------------------------------------
 
 package postgres
@@ -18,6 +19,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/afreidah/vagabond/internal/events"
 	"github.com/afreidah/vagabond/internal/execution"
 	"github.com/afreidah/vagabond/internal/ptr"
 	"github.com/afreidah/vagabond/internal/quota"
@@ -40,12 +42,17 @@ func (s *Store) Create(ctx context.Context, r *execution.Record, lease execution
 			return fmt.Errorf("create execution %s: %w", r.ID, err)
 		}
 
-		return held(created, r.ID)
+		if err := held(created, r.ID); err != nil {
+			return err
+		}
+
+		return appendEvents(ctx, q, events.OfExecution(r))
 	})
 }
 
 // Save writes r over the stored record while r's dispatch is still held under
-// lease, whatever state the stored record is in.
+// lease, whatever state the stored record is in, and writes an event when the
+// state changed.
 func (s *Store) Save(ctx context.Context, r *execution.Record, lease execution.Lease) error {
 	row := rowOf(r)
 
@@ -72,12 +79,26 @@ func (s *Store) Save(ctx context.Context, r *execution.Record, lease execution.L
 	}
 
 	return s.serializable(ctx, func(q *db.Queries) error {
+		stored, err := q.ExecutionState(ctx, params.ID)
+		if err != nil {
+			return fmt.Errorf("read the state of execution %s: %w", r.ID, err)
+		}
+
 		saved, err := q.SaveExecution(ctx, params)
 		if err != nil {
 			return fmt.Errorf("save execution %s: %w", r.ID, err)
 		}
 
-		return held(saved, r.ID)
+		if err := held(saved, r.ID); err != nil {
+			return err
+		}
+
+		// A save that only moves output or billing along is no event
+		if len(stored) == 0 || stored[0] == params.State {
+			return nil
+		}
+
+		return appendEvents(ctx, q, events.OfExecution(r))
 	})
 }
 

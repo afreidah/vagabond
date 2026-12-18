@@ -33,7 +33,7 @@ Interactive version, with notes on each loop:
 | [Disabled provider and node read](#disabled-provider-and-node-read) | 5s | Yes, before serving | Store: `disabled` | Last set kept, warn |
 | [Reservation reaper](#reservation-reaper) | 5m | Yes, before serving | Store: reservations over 1h old and their execution records | Reservation kept, warn |
 | [Dispatch claim](#dispatch-claim) | 30s | Yes, before serving | Store: dispatches not done with a lapsed lease | Warn, retried next tick |
-| [Garbage collection](#garbage-collection) | 1h, and on `POST /v1/system/gc` | No | Store: output of executions that ended over `log_retention` ago; dispatches done over `execution_retention` ago, with their executions | Warn, retried next tick |
+| [Garbage collection](#garbage-collection) | 1h, and on `POST /v1/system/gc` | No | Store: output of executions that ended over `log_retention` ago; dispatches done over `execution_retention` ago, with their executions; events written over `event_retention` ago | Warn, retried next tick |
 | [Periodic launches](#periodic-launches) | Until the next launch is due, 1m at most | Yes, without holding up serving | Store: periodic jobs and their last launch; one dispatch per launch | Warn, retried within 1m |
 | [Deployer](#deployer) | 5s, and on `job register` or `job stop` | Yes, without holding up serving | Store: service jobs and `deployments`; each provider's `Service` calls | Warn, retried next tick; a failed deployment deployed again after 5m |
 | [Signing key refresh](#signing-key-refresh) | 10m, with a `vault` block | Yes, before serving | Store: `signing_keys` | Last keys kept, warn |
@@ -254,7 +254,8 @@ Deletes what finished runs leave behind once it has been kept long enough.
 First the stored output of executions that ended longer ago than the server's
 `log_retention` (default `168h`), then every dispatch done longer ago than
 `execution_retention` (default `720h`), with its executions and any output
-they still have ([Configuration](configuration.md#server-block)).
+they still have, then every event written longer ago than `event_retention`
+(default `168h`) ([Configuration](configuration.md#server-block)).
 [`vagabond system gc`](cli.md#system-gc) runs the same pass at once,
 through [`POST /v1/system/gc`](api.md#collect-garbage).
 
@@ -262,12 +263,16 @@ through [`POST /v1/system/gc`](api.md#collect-garbage).
 |---|---|
 | Interval | 1h, and on `POST /v1/system/gc` |
 | At startup | No; the first pass is one interval in |
-| Selects | Output of executions whose `ended_at` is before now minus `log_retention`; dispatches whose `done_at` is before now minus `execution_retention`, and their executions |
-| Touches | Store: `execution_logs`, `dispatches`, `executions` ([Database](database.md#retention)) |
+| Selects | Output of executions whose `ended_at` is before now minus `log_retention`; dispatches whose `done_at` is before now minus `execution_retention`, and their executions; events up to the newest whose `created_at` is before now minus `event_retention` |
+| Touches | Store: `execution_logs`, `dispatches`, `executions`, `events` ([Database](database.md#retention)) |
 
-- Both deletes run in one serializable transaction, retried whole on a
+- The deletes run in one serializable transaction, retried whole on a
   serialization failure, up to 10 attempts
   ([Transactions](database.md#transactions)).
+- Events are deleted by index, from the oldest up to the newest one past
+  `event_retention`, so those kept never have a gap. A stream asked to resume
+  from before the oldest kept is refused with 410
+  ([Stream events](api.md#stream-events)).
 - The output delete is driven from the stored chunks, so its cost follows the
   output retention keeps rather than every execution ever recorded. The
   dispatch delete reads `dispatches`, which `execution_retention` keeps to
@@ -282,8 +287,8 @@ through [`POST /v1/system/gc`](api.md#collect-garbage).
 - Quota usage is never deleted: the ledger keeps past periods.
 - Idempotent, so several servers running it at once is harmless.
 
-**Logs:** info `collected old executions` with `logs`, `dispatches` and
-`executions`, the counts deleted, when anything was; warn
+**Logs:** info `collected old executions` with `logs`, `dispatches`,
+`executions` and `events`, the counts deleted, when anything was; warn
 `upkeep task failed` with `task=collecting old executions` and the error. A
 pass through the API that fails answers the error instead
 ([Errors](api.md#errors)).
