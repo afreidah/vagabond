@@ -34,26 +34,27 @@ import (
 // candidate's limit, so a provider killing a task below it is an admission bug.
 // Vars, Meta and SecretMeta are set by the parser, not decoded, and rendered
 // only on one submission's copy, by WithRendered. Service is set on a service
-// job's one task, and on no other.
+// job's one task, and on no other. Config and Env are raw blocks, which
+// jobs.DocumentTask supplies evaluated in a task's JSON form.
 type Task struct {
-	Name             string                 `hcl:"name,label"`
-	Driver           DriverName             `hcl:"driver"`
-	Config           *RawBlock              `hcl:"config,block"`
-	Env              *RawBlock              `hcl:"env,block"`
-	Source           *Source                `hcl:"source,block"`
-	WorkingDirectory *string                `hcl:"working_directory,optional"`
-	Resources        *Resources             `hcl:"resources,block"`
-	Timeout          *Duration              `hcl:"timeout,optional"`
-	Network          *Network               `hcl:"network,block"`
-	Execution        *ExecutionRequirements `hcl:"execution,block"`
-	Retry            *Retry                 `hcl:"retry,block"`
-	Vault            *Vault                 `hcl:"vault,block"`
-	Templates        []Template             `hcl:"template,block"`
-	Service          *Service               `hcl:"service,block"`
+	Name             string                 `hcl:"name,label" json:"name"`
+	Driver           DriverName             `hcl:"driver" json:"driver"`
+	Config           *RawBlock              `hcl:"config,block" json:"-"`
+	Env              *RawBlock              `hcl:"env,block" json:"-"`
+	Source           *Source                `hcl:"source,block" json:"source,omitempty"`
+	WorkingDirectory *string                `hcl:"working_directory,optional" json:"working_directory,omitempty"`
+	Resources        *Resources             `hcl:"resources,block" json:"resources,omitempty"`
+	Timeout          *Duration              `hcl:"timeout,optional" json:"timeout,omitempty"`
+	Network          *Network               `hcl:"network,block" json:"network,omitempty"`
+	Execution        *ExecutionRequirements `hcl:"execution,block" json:"execution,omitempty"`
+	Retry            *Retry                 `hcl:"retry,block" json:"retry,omitempty"`
+	Vault            *Vault                 `hcl:"vault,block" json:"vault,omitempty"`
+	Templates        []Template             `hcl:"template,block" json:"template,omitempty"`
+	Service          *Service               `hcl:"service,block" json:"service,omitempty"`
 
-	Vars       *hcl.EvalContext  // what config and env are evaluated against
-	Meta       map[string]string // the job's metadata as this task sees it
-	SecretMeta []string          // the keys of Meta whose values no record or message shows
+	Vars       *hcl.EvalContext  `json:"-"` // what config and env are evaluated against
+	Meta       map[string]string `json:"-"` // the job's metadata as this task sees it
+	SecretMeta []string          `json:"-"` // the keys of Meta whose values no record or message shows
 
 	rendered Rendered // what the templates rendered for one submission
 }
@@ -309,10 +310,10 @@ func (b *RawBlock) Attributes(ctx *hcl.EvalContext) (map[string]string, hcl.Diag
 // Ref is often a reference to job metadata supplied at submission, so one job
 // definition serves every commit a CI system wants verified.
 type Source struct {
-	Type        string  `hcl:"type"`
-	Repository  string  `hcl:"repository"`
-	Ref         *string `hcl:"ref,optional"`
-	Destination *string `hcl:"destination,optional"`
+	Type        string  `hcl:"type" json:"type"`
+	Repository  string  `hcl:"repository" json:"repository"`
+	Ref         *string `hcl:"ref,optional" json:"ref,omitempty"`
+	Destination *string `hcl:"destination,optional" json:"destination,omitempty"`
 }
 
 // Resources is what a task requires, expressed as a workload requirement rather
@@ -322,8 +323,8 @@ type Source struct {
 // not clock speed. Each provider plugin rounds these up to the closest
 // configuration its platform offers.
 type Resources struct {
-	CPU    *int `hcl:"cpu,optional"`    // millicores; 1000 is one vCPU
-	Memory *int `hcl:"memory,optional"` // MiB
+	CPU    *int `hcl:"cpu,optional" json:"cpu,omitempty"`       // millicores; 1000 is one vCPU
+	Memory *int `hcl:"memory,optional" json:"memory,omitempty"` // MiB
 }
 
 // Network is the connectivity a task expects. Private exists so a job needing
@@ -331,8 +332,8 @@ type Resources struct {
 // and so an agent node lets only the tasks that ask reach its private
 // networks.
 type Network struct {
-	Internet *bool `hcl:"internet,optional"`
-	Private  *bool `hcl:"private,optional"`
+	Internet *bool `hcl:"internet,optional" json:"internet,omitempty"`
+	Private  *bool `hcl:"private,optional" json:"private,omitempty"`
 }
 
 // NeedsInternet reports whether the task requires egress. Only an explicit
@@ -353,8 +354,8 @@ func (n *Network) NeedsPrivate() bool {
 // Execution is a dispatched run of a task and the two would otherwise collide
 // in every file that handles both.
 type ExecutionRequirements struct {
-	Architecture *Arch `hcl:"architecture,optional"`
-	Privileged   *bool `hcl:"privileged,optional"`
+	Architecture *Arch `hcl:"architecture,optional" json:"architecture,omitempty"`
+	Privileged   *bool `hcl:"privileged,optional" json:"privileged,omitempty"`
 }
 
 // -------------------------------------------------------------------------
@@ -367,13 +368,13 @@ type ExecutionRequirements struct {
 // and another provider may produce one. A workload failure is a real answer and
 // is returned unchanged however many attempts remain.
 type Retry struct {
-	Attempts *int     `hcl:"attempts,optional"`
-	Reroute  *bool    `hcl:"reroute,optional"`
-	Backoff  *Backoff `hcl:"backoff,block"`
+	Attempts *int     `hcl:"attempts,optional" json:"attempts,omitempty"`
+	Reroute  *bool    `hcl:"reroute,optional" json:"reroute,omitempty"`
+	Backoff  *Backoff `hcl:"backoff,block" json:"backoff,omitempty"`
 }
 
 // Backoff is the delay between retry attempts.
 type Backoff struct {
-	Initial *Duration `hcl:"initial,optional"`
-	Max     *Duration `hcl:"max,optional"`
+	Initial *Duration `hcl:"initial,optional" json:"initial,omitempty"`
+	Max     *Duration `hcl:"max,optional" json:"max,omitempty"`
 }

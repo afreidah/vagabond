@@ -12,10 +12,12 @@ package cli
 
 import (
 	"bytes"
+	"encoding/json"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/afreidah/vagabond/internal/jobs"
 	"github.com/afreidah/vagabond/internal/testkit"
 )
 
@@ -259,5 +261,44 @@ func TestJobValidate_SyntaxErrorShowsTheLine(t *testing.T) {
 
 	if !strings.Contains(stderr, "line 3") {
 		t.Errorf("stderr does not name the line number:\n%s", stderr)
+	}
+}
+
+// -------------------------------------------------------------------------
+// JSON
+// -------------------------------------------------------------------------
+
+// -json prints the job as it loaded, with -meta filled in, in place of the
+// confirmation.
+func TestJobValidate_JSON(t *testing.T) {
+	path := testkit.JobFile(t, parameterizedFile)
+
+	code, stdout, stderr := run("job", "validate", "-json", "-meta", "version=1.4.2", path)
+	if code != ExitSuccess {
+		t.Fatalf("exit code = %d, want %d\n%s", code, ExitSuccess, stderr)
+	}
+
+	var d jobs.Document
+	if err := json.Unmarshal([]byte(stdout), &d); err != nil {
+		t.Fatalf("stdout is not a job document: %v\n%s", err, stdout)
+	}
+
+	if d.Name != "build" || len(d.Tasks) != 1 || *d.Tasks[0].Source.Ref != "1.4.2" {
+		t.Errorf("document = %s, want job build with its source at ref 1.4.2", stdout)
+	}
+}
+
+// An invalid job under -json prints its diagnostics and no document.
+func TestJobValidate_JSONInvalid(t *testing.T) {
+	src := strings.Replace(validJob, `"container"`, `"oci-job"`, 1)
+
+	code, stdout, stderr := run("job", "validate", "-json", testkit.JobFile(t, src))
+
+	if code != ExitFailure || stdout != "" {
+		t.Errorf("exit code = %d, stdout = %q, want %d and nothing", code, stdout, ExitFailure)
+	}
+
+	if !strings.Contains(stderr, "Unknown driver") {
+		t.Errorf("stderr does not report the unknown driver:\n%s", stderr)
 	}
 }

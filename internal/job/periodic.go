@@ -37,10 +37,10 @@ import (
 // the block names none, which means UTC. Enabled is nil when the block leaves
 // it out, which means launches are on.
 type Periodic struct {
-	Crons           []string `hcl:"crons"`
-	TimeZone        *string  `hcl:"time_zone,optional"`
-	ProhibitOverlap *bool    `hcl:"prohibit_overlap,optional"`
-	Enabled         *bool    `hcl:"enabled,optional"`
+	Crons           []string `hcl:"crons" json:"crons"`
+	TimeZone        *string  `hcl:"time_zone,optional" json:"time_zone,omitempty"`
+	ProhibitOverlap *bool    `hcl:"prohibit_overlap,optional" json:"prohibit_overlap,omitempty"`
+	Enabled         *bool    `hcl:"enabled,optional" json:"enabled,omitempty"`
 }
 
 // ErrInvalidSchedule is the sentinel behind every cron or time zone a periodic

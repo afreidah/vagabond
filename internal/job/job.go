@@ -52,17 +52,20 @@ type File struct {
 // ParameterizedBlock is left undecoded, since its keys are read before
 // anything is evaluated; the parser sets Parameterized from them, nil for a
 // job with no such block.
+//
+// The JSON tags give each field its HCL name. Meta and Tasks hold raw blocks,
+// so a job's JSON form is jobs.Document, which supplies them evaluated.
 type Job struct {
-	Name               string    `hcl:"name,label"`
-	Namespace          *string   `hcl:"namespace,optional"`
-	Type               *Type     `hcl:"type,optional"`
-	Meta               *RawBlock `hcl:"meta,block"`
-	ParameterizedBlock *RawBlock `hcl:"parameterized,block"`
-	Periodic           *Periodic `hcl:"periodic,block"`
-	Routing            *Routing  `hcl:"routing,block"`
-	Tasks              []Task    `hcl:"task,block"`
+	Name               string    `hcl:"name,label" json:"name"`
+	Namespace          *string   `hcl:"namespace,optional" json:"namespace,omitempty"`
+	Type               *Type     `hcl:"type,optional" json:"type,omitempty"`
+	Meta               *RawBlock `hcl:"meta,block" json:"-"`
+	ParameterizedBlock *RawBlock `hcl:"parameterized,block" json:"-"`
+	Periodic           *Periodic `hcl:"periodic,block" json:"periodic,omitempty"`
+	Routing            *Routing  `hcl:"routing,block" json:"routing,omitempty"`
+	Tasks              []Task    `hcl:"task,block" json:"-"`
 
-	Parameterized *Parameterized
+	Parameterized *Parameterized `json:"parameterized,omitempty"`
 }
 
 // Metadata is the job's metadata as a record of its run keeps it: what every
@@ -136,7 +139,7 @@ func (t Type) String() string {
 // turns one job definition into a template run against many inputs. A
 // dispatch supplying a key it does not declare is refused.
 type Parameterized struct {
-	Meta []MetaKey `hcl:"meta,block"`
+	Meta []MetaKey `hcl:"meta,block" json:"meta,omitempty"`
 }
 
 // MetaKey is one key a submission may supply. A key is required unless
@@ -145,10 +148,10 @@ type Parameterized struct {
 // record or response. Range is the declaration, where a message about the key
 // points.
 type MetaKey struct {
-	Name     string    `hcl:"name,label"`
-	Optional bool      `hcl:"optional,optional"`
-	Secret   bool      `hcl:"secret,optional"`
-	Range    hcl.Range `hcl:",def_range"`
+	Name     string    `hcl:"name,label" json:"name"`
+	Optional bool      `hcl:"optional,optional" json:"optional,omitempty"`
+	Secret   bool      `hcl:"secret,optional" json:"secret,omitempty"`
+	Range    hcl.Range `hcl:",def_range" json:"-"`
 }
 
 // Required returns the keys every submission must supply, in the order the

@@ -270,6 +270,7 @@ See
 | Flag | Default | Description |
 |---|---|---|
 | `-meta <key>=<value>` | none | Job metadata, repeatable. Substituted before checking, so `${meta.version}` is validated as it would be submitted. A required key left out is an error |
+| `-json` | `false` | Print a valid job as JSON instead of confirming it, in the [JSON form](job-specification.md#json-form). Secret metadata is included |
 
 | Exit | Meaning |
 |---|---|
@@ -279,6 +280,9 @@ See
 ```shell
 $ vagabond job validate -meta version=v1.4.2 go-test.vagabond.hcl
 Job specification go-test.vagabond.hcl is valid.
+
+$ vagabond job validate -json -meta version=v1.4.2 go-test.vagabond.hcl | jq -c '.meta'
+{"project":"example","purpose":"ci","version":"v1.4.2"}
 
 $ cat go-test.vagabond.hcl | vagabond job validate -meta version=v1.4.2 -
 The specification is valid.

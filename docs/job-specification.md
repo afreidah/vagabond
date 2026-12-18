@@ -1414,6 +1414,98 @@ deployed to, and takes requests once its pools have room
 
 A complete service job: `examples/web-service.vagabond.hcl`.
 
+## JSON form
+
+[`vagabond job validate -json`](cli.md#job-validate) prints a job as it
+loaded, as JSON:
+
+- Keys are the job file's own names. A block the file can repeat is a list
+  under its singular name: `task`, `template`, `constraint`, `affinity`, and
+  `meta` inside `parameterized`.
+- Values are evaluated: `${meta.<key>}` is filled in everywhere, and `config`
+  and `env` hold values, not expressions. A `config` value keeps its type:
+  string, number, bool, list, object or `null`.
+- `meta` is the metadata every task sees: the job's `meta` block with what was
+  supplied laid over it.
+- Secret metadata is included, in `meta` and wherever it was interpolated.
+  `secret` in `parameterized.meta` marks which keys are secret.
+- An attribute the file leaves out is left out. Defaults are not filled in.
+- Tasks are listed in file order, the order they run in.
+
+For this file, `build.vagabond.hcl`:
+
+```hcl
+job "build" {
+  meta {
+    team = "ci"
+  }
+
+  parameterized {
+    meta "token" {
+      secret = true
+    }
+  }
+
+  task "compile" {
+    driver = "container"
+
+    config {
+      image = "golang:1.27"
+      args  = ["build", "-ldflags", "-X main.team=${meta.team}"]
+    }
+
+    env {
+      TOKEN = "${meta.token}"
+    }
+
+    resources {
+      cpu    = 2000
+      memory = 4096
+    }
+  }
+}
+```
+
+```shell
+$ vagabond job validate -json -meta token=s3cret build.vagabond.hcl
+{
+  "name": "build",
+  "parameterized": {
+    "meta": [
+      {
+        "name": "token",
+        "secret": true
+      }
+    ]
+  },
+  "meta": {
+    "team": "ci",
+    "token": "s3cret"
+  },
+  "task": [
+    {
+      "name": "compile",
+      "driver": "container",
+      "resources": {
+        "cpu": 2000,
+        "memory": 4096
+      },
+      "config": {
+        "args": [
+          "build",
+          "-ldflags",
+          "-X main.team=ci"
+        ],
+        "image": "golang:1.27"
+      },
+      "env": {
+        "TOKEN": "s3cret"
+      }
+    }
+  ]
+}
+```
+
 ## Durations
 
 Go duration strings: a sequence of numbers with units `ns`, `us`, `ms`, `s`,
