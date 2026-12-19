@@ -25,6 +25,7 @@ import (
 	"github.com/afreidah/vagabond/internal/jobs"
 	"github.com/afreidah/vagabond/internal/jobspec"
 	"github.com/afreidah/vagabond/internal/panics"
+	"github.com/afreidah/vagabond/internal/submission"
 	"github.com/afreidah/vagabond/internal/telemetry"
 )
 
@@ -41,17 +42,17 @@ func (s *Server) dispatchJob(r *http.Request) (any, error) {
 		return nil, err
 	}
 
-	j, origin, err := s.registered(r, r.PathValue("name"), req.Meta)
+	res, origin, err := s.registered(r, submission.Dispatch, r.PathValue("name"), req.Meta)
 	if err != nil {
 		return nil, err
 	}
 
-	if j.IsService() {
+	if res.Job.IsService() {
 		return nil, badRequest(fmt.Errorf("job %q is a service, deployed while it is registered; "+
-			"it has no runs to dispatch", j.Name))
+			"it has no runs to dispatch", res.Job.Name))
 	}
 
-	return s.launch(r.Context(), origin, j)
+	return s.launchSubmitted(r.Context(), origin, res)
 }
 
 // runJob starts a run of a job file without registering it, the API's
@@ -64,19 +65,19 @@ func (s *Server) runJob(r *http.Request) (any, error) {
 		return nil, err
 	}
 
-	j, origin, err := s.fromSource(r, req.Source, req.Meta)
+	res, origin, err := s.fromSource(r, submission.Run, req.Source, req.Meta)
 	if err != nil {
 		return nil, err
 	}
 
-	switch {
+	switch j := res.Job; {
 	case j.Periodic != nil:
 		return nil, badRequest(fmt.Errorf("job %q is periodic; register it with vagabond job register", j.Name))
 	case j.IsService():
 		return nil, badRequest(fmt.Errorf("job %q is a service; deploy it with vagabond job register", j.Name))
 	}
 
-	return s.launch(r.Context(), origin, j)
+	return s.launchSubmitted(r.Context(), origin, res)
 }
 
 // dispatchStatus answers with a run's record, including why it got no answer,
@@ -151,8 +152,11 @@ func (s *Server) dispatchRecord(r *http.Request) (*execution.Dispatch, error) {
 // -------------------------------------------------------------------------
 
 // registered loads the current version of job name, in the namespace the
-// request names, with meta. Its origin carries the namespace and version.
-func (s *Server) registered(r *http.Request, name string, meta map[string]string) (*job.Job, dispatch.Origin, error) {
+// request names, with meta, as the job plugins left it for op. Its origin
+// carries the namespace and version.
+func (s *Server) registered(
+	r *http.Request, op submission.Operation, name string, meta map[string]string,
+) (*submission.Result, dispatch.Origin, error) {
 	ns, err := s.namespace(r, nil)
 	if err != nil {
 		return nil, dispatch.Origin{}, err
@@ -168,21 +172,35 @@ func (s *Server) registered(r *http.Request, name string, meta map[string]string
 		return nil, dispatch.Origin{}, err
 	}
 
-	return j, dispatch.Origin{Namespace: ns, JobVersion: version.Version}, nil
+	res, err := s.submit(r, submission.Request{Operation: op, Namespace: ns, Registered: true}, j)
+	if err != nil {
+		return nil, dispatch.Origin{}, err
+	}
+
+	return res, dispatch.Origin{Namespace: ns, JobVersion: version.Version}, nil
 }
 
-// fromSource loads a job file sent with the request, with meta, and resolves
-// the namespace it runs in.
-func (s *Server) fromSource(r *http.Request, source string, meta map[string]string) (*job.Job, dispatch.Origin, error) {
+// fromSource loads a job file sent with the request, with meta, as the job
+// plugins left it for op, and resolves the namespace it runs in.
+func (s *Server) fromSource(
+	r *http.Request, op submission.Operation, source string, meta map[string]string,
+) (*submission.Result, dispatch.Origin, error) {
 	parsed, diags := jobs.Load("job", []byte(source), meta)
-	j, ns, err := s.submitted(r, parsed, diags)
 
-	return j, dispatch.Origin{Namespace: ns}, err
+	res, ns, err := s.submitted(r, op, parsed, diags)
+	if err != nil {
+		return nil, dispatch.Origin{}, err
+	}
+
+	return res, dispatch.Origin{Namespace: ns}, nil
 }
 
-// submitted is the job in a file sent with the request, as it parsed, and the
-// namespace it goes to: its own, else the one the request names.
-func (s *Server) submitted(r *http.Request, parsed *jobspec.Parsed, diags hcl.Diagnostics) (*job.Job, string, error) {
+// submitted is the job in a file sent with the request, as it parsed and then
+// passed the job plugins for op, and the namespace it goes to: its own, else
+// the one the request names.
+func (s *Server) submitted(
+	r *http.Request, op submission.Operation, parsed *jobspec.Parsed, diags hcl.Diagnostics,
+) (*submission.Result, string, error) {
 	if diags.HasErrors() {
 		return nil, "", invalidJob(diags)
 	}
@@ -194,14 +212,36 @@ func (s *Server) submitted(r *http.Request, parsed *jobspec.Parsed, diags hcl.Di
 		return nil, "", err
 	}
 
-	return j, ns, nil
+	res, err := s.submit(r, submission.Request{Operation: op, Namespace: ns}, j)
+
+	return res, ns, err
+}
+
+// submit passes j, submitted as req says by the request's caller, through the
+// server's job plugins. What they refuse is an invalid job, and a plugin that
+// got no usable answer under the fail policy is a 503.
+func (s *Server) submit(r *http.Request, req submission.Request, j *job.Job) (*submission.Result, error) {
+	req.Caller = caller(r)
+	res, diags, err := s.plugins.Submit(r.Context(), req, j)
+
+	switch {
+	case diags.HasErrors():
+		return nil, invalidJob(diags)
+	case err != nil:
+		return nil, refuse(http.StatusServiceUnavailable, err)
+	}
+
+	return res, nil
 }
 
 // loadVersion loads a registered version of a job with meta, refusing
-// metadata the job does not declare. A refusal and a version that no longer
-// loads are both the caller's to fix.
+// metadata the job does not declare, and applies the patches its job plugins
+// made when it was registered. A refusal and a version that no longer loads
+// are both the caller's to fix.
 func loadVersion(v *jobs.Version, meta map[string]string) (*job.Job, error) {
-	parsed, diags, err := jobs.ForDispatch(fmt.Sprintf("%s (version %d)", v.Name, v.Version), v.Source, meta)
+	filename := fmt.Sprintf("%s (version %d)", v.Name, v.Version)
+
+	parsed, diags, err := jobs.ForDispatch(filename, v.Source, meta)
 	if err != nil {
 		return nil, badRequest(err)
 	}
@@ -210,7 +250,23 @@ func loadVersion(v *jobs.Version, meta map[string]string) (*job.Job, error) {
 		return nil, invalidJob(diags)
 	}
 
-	return &parsed.Spec.Jobs[0], nil
+	j, diags := jobs.Patched(filename, &parsed.Spec.Jobs[0], v.Patches)
+	if diags.HasErrors() {
+		return nil, invalidJob(diags)
+	}
+
+	return j, nil
+}
+
+// launchSubmitted launches the job a submission left, answering with the run
+// and what the job plugins warned of.
+func (s *Server) launchSubmitted(
+	ctx context.Context, origin dispatch.Origin, res *submission.Result,
+) (api.DispatchResponse, error) {
+	resp, err := s.launch(ctx, origin, res.Job)
+	resp.Warnings = res.Warnings
+
+	return resp, err
 }
 
 // launch records a run of j and starts it in the background. The record exists

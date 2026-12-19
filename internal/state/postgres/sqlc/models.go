@@ -123,6 +123,7 @@ type JobVersion struct {
 	Source      string
 	Fingerprint string
 	CreatedAt   time.Time
+	Patches     string
 }
 
 type PeriodicLaunch struct {

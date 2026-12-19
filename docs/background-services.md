@@ -189,13 +189,13 @@ signing keys`.
 
 Reads the [`tls`](configuration.md#tls-block) and
 [`agent_tls`](configuration.md#agent_tls-block) certificates and keys again,
-and the `proxy` block's `tls` pair
+and the `proxy` and `job_plugin` blocks' `tls` pairs
 ([Reloading](configuration.md#reloading)). It is an upkeep task run on
 `SIGHUP` rather than on a timer, so it is logged and counted as the loops are.
 
 | | |
 |---|---|
-| Trigger | `SIGHUP`, with a `tls`, `agent_tls` or proxy `tls` block |
+| Trigger | `SIGHUP`, with a `tls`, `agent_tls`, proxy `tls` or job plugin `tls` block |
 | At startup | No; the pairs are read before serving |
 | Touches | The `cert` and `key` files |
 

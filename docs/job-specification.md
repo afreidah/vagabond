@@ -1432,6 +1432,9 @@ loaded, as JSON:
 - An attribute the file leaves out is left out. Defaults are not filled in.
 - Tasks are listed in file order, the order they run in.
 
+It is the form [job plugins](job-plugins.md) are sent a job in, and the form
+the paths of their JSON patches name.
+
 For this file, `build.vagabond.hcl`:
 
 ```hcl

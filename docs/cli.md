@@ -573,8 +573,12 @@ runs now.
   wait for the deployments; [`job status`](#job-status) shows them. The
   service answers at its hostnames once a deployment is `ready`.
 - A new version is created only when the job changed. The comparison is on
-  the HCL-formatted source, so whitespace and alignment changes do not make a
-  new version.
+  the HCL-formatted source and the [job plugins](job-plugins.md)' changes, so
+  whitespace and alignment changes do not make a new version, and a plugin's
+  new change does.
+- Warnings from job plugins are printed on stderr, each as `Warning: Job
+  plugin "<name>": ...`, before the result. `job dispatch`, `job run` and
+  `job plan` print them the same way.
 - Registering a stopped job creates a new version and makes it dispatchable
   again.
 - The job is validated in full with each declared metadata key standing as
@@ -809,7 +813,10 @@ vagabond job inspect [options] <name>
 Prints the source of one version of a registered job to standard output,
 byte for byte as it was registered, with nothing added. Without `-version` it
 prints the current version. [`job status`](#job-status) lists the versions.
-A stopped job's versions can still be read; a purged job's cannot.
+A stopped job's versions can still be read; a purged job's cannot. The
+changes [job plugins](job-plugins.md) made are kept beside the source, not in
+it, so they are not printed; they were shown as warnings when the job was
+registered.
 
 | Flag | Default | Description |
 |---|---|---|

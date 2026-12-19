@@ -28,15 +28,16 @@ import (
 // Metrics is every family by area. The server counts most of them and the
 // agent its own; a process exposes only the ones it counted.
 type Metrics struct {
-	HTTP      httpMetrics
-	Dispatch  dispatchMetrics
-	Proxy     proxyMetrics
-	Providers providerMetrics
-	Store     storeMetrics
-	Upkeep    upkeepMetrics
-	Nodes     nodeMetrics
-	Agent     agentMetrics
-	Panics    prometheus.Counter
+	HTTP       httpMetrics
+	Dispatch   dispatchMetrics
+	Proxy      proxyMetrics
+	Providers  providerMetrics
+	JobPlugins jobPluginMetrics
+	Store      storeMetrics
+	Upkeep     upkeepMetrics
+	Nodes      nodeMetrics
+	Agent      agentMetrics
+	Panics     prometheus.Counter
 }
 
 // newMetrics registers every family on reg, with the Go runtime's and the
@@ -49,15 +50,16 @@ func newMetrics(reg *prometheus.Registry) *Metrics {
 		WithLabelValues(version.String()).Set(1)
 
 	return &Metrics{
-		HTTP:      newHTTPMetrics(f),
-		Dispatch:  newDispatchMetrics(f),
-		Proxy:     newProxyMetrics(f),
-		Providers: newProviderMetrics(f),
-		Store:     newStoreMetrics(f),
-		Upkeep:    newUpkeepMetrics(f),
-		Nodes:     newNodeMetrics(f),
-		Agent:     newAgentMetrics(f),
-		Panics:    f.counter("vagabond_panics_recovered_total", "Panics recovered without ending the process."),
+		HTTP:       newHTTPMetrics(f),
+		Dispatch:   newDispatchMetrics(f),
+		Proxy:      newProxyMetrics(f),
+		Providers:  newProviderMetrics(f),
+		JobPlugins: newJobPluginMetrics(f),
+		Store:      newStoreMetrics(f),
+		Upkeep:     newUpkeepMetrics(f),
+		Nodes:      newNodeMetrics(f),
+		Agent:      newAgentMetrics(f),
+		Panics:     f.counter("vagabond_panics_recovered_total", "Panics recovered without ending the process."),
 	}
 }
 

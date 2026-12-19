@@ -21,13 +21,15 @@ type RegisterRequest struct {
 }
 
 // RegisterResponse reports the job's version after registering and whether
-// it changed, and for a periodic job when it next launches.
+// it changed, for a periodic job when it next launches, and what the job
+// plugins warned of.
 type RegisterResponse struct {
 	Namespace  string
 	Name       string
 	Version    int64
 	Changed    bool
 	NextLaunch *time.Time `json:",omitempty"`
+	Warnings   []string   `json:",omitempty"`
 }
 
 // Job is a registered job's standing. Periodic and NextLaunch are set for a
@@ -101,13 +103,15 @@ type RunRequest struct {
 	Meta   map[string]string
 }
 
-// DispatchResponse identifies a run that has started. Its executions are read
-// from GET /v1/dispatch/{id} as they are created.
+// DispatchResponse identifies a run that has started, with what the job
+// plugins warned of. Its executions are read from GET /v1/dispatch/{id} as
+// they are created.
 type DispatchResponse struct {
 	Namespace  string
 	Job        string
 	JobVersion int64
 	DispatchID string
+	Warnings   []string `json:",omitempty"`
 }
 
 // Dispatch is GET /v1/dispatch/{id}: one run, the metadata it was given, and
@@ -140,11 +144,13 @@ type PlanRequest struct {
 	Meta   map[string]string
 }
 
-// Plan is where every task would run. NextLaunch is set for a periodic job
-// file: when it would first launch if it were registered now.
+// Plan is where every task would run, and what the job plugins warned of.
+// NextLaunch is set for a periodic job file: when it would first launch if it
+// were registered now.
 type Plan struct {
 	Tasks      []TaskPlan
 	NextLaunch *time.Time `json:",omitempty"`
+	Warnings   []string   `json:",omitempty"`
 }
 
 // TaskPlan is one task's admission and ranking. Selected is empty when nothing

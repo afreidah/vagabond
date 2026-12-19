@@ -86,13 +86,16 @@ func (c *JobRegisterCommand) Run(args []string) int {
 	return c.register(context.Background(), client, string(src))
 }
 
-// register stores src as a job's new version when it changed, and reports the
-// version it is at and, for a periodic job, when it next launches.
+// register stores src as a job's new version when it changed, and reports
+// what the job plugins warned of, the version it is at and, for a periodic
+// job, when it next launches.
 func (m *Meta) register(ctx context.Context, client *api.Client, src string) int {
 	registered, err := client.Register(ctx, m.namespace, src)
 	if err != nil {
 		return m.apiFailure(err)
 	}
+
+	m.warnAll(registered.Warnings)
 
 	if registered.Changed {
 		m.Ui.Output(fmt.Sprintf("Job %q registered as version %d in namespace %q.",

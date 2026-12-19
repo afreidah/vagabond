@@ -58,18 +58,18 @@ func NewJobs() *Jobs {
 // WRITES
 // -------------------------------------------------------------------------
 
-// Register stores source as the job's next version when it differs from the
-// current one, with the schedule and type spec declares, and reports the job's
-// version afterwards and whether it changed. Registering a stopped job always
-// makes a new version.
+// Register stores source and the patches job plugins made to it as the job's
+// next version when they differ from the current one, with the schedule and
+// type spec declares, and reports the job's version afterwards and whether it
+// changed. Registering a stopped job always makes a new version.
 func (s *Jobs) Register(
-	_ context.Context, namespace, name string, source []byte, spec *job.Job, now time.Time,
+	_ context.Context, namespace, name string, source []byte, patches []jobs.Patch, spec *job.Job, now time.Time,
 ) (int64, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	key := jobKey{namespace, name}
-	fingerprint := jobs.Fingerprint(source)
+	fingerprint := jobs.Fingerprint(source, patches)
 	current, ok := s.jobs[key]
 
 	if ok && !current.Stopped && s.latest(key).Fingerprint == fingerprint {
@@ -80,7 +80,7 @@ func (s *Jobs) Register(
 
 	s.versions[key] = append(s.versions[key], jobs.Version{
 		Namespace: namespace, Name: name, Version: version,
-		Source: bytes.Clone(source), Fingerprint: fingerprint, Created: now,
+		Source: bytes.Clone(source), Patches: slices.Clone(patches), Fingerprint: fingerprint, Created: now,
 	})
 
 	next := jobs.Job{
@@ -236,9 +236,11 @@ func (s *Jobs) Version(_ context.Context, namespace, name string, version int64)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	for _, v := range s.versions[jobKey{namespace, name}] {
-		if v.Version == version {
-			v.Source = bytes.Clone(v.Source)
+	stored := s.versions[jobKey{namespace, name}]
+
+	for i := range stored {
+		if v := stored[i]; v.Version == version {
+			v.Source, v.Patches = bytes.Clone(v.Source), slices.Clone(v.Patches)
 
 			return &v, nil
 		}
@@ -247,7 +249,8 @@ func (s *Jobs) Version(_ context.Context, namespace, name string, version int64)
 	return nil, fmt.Errorf("%w: %q version %d", jobs.ErrNotFound, name, version)
 }
 
-// Versions returns every version of a job, newest first, without source.
+// Versions returns every version of a job, newest first, without source or
+// patches.
 func (s *Jobs) Versions(_ context.Context, namespace, name string) ([]*jobs.Version, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -255,8 +258,9 @@ func (s *Jobs) Versions(_ context.Context, namespace, name string) ([]*jobs.Vers
 	stored := s.versions[jobKey{namespace, name}]
 	out := make([]*jobs.Version, 0, len(stored))
 
-	for _, v := range slices.Backward(stored) {
-		v.Source = nil
+	for i := range slices.Backward(stored) {
+		v := stored[i]
+		v.Source, v.Patches = nil, nil
 		out = append(out, &v)
 	}
 

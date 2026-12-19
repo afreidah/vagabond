@@ -16,6 +16,7 @@ window.vagabondDiagram = {
     '    CLI([vagabond CLI]):::entry',
     '    CALLER([Service<br>callers]):::entry',
     '    STORE[("Store<br>Postgres / CockroachDB")]:::storage',
+    '    JOBPLUGIN[Job plugins<br>gRPC]:::data',
     '',
     '    subgraph SRV [vagabond server]',
     '        AUTHN[API authentication<br>tokens, certificates]:::filter',
@@ -58,6 +59,7 @@ window.vagabondDiagram = {
     '    CLI -->|HTTP/JSON, token| AUTHN',
     '    AUTHN -->|token and its access| API',
     '    API -->|register, run, plan| JOBS',
+    '    JOBS -->|Describe, Mutate, Validate| JOBPLUGIN',
     '    JOBS -->|plan| SCHED',
     '    JOBS -->|run, dispatch| DISP',
     '    DISP -->|each task| SCHED',
@@ -130,7 +132,12 @@ window.vagabondDiagram = {
     JOBS: {
       title: 'Job loading (jobspec, jobs)',
       badge: 'process', badgeText: 'parse and load',
-      body: '<p><code>jobspec</code> decodes the HCL, substitutes <code>${meta.*}</code> and validates, reporting diagnostics against source lines. An invalid job is a 400 carrying them.</p><p><code>jobs</code> loads a job for <code>run</code>, <code>register</code> and <code>dispatch</code>, and checks dispatch metadata against <code>parameterized</code>. Registered jobs are stored as numbered versions; a file that differs only in formatting adds none. A stopped job cannot be dispatched until it is registered again; a purged one is deleted with its versions, and registering it again starts at version 1. <code>job revert</code> reads an earlier version&rsquo;s source and registers it again as a new version.</p><p>A job file sent to <code>POST /v1/jobs/run</code> is not registered, and its dispatch records <code>JobVersion</code> 0.</p><p><a href="../../docs/job-specification/">Job specification &rarr;</a></p>'
+      body: '<p><code>jobspec</code> decodes the HCL, substitutes <code>${meta.*}</code> and validates, reporting diagnostics against source lines. An invalid job is a 400 carrying them.</p><p><code>jobs</code> loads a job for <code>run</code>, <code>register</code> and <code>dispatch</code>, and checks dispatch metadata against <code>parameterized</code>. Registered jobs are stored as numbered versions; a file that differs only in formatting adds none. A stopped job cannot be dispatched until it is registered again; a purged one is deleted with its versions, and registering it again starts at version 1. <code>job revert</code> reads an earlier version&rsquo;s source and registers it again as a new version.</p><p>Every job registered, dispatched, run or planned passes the configured job plugins first, through <code>submission</code>. A version keeps the source as sent and the plugins&rsquo; patches beside it, and every launch applies them again after parsing, so launches never wait on a plugin.</p><p>A job file sent to <code>POST /v1/jobs/run</code> is not registered, and its dispatch records <code>JobVersion</code> 0.</p><p><a href="../../docs/job-specification/">Job specification &rarr;</a></p>'
+    },
+    JOBPLUGIN: {
+      title: 'Job plugins',
+      badge: 'data', badgeText: 'operator programs',
+      body: '<p>gRPC servers an operator runs and declares in <code>job_plugin</code> blocks, called in order over mutual TLS, or in plain text on loopback. Each describes the hooks it takes, <code>mutate</code> and <code>validate</code>, and the operations it wants; the server asks again whenever its connection ends.</p><p><code>Mutate</code> is sent the job&rsquo;s JSON form and answers with an RFC 6902 patch, loaded back as a job file before the next plugin sees it. <code>Validate</code> is sent the final job and answers with violations; every plugin is asked, so a 400 lists every reason. A plugin that gets no usable answer within its <code>timeout</code> fails the submission with a 503, or is skipped with a warning under <code>failure_policy = "ignore"</code>.</p><p><a href="../../docs/job-plugins/">Job plugins &rarr;</a></p>'
     },
     SCHED: {
       title: 'Admission and ranking',
@@ -285,5 +292,5 @@ window.vagabondDiagram = {
 | <span class="dg-swatch dg-decision"></span> | Admission and ranking |
 | <span class="dg-swatch dg-filter"></span> | Boundaries: API authentication, the proxy listener, the plugin interfaces and the agent listener |
 | <span class="dg-swatch dg-storage"></span> | State: the store and the connected nodes |
-| <span class="dg-swatch dg-success"></span> | External platforms, runtimes and service instances |
+| <span class="dg-swatch dg-success"></span> | External platforms, runtimes, job plugins and service instances |
 | <span class="dg-swatch dg-background"></span> | Upkeep timers |

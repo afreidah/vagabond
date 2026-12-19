@@ -3,10 +3,12 @@
 #
 # Author: Alex Freidah
 #
-# Generates the agent and executor protocols' Go bindings beside the protos. The
-# plugins run through `go tool`, so their versions are pinned by go.mod. The
-# agent protocol is gRPC and the executor protocol ttRPC, so each service gets
-# stubs from its own plugin only.
+# Generates the agent, executor and job plugin protocols' Go bindings beside the
+# protos, and the job plugin protocol's Ruby stubs for the guardrails example.
+# The Go plugins run through `go tool`, so go.mod pins their versions; the Ruby
+# plugins run on the Buf Schema Registry at the versions named, matching the
+# example's Gemfile. The agent and job plugin protocols are gRPC and the
+# executor protocol ttRPC, so each service gets stubs from its own plugin only.
 # -------------------------------------------------------------------------------
 
 version: v2
@@ -24,7 +26,16 @@ plugins:
     opt: paths=source_relative
     types:
       - vagabond.agent.v1.Executor
+  - remote: buf.build/protocolbuffers/ruby:v37.0
+    out: examples/job-plugins/guardrails/lib
+    types:
+      - vagabond.jobplugin.v1.JobPlugin
+  - remote: buf.build/grpc/ruby:v1.86.1
+    out: examples/job-plugins/guardrails/lib
+    types:
+      - vagabond.jobplugin.v1.JobPlugin
 inputs:
   - directory: .
     paths:
       - internal/agentrpc
+      - jobplugin

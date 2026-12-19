@@ -303,6 +303,14 @@ func (m *Meta) apiFailure(err error) int {
 	return ExitFailure
 }
 
+// warnAll shows each warning the server answered with, such as what a job
+// plugin warned of.
+func (m *Meta) warnAll(warnings []string) {
+	for _, w := range warnings {
+		m.Ui.Warn("Warning: " + w)
+	}
+}
+
 // Errorf reports a failure through the UI and returns the failure exit code,
 // so that a command can end with a single return statement.
 func (m *Meta) Errorf(format string, args ...any) int {

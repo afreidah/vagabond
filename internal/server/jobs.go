@@ -16,11 +16,13 @@ import (
 	"github.com/afreidah/vagabond/internal/api"
 	"github.com/afreidah/vagabond/internal/execution"
 	"github.com/afreidah/vagabond/internal/jobs"
+	"github.com/afreidah/vagabond/internal/submission"
 )
 
-// registerJob stores a job's source as a new version when it changed, and
-// answers with the version it is at and, for a periodic job, when it next
-// launches.
+// registerJob stores a job's source, with the patches its job plugins made,
+// as a new version when either changed, and answers with the version it is
+// at, for a periodic job when it next launches, and what the plugins warned
+// of.
 func (s *Server) registerJob(r *http.Request) (any, error) {
 	var req api.RegisterRequest
 	if err := decode(r, &req); err != nil {
@@ -29,19 +31,21 @@ func (s *Server) registerJob(r *http.Request) (any, error) {
 
 	parsed, diags := jobs.ForRegister("job", []byte(req.Source))
 
-	j, ns, err := s.submitted(r, parsed, diags)
+	res, ns, err := s.submitted(r, submission.Register, parsed, diags)
 	if err != nil {
 		return nil, err
 	}
 
-	version, changed, err := s.jobs.Register(r.Context(), ns, j.Name, []byte(req.Source), j, s.now())
+	j := res.Job
+
+	version, changed, err := s.jobs.Register(r.Context(), ns, j.Name, []byte(req.Source), res.Patches, j, s.now())
 	if err != nil {
 		return nil, err
 	}
 
 	s.jobsChanged()
 
-	resp := api.RegisterResponse{Namespace: ns, Name: j.Name, Version: version, Changed: changed}
+	resp := api.RegisterResponse{Namespace: ns, Name: j.Name, Version: version, Changed: changed, Warnings: res.Warnings}
 
 	// The next launch counts from the last launch the store kept for the job
 	if j.Periodic.Active() {

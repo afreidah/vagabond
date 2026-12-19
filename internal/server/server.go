@@ -30,6 +30,7 @@ import (
 	"github.com/afreidah/vagabond/internal/jobs"
 	"github.com/afreidah/vagabond/internal/nodes"
 	"github.com/afreidah/vagabond/internal/state"
+	"github.com/afreidah/vagabond/internal/submission"
 	"github.com/afreidah/vagabond/internal/telemetry"
 )
 
@@ -91,7 +92,7 @@ type serverExecutions interface {
 type serverJobs interface {
 	jobs.Reader
 	Register(
-		ctx context.Context, namespace, name string, source []byte, spec *job.Job, now time.Time,
+		ctx context.Context, namespace, name string, source []byte, patches []jobs.Patch, spec *job.Job, now time.Time,
 	) (int64, bool, error)
 	Jobs(ctx context.Context, namespace string) ([]*jobs.Job, error)
 	Versions(ctx context.Context, namespace, name string) ([]*jobs.Version, error)
@@ -183,6 +184,8 @@ type Server struct {
 
 	keys     *identity.Keyring // the identity signing keys, nil on a server without Vault
 	renderer dispatch.Renderer // renders tasks' templates at submit
+
+	plugins *submission.Plugins // the job plugins a submitted job passes through; nil for none
 }
 
 // -------------------------------------------------------------------------
@@ -250,6 +253,12 @@ func WithKeyring(keys *identity.Keyring) Option {
 // Without it, a task with templates fails.
 func WithRenderer(r dispatch.Renderer) Option {
 	return func(s *Server) { s.renderer = r }
+}
+
+// WithPlugins passes every job registered, dispatched, run or planned through
+// plugins first. Without it, jobs pass through none.
+func WithPlugins(plugins *submission.Plugins) Option {
+	return func(s *Server) { s.plugins = plugins }
 }
 
 // New builds a server over its stores, with a dispatcher that records to the

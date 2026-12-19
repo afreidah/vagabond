@@ -133,7 +133,7 @@ func (q *Queries) GetJob(ctx context.Context, arg GetJobParams) (GetJobRow, erro
 }
 
 const getJobVersion = `-- name: GetJobVersion :one
-SELECT namespace, name, version, source, fingerprint, created_at
+SELECT namespace, name, version, source, patches, fingerprint, created_at
 FROM job_versions
 WHERE namespace = $1 AND name = $2 AND version = $3
 `
@@ -144,14 +144,25 @@ type GetJobVersionParams struct {
 	Version   int64
 }
 
-func (q *Queries) GetJobVersion(ctx context.Context, arg GetJobVersionParams) (JobVersion, error) {
+type GetJobVersionRow struct {
+	Namespace   string
+	Name        string
+	Version     int64
+	Source      string
+	Patches     string
+	Fingerprint string
+	CreatedAt   time.Time
+}
+
+func (q *Queries) GetJobVersion(ctx context.Context, arg GetJobVersionParams) (GetJobVersionRow, error) {
 	row := q.db.QueryRow(ctx, getJobVersion, arg.Namespace, arg.Name, arg.Version)
-	var i JobVersion
+	var i GetJobVersionRow
 	err := row.Scan(
 		&i.Namespace,
 		&i.Name,
 		&i.Version,
 		&i.Source,
+		&i.Patches,
 		&i.Fingerprint,
 		&i.CreatedAt,
 	)
@@ -159,8 +170,8 @@ func (q *Queries) GetJobVersion(ctx context.Context, arg GetJobVersionParams) (J
 }
 
 const insertJobVersion = `-- name: InsertJobVersion :exec
-INSERT INTO job_versions (namespace, name, version, source, fingerprint, created_at)
-VALUES ($1, $2, $3, $4, $5, $6)
+INSERT INTO job_versions (namespace, name, version, source, patches, fingerprint, created_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
 `
 
 type InsertJobVersionParams struct {
@@ -168,6 +179,7 @@ type InsertJobVersionParams struct {
 	Name        string
 	Version     int64
 	Source      string
+	Patches     string
 	Fingerprint string
 	CreatedAt   time.Time
 }
@@ -178,6 +190,7 @@ func (q *Queries) InsertJobVersion(ctx context.Context, arg InsertJobVersionPara
 		arg.Name,
 		arg.Version,
 		arg.Source,
+		arg.Patches,
 		arg.Fingerprint,
 		arg.CreatedAt,
 	)

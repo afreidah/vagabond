@@ -115,13 +115,13 @@ Every non-2xx response from a route in the table below has this body:
 | Status | Cause |
 |---|---|
 | 200 | Success. Every route answers 200; none use 201 or 204 |
-| 400 | Unreadable or oversized body; invalid job file (with `Diagnostics`); metadata the job does not permit; conflicting or undeclared namespace; malformed dispatch or execution ID; plan with both `Source` and `Name`; an `offset` or `limit` that is not a whole number of at least zero; an unknown `state`; a periodic job or a service sent to run, or a service sent to dispatch |
+| 400 | Unreadable or oversized body; invalid job file, or a job a [job plugin](job-plugins.md) refused or changed into an invalid one (with `Diagnostics`); a dispatch or plan of a version whose kept patch no longer applies; metadata the job does not permit; conflicting or undeclared namespace; malformed dispatch or execution ID; plan with both `Source` and `Name`; an `offset` or `limit` that is not a whole number of at least zero; an unknown `state`; a periodic job or a service sent to run, or a service sent to dispatch |
 | 401 | On a server with tokens, no token (`this server requires an API token`) or one it does not know (`this server does not accept the API token sent`), with `WWW-Authenticate: Bearer`. On a server whose `tls` block names a `ca`, no verified client certificate (`this server requires a client certificate`). Never on `/v1/health` or `/.well-known/jwks.json` |
 | 403 | The token lacks the access the route needs: `token "ci" has no write access to namespace "default"`, `token "ci" is not a management token`. See [Authentication](#authentication) |
 | 404 | Job not registered in the namespace; no such dispatch or execution; the signing keys of a server with no `vault` block |
 | 409 | Dispatching or planning (by `Name`) a stopped job |
 | 500 | Anything else: a store error other than an unreachable store, an internal error. Logged by the server. A panic in a handler is `{"Error":"internal error"}`, never the panic value, and is logged with its stack; one in an output response already begun cuts the connection instead ([Panics](dispatch.md#panics)) |
-| 503 | The store is unreachable: connection refused, broken or timed out. Nothing was written; the same request can be retried once the store is back. Other store errors are 500. Also the signing keys before the server has read any |
+| 503 | The store is unreachable: connection refused, broken or timed out. Nothing was written; the same request can be retried once the store is back. Other store errors are 500. Also the signing keys before the server has read any, and a register, dispatch, run or plan whose [job plugin](job-plugins.md#failures) got no usable answer under `failure_policy = "fail"` |
 
 Error messages carry the identifier, for example
 `job not registered: "build" in namespace "default"`,
@@ -208,6 +208,11 @@ this server's deployer so the deployments start at once rather than within
 5 s. The response does not wait for any deployment; read them with
 [`GET /v1/job/{name}`](#read-a-job).
 
+Before anything is stored the job passes the server's
+[job plugins](job-plugins.md). The version keeps the source as sent and,
+beside it, the patches the plugins' mutate hooks answered, applied at every
+read.
+
 | Parameter | In | Description |
 |---|---|---|
 | `namespace` | query | See [namespaces](#namespaces) |
@@ -231,7 +236,10 @@ Response, `RegisterResponse`:
   "Namespace": "default",
   "Name": "build",
   "Version": 3,
-  "Changed": true
+  "Changed": true,
+  "Warnings": [
+    "Job plugin \"guardrails\": task compile sets no timeout, so it is given 30m"
+  ]
 }
 ```
 
@@ -240,10 +248,13 @@ Response, `RegisterResponse`:
 | `Namespace` | Namespace the job was registered in |
 | `Name` | Job name from the file |
 | `Version` | Current version after the call |
-| `Changed` | `false` when the formatted source matched the current version and nothing was stored |
+| `Changed` | `false` when the source and the plugins' patches matched the current version and nothing was stored |
 | `NextLaunch` | When a periodic job next launches, in UTC. Left out for any other job |
+| `Warnings` | What the job plugins warned of, each prefixed with its plugin's name. Left out when there is none |
 
-Errors: 400 (invalid job, namespace), 503.
+Errors: 400 (invalid job, or one a job plugin refused or changed into an
+invalid one, with `Diagnostics`; namespace), 503 (store, or a job plugin with
+no usable answer).
 
 ### List jobs
 
@@ -479,8 +490,11 @@ another server resumes the run; see [dispatch](dispatch.md#leases).
 `POST /v1/job/{name}/dispatch`
 
 Starts a run of the job's current version with the given metadata. Metadata is
-checked against the keys the job's `parameterized` block declares before
-anything is recorded.
+checked against the keys the job's `parameterized` block declares, and the
+version, with its kept patches applied and its metadata filled in, passes the
+[job plugins](job-plugins.md) before anything is recorded. A parameterized job
+is changed by their mutate hooks here; any other job was changed when it was
+registered and is only validated. The run uses the job as the plugins left it.
 
 | Parameter | In | Description |
 |---|---|---|
@@ -517,15 +531,16 @@ Response, `DispatchResponse`:
 | `Job` | Job name |
 | `JobVersion` | Version dispatched |
 | `DispatchID` | ID to read with `GET /v1/dispatch/{id}` |
+| `Warnings` | What the job plugins warned of, each prefixed with its plugin's name. Left out when there is none |
 
 Errors:
 
 | Status | Cause |
 |---|---|
-| 400 | Empty or malformed body; metadata the job does not permit (`job "build" is not parameterized, so dispatch takes no metadata`, undeclared key, missing required key); job invalid with this metadata (with `Diagnostics`); namespace; a [service](services.md), which has no runs: `job "<job>" is a service, deployed while it is registered; it has no runs to dispatch` |
+| 400 | Empty or malformed body; metadata the job does not permit (`job "build" is not parameterized, so dispatch takes no metadata`, undeclared key, missing required key); job invalid with this metadata, refused by a job plugin, or changed by one into an invalid job (with `Diagnostics`); a kept patch that no longer applies; namespace; a [service](services.md), which has no runs: `job "<job>" is a service, deployed while it is registered; it has no runs to dispatch` |
 | 404 | Job not registered in the namespace |
 | 409 | Job is stopped |
-| 503 | Store unreachable; no run was started |
+| 503 | Store unreachable, or a job plugin got no usable answer; no run was started |
 
 Quota and capacity refusals are not errors on this route. They happen after the
 response, and the dispatch ends `unanswered` with the reason in `Error`.
@@ -561,9 +576,12 @@ Request, `RunRequest`:
 | `Meta` | Metadata the file's `${meta.<key>}` references resolve against, over the job's `meta` block |
 
 Response: `DispatchResponse`, as for [dispatch](#dispatch-a-registered-job).
+The job with its metadata filled in passes the [job plugins](job-plugins.md),
+mutate and validate, and the run uses the job as they left it.
 
-Errors: 400 (invalid job or metadata, with `Diagnostics`; a periodic job; a
-service; namespace), 503.
+Errors: 400 (invalid job or metadata, or refused by a job plugin, with
+`Diagnostics`; a periodic job; a service; namespace), 503 (store, or a job
+plugin with no usable answer).
 
 ### List dispatches
 
@@ -705,7 +723,10 @@ curl -s -X DELETE http://127.0.0.1:4747/v1/dispatch/0192a4c8-7f3e-7b21-9c4d-5e6f
 
 Runs admission and ranking for every task and reports where each would run.
 Nothing is dispatched or reserved. Usage comes from the server's last usage
-snapshot. Admission and ranking rules: [scheduling](scheduling.md).
+snapshot. Admission and ranking rules: [scheduling](scheduling.md). The job is
+planned as the [job plugins](job-plugins.md) leave it, each sent
+`OPERATION_PLAN`, and changed as a dispatch (with `Name`) or a run (with
+`Source`) would change it.
 
 | Parameter | In | Description |
 |---|---|---|
@@ -784,9 +805,11 @@ Response, `Plan`:
 | `Tiers` | Tier mode the candidates were ordered under: `strict` or `weighted` (see [tiers](scheduling.md#tiers)) |
 | `Deploys` | For a [service](services.md): every provider it would be deployed to, each once, the admitted ones best first, then those rejected only for reasons that may clear (`quota-exhausted`, `provider-disabled`, `node-disabled`, `provider-unhealthy`), so they take requests once the reasons clear. Left out for any other task, and for a service with nowhere to deploy |
 | `NextLaunch` | With a `Source` that has a [`periodic`](job-specification.md#periodic-block) block: when the job would first launch if it were registered now, in UTC. Left out otherwise |
+| `Warnings` | What the job plugins warned of, each prefixed with its plugin's name. Left out when there is none |
 
-Errors: 400 (invalid job or metadata, both `Source` and `Name`, namespace), 404
-and 409 (with `Name`: not registered, stopped), 503 (with `Name`).
+Errors: 400 (invalid job or metadata, refused by a job plugin, both `Source`
+and `Name`, namespace), 404 and 409 (with `Name`: not registered, stopped), 503
+(with `Name`, the store; either way, a job plugin with no usable answer).
 
 ```bash
 jq -Rs '{Source: .}' build.hcl | curl -s -X POST --data-binary @- http://127.0.0.1:4747/v1/jobs/plan

@@ -85,7 +85,7 @@ server under a supervisor that restarts it.
 | Source | `internal/state/postgres/migrations/*.sql`, embedded in the binary |
 | Applied | At every `vagabond server` start, pending ones only |
 | Version table | `goose_db_version`, created by goose |
-| Expected version | `19` in this release (`SchemaVersion`) |
+| Expected version | `20` in this release (`SchemaVersion`) |
 | Connection | A separate `database/sql` connection opened from the DSN as written and closed after; the 5s `connect_timeout` default does not apply to it |
 
 After migrating, the server reads `MAX(version_id)` from `goose_db_version`
@@ -95,8 +95,8 @@ for:
 | Database version | Result |
 |---|---|
 | Equal | Starts |
-| Lower | Refuses: `older than the 19 this binary expects; a migration may have failed partway` |
-| Higher | Refuses: `newer than the 19 this binary expects; upgrade vagabond` |
+| Lower | Refuses: `older than the 20 this binary expects; a migration may have failed partway` |
+| Higher | Refuses: `newer than the 20 this binary expects; upgrade vagabond` |
 
 - There is no command to migrate down. The files carry `Down` sections, but
   the binary never runs them. Rolling back a release means restoring a backup
@@ -127,6 +127,7 @@ for:
 | 17 | `00017_disabled.sql` | `disabled_providers` renamed `disabled`, with `kind` (`'provider'` for existing rows) and `drain_deadline`; primary key `(kind, name)` |
 | 18 | `00018_deployments.sql` | `jobs.service`, `FALSE` for existing rows; `deployments`, empty, unique on `(namespace, job, version, provider)` |
 | 19 | `00019_events.sql` | `events`, empty; index `events_created_at`; `event_head`, empty until the first event is written |
+| 20 | `00020_job_patches.sql` | `job_versions.patches`, `'[]'` for existing rows |
 
 ## Schema
 
@@ -139,7 +140,7 @@ Interactive version, with columns and indexes on each table:
 | Table | Primary key | Holds |
 |---|---|---|
 | `jobs` | `(namespace, name)` | Each registered job's current version, whether it is stopped, and the schedule that version launches by |
-| `job_versions` | `(namespace, name, version)` | Every registered version's source as written, and the fingerprint of its formatted form |
+| `job_versions` | `(namespace, name, version)` | Every registered version's source as written, the job plugins' patches to it, and the fingerprint of both |
 | `periodic_launches` | `(namespace, name)` | When each periodic job last launched |
 | `dispatches` | `dispatch_id` | One row per run of a job: state, error, task count, lease owner, epoch and expiry, a requested cancel, when it was done |
 | `executions` | `id` | One row per attempt of one task on one provider, with its result and stored output |
@@ -161,7 +162,8 @@ Interactive version, with columns and indexes on each table:
 | `jobs.crons`, `time_zone`, `prohibit_overlap` | The current version's [`periodic`](job-specification.md#periodic-block) block, with the zone and overlap rule filled in. `crons` is `'{}'` for a job with no block or a disabled one |
 | `jobs.service` | Whether the current version is a service job, which the deployer deploys rather than dispatches |
 | `job_versions.source` | Job file as submitted |
-| `job_versions.fingerprint` | SHA-256 of the `hclwrite`-formatted source; registering an unchanged, running job creates no version |
+| `job_versions.patches` | JSON array of the [job plugins'](job-plugins.md) changes, `{"plugin", "ops"}` each, `ops` an RFC 6902 JSON patch; applied in order after the source is parsed, at every launch. `'[]'` for a version no plugin changed |
+| `job_versions.fingerprint` | SHA-256 of the `hclwrite`-formatted source, followed by each patch's plugin name and operations; registering an unchanged, running job creates no version |
 
 Registering reads the current version and inserts the next in one
 serializable transaction. When the new version makes the job periodic, and the

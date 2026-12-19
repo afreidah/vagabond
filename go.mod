@@ -13,6 +13,7 @@ require (
 	github.com/containerd/go-cni v1.1.15
 	github.com/containerd/ttrpc v1.2.10
 	github.com/distribution/reference v0.6.0
+	github.com/evanphx/json-patch/v5 v5.9.11
 	github.com/go-jose/go-jose/v4 v4.1.9
 	github.com/google/go-cmp v0.7.0
 	github.com/google/uuid v1.6.0

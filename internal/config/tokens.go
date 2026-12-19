@@ -60,26 +60,16 @@ type TokenNamespace struct {
 // no secret, both or neither of management and namespaces, a policy other
 // than read or write, or a namespace that is not declared.
 func (f *File) validateTokens() hcl.Diagnostics {
-	var diags hcl.Diagnostics
-
 	declared := map[string]bool{job.DefaultNamespace: true}
 	for i := range f.Namespaces {
 		declared[f.Namespaces[i].Name] = true
 	}
 
-	seen := make(map[string]bool, len(f.Tokens))
+	diags := duplicates(f.Tokens, func(t *Token) string { return t.Name }, "Duplicate token",
+		"Two tokens are named %q. The name is what logs and records show for a request, so it must identify one.")
 
 	for i := range f.Tokens {
-		t := &f.Tokens[i]
-
-		if seen[t.Name] {
-			diags = append(diags, hclx.Error("Duplicate token", fmt.Sprintf("Two tokens are named %q. "+
-				"The name is what logs and records show for a request, so it must identify one.", t.Name)))
-		}
-
-		seen[t.Name] = true
-
-		diags = append(diags, t.validate(declared)...)
+		diags = append(diags, f.Tokens[i].validate(declared)...)
 	}
 
 	return diags

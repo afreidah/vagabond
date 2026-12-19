@@ -68,6 +68,7 @@ Every line carries `component`, the part of Vagabond that wrote it:
 | `proxy` | Providers that failed to answer a request for a service | `internal/proxy` |
 | `dispatch` | Store writes retried, output capture, provider releases, abandoned dispatches | `internal/dispatch` |
 | `render` | A task's Vault token that could not be revoked after its templates rendered | `internal/render` |
+| `submission` | What each job plugin described, jobs a plugin refused, and plugins skipped | `internal/submission` |
 | `nodes` | Agent connections to the server: serving, registering, disconnecting | `internal/nodes` |
 | `agent` | The agent's node, its connection to the server, and the service instances it stops; every line also carries `node` and `server_addr` | `internal/agent` |
 | `executor` | The containerd and Firecracker executors on a node: trimming logs and removing unused images | `internal/agent/executor` |
@@ -113,6 +114,8 @@ for the whole run, so request lines pass them themselves.
 | `node`, `pool` | An agent node's name and its pool |
 | `image` | An image on an agent node, by its full reference |
 | `provider` | A provider's name |
+| `plugin`, `call` | A [job plugin](job-plugins.md)'s declared name, and its call: `describe`, `mutate` or `validate` |
+| `plugin_name`, `plugin_version`, `hooks`, `operations` | What a job plugin said of itself when it described itself |
 | `task` | The task an execution runs, or the upkeep task that failed |
 | `attempt` | Which attempt at its task an execution is, from 1 |
 | `trace_id`, `span_id` | The trace and span a line was logged under |
@@ -173,6 +176,16 @@ request could not reach the service on that provider before any response.
 A request without a body goes on to the next provider; one with a body is
 answered 502. A request the proxy answers is not logged; it is counted and
 traced ([Telemetry](telemetry.md#proxy)).
+
+`component=submission` writes four messages
+([Job plugins](job-plugins.md#what-plugins-log-and-count)):
+
+| Message | Level | Fields | When |
+|---|---|---|---|
+| `job plugin described` | `info` | `plugin`, `plugin_name`, `plugin_version`, `hooks`, `operations` | A plugin described itself, once per connection |
+| `job plugin named a hook this server does not take` | `warn` | `plugin`, `hook` | A plugin described a hook the server ignores |
+| `job plugin refused the job` | `info` | `plugin`, `operation`, `namespace`, `job`, `violations`, the number of reasons | A plugin's validate hook refused a job |
+| `job plugin skipped` | `warn` | `plugin`, `call`, `error` | A call under `failure_policy = "ignore"` got no usable answer |
 
 `component=render` writes one message, at `warn`: `revoking a task's Vault
 token failed; it lasts until it expires`, with the Vault error in `error` and

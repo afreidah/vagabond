@@ -12,13 +12,13 @@ package config
 
 import (
 	"fmt"
-	"net/url"
 	"strings"
 
 	"github.com/hashicorp/hcl/v2"
 
 	"github.com/afreidah/vagabond/internal/hclx"
 	"github.com/afreidah/vagabond/internal/ptr"
+	"github.com/afreidah/vagabond/internal/rest"
 )
 
 // DefaultVaultAuthPath is the JWT auth method's mount when auth_path is unset.
@@ -60,10 +60,10 @@ func (v *VaultBlock) validate() hcl.Diagnostics {
 
 	var diags hcl.Diagnostics
 
-	u, err := url.Parse(v.Address)
+	u, ok := rest.HTTPURL(v.Address)
 
 	switch {
-	case err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "":
+	case !ok:
 		diags = append(diags, hclx.Error("Invalid Vault address", fmt.Sprintf("The vault block sets "+
 			"address to %q. Write Vault's URL, such as https://vault.example.com:8200.", v.Address)))
 	case v.CA != "" && u.Scheme != "https":

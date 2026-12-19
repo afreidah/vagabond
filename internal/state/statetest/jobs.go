@@ -4,7 +4,8 @@
 // Author: Alex Freidah
 //
 // The rules every store follows for registered jobs: a new version only when
-// the formatted source changed, a stopped job revived by registering it again,
+// the formatted source or a job plugin's patch changed, the patches kept with
+// the version, a stopped job revived by registering it again,
 // a purged one gone with its versions, and namespaces kept apart. For a
 // periodic job, when its last launch is kept or reset, and that a launch is
 // claimed once and never against a stale read. For a service job, that it is
@@ -15,11 +16,13 @@ package statetest
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 
 	"github.com/afreidah/vagabond/internal/job"
 	"github.com/afreidah/vagabond/internal/jobs"
@@ -31,7 +34,9 @@ import (
 
 // JobStore is the part of a store that keeps registered jobs.
 type JobStore interface {
-	Register(ctx context.Context, namespace, name string, source []byte, spec *job.Job, now time.Time) (int64, bool, error)
+	Register(
+		ctx context.Context, namespace, name string, source []byte, patches []jobs.Patch, spec *job.Job, now time.Time,
+	) (int64, bool, error)
 	Stop(ctx context.Context, namespace, name string, now time.Time) error
 	Purge(ctx context.Context, namespace, name string) error
 	Job(ctx context.Context, namespace, name string) (*jobs.Job, error)
@@ -52,6 +57,7 @@ func JobContract(t *testing.T, newStore func(t *testing.T) JobStore) {
 // jobRules are the promises JobContract checks.
 var jobRules = []rule[JobStore]{
 	{"a version is made only on a change, and formatting is not one", versionsOnChange},
+	{"a version keeps its patches, and a new patch is a change", patchesKept},
 	{"a stopped job is kept, and registering it again revives it", stopThenRevive},
 	{"a purged job is gone with its versions, and registering it again starts at version 1", purgeThenRegister},
 	{"namespaces keep same-named jobs apart, and missing jobs are not found", namespacesAndMissing},
@@ -116,13 +122,46 @@ func versionsOnChange(t *testing.T, s JobStore) {
 	}
 
 	v, err := s.Version(t.Context(), "default", "ci", 2)
-	if err != nil || string(v.Source) != ciChanged || v.Fingerprint != jobs.Fingerprint([]byte(ciChanged)) {
+	if err != nil || string(v.Source) != ciChanged || v.Fingerprint != jobs.Fingerprint([]byte(ciChanged), nil) {
 		t.Errorf("Version(2) = %+v, %v; want the changed source", v, err)
 	}
 
 	versions, err := s.Versions(t.Context(), "default", "ci")
 	if err != nil || len(versions) != 2 || versions[0].Version != 2 || versions[0].Source != nil {
 		t.Errorf("Versions() = %+v, %v; want 2 then 1, without source", versions, err)
+	}
+}
+
+// patchesKept: the same source with a plugin's patch makes a new version, the
+// same patch again does not, another patch does, and each version reads back
+// with the patches it was registered with.
+func patchesKept(t *testing.T, s JobStore) {
+	team := []jobs.Patch{{Plugin: "ci-rules", Ops: json.RawMessage(`[{"op":"add","path":"/meta","value":{"team":"platform"}}]`)}}
+	other := []jobs.Patch{{Plugin: "ci-rules", Ops: json.RawMessage(`[{"op":"add","path":"/meta","value":{"team":"ops"}}]`)}}
+
+	steps := []struct {
+		patches []jobs.Patch
+		version int64
+		changed bool
+	}{
+		{nil, 1, true},
+		{team, 2, true},
+		{team, 2, false},
+		{other, 3, true},
+	}
+
+	for i, step := range steps {
+		version, changed, err := s.Register(t.Context(), "default", "ci", []byte(ciSource), step.patches, &job.Job{}, time.Now())
+		if err != nil || version != step.version || changed != step.changed {
+			t.Errorf("step %d: Register() = %d, %t, %v; want %d, %t", i, version, changed, err, step.version, step.changed)
+		}
+	}
+
+	for version, want := range map[int64][]jobs.Patch{1: nil, 2: team, 3: other} {
+		v, err := s.Version(t.Context(), "default", "ci", version)
+		if err != nil || string(v.Source) != ciSource || !cmp.Equal(v.Patches, want, cmpopts.EquateEmpty()) {
+			t.Errorf("Version(%d) = %+v, %v; want the source with patches %s", version, v, err, want)
+		}
 	}
 }
 
@@ -181,7 +220,7 @@ func purgeThenRegister(t *testing.T, s JobStore) {
 func namespacesAndMissing(t *testing.T, s JobStore) {
 	registerCI(t, s, ciSource, nil, time.Now())
 
-	if _, _, err := s.Register(t.Context(), "research", "ci", []byte(ciChanged), &job.Job{}, time.Now()); err != nil {
+	if _, _, err := s.Register(t.Context(), "research", "ci", []byte(ciChanged), nil, &job.Job{}, time.Now()); err != nil {
 		t.Fatalf("Register() in research = %v", err)
 	}
 
@@ -207,12 +246,12 @@ func periodicListed(t *testing.T, s JobStore) {
 
 	registerCI(t, s, ciSource, daily, registered)
 
-	if _, _, err := s.Register(t.Context(), "default", "plain", []byte(ciSource), &job.Job{}, registered); err != nil {
+	if _, _, err := s.Register(t.Context(), "default", "plain", []byte(ciSource), nil, &job.Job{}, registered); err != nil {
 		t.Fatalf("Register(plain) = %v", err)
 	}
 
 	off := &job.Job{Periodic: &job.Periodic{Crons: daily.Crons, Enabled: new(false)}}
-	if _, _, err := s.Register(t.Context(), "default", "off", []byte(ciSource), off, registered); err != nil {
+	if _, _, err := s.Register(t.Context(), "default", "off", []byte(ciSource), nil, off, registered); err != nil {
 		t.Fatalf("Register(off) = %v", err)
 	}
 
@@ -311,7 +350,7 @@ func servicesListed(t *testing.T, s JobStore) {
 	registered := instant()
 
 	for _, name := range []string{"web", "stopped"} {
-		if _, _, err := s.Register(t.Context(), "default", name, []byte(ciSource), service, registered); err != nil {
+		if _, _, err := s.Register(t.Context(), "default", name, []byte(ciSource), nil, service, registered); err != nil {
 			t.Fatalf("Register(%s) = %v", name, err)
 		}
 	}
@@ -327,7 +366,7 @@ func servicesListed(t *testing.T, s JobStore) {
 		t.Errorf("ServiceJobs() = %+v, %v; want web only", listed, err)
 	}
 
-	if _, _, err := s.Register(t.Context(), "default", "web", []byte(ciChanged), &job.Job{}, registered); err != nil {
+	if _, _, err := s.Register(t.Context(), "default", "web", []byte(ciChanged), nil, &job.Job{}, registered); err != nil {
 		t.Fatalf("Register(web as batch) = %v", err)
 	}
 
@@ -350,7 +389,7 @@ func instant() time.Time {
 func registerCI(t *testing.T, s JobStore, source string, periodic *job.Periodic, now time.Time) (int64, bool) {
 	t.Helper()
 
-	version, changed, err := s.Register(t.Context(), "default", "ci", []byte(source), &job.Job{Periodic: periodic}, now)
+	version, changed, err := s.Register(t.Context(), "default", "ci", []byte(source), nil, &job.Job{Periodic: periodic}, now)
 	if err != nil {
 		t.Fatalf("Register() = %v", err)
 	}

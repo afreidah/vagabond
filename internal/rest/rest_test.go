@@ -190,6 +190,24 @@ func TestCall_CallersOwnFaults(t *testing.T) {
 	}
 }
 
+// Only an http or https URL with a host is an address a call can go to.
+func TestHTTPURL(t *testing.T) {
+	t.Parallel()
+
+	for raw, want := range map[string]bool{
+		"https://vault.example.com:8200": true,
+		"http://127.0.0.1:9000/check":    true,
+		"vault.example.com":              false,
+		"ftp://files.example.com":        false,
+		"https://":                       false,
+		"http://bad host/":               false,
+	} {
+		if _, got := HTTPURL(raw); got != want {
+			t.Errorf("HTTPURL(%q) = %t, want %t", raw, got, want)
+		}
+	}
+}
+
 // An unrecognized body is trimmed and cut at 500 characters.
 func TestExcerpt(t *testing.T) {
 	t.Parallel()

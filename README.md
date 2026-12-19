@@ -303,6 +303,7 @@ Details: [architecture.md](docs/architecture.md).
 | AWS Lambda | [providers/lambda.md](docs/providers/lambda.md) |
 | OCI Functions | [providers/oci-functions.md](docs/providers/oci-functions.md) |
 | Writing a provider plugin | [writing-a-provider.md](docs/writing-a-provider.md) |
+| Job plugins: changing and refusing jobs before they run | [job-plugins.md](docs/job-plugins.md) |
 | Coding conventions | [style-guide.md](docs/style-guide.md) |
 | Build, test, contribute | [CONTRIBUTING.md](CONTRIBUTING.md) |
 
@@ -316,14 +317,13 @@ Not implemented yet. Tracked in [issues](https://github.com/afreidah/vagabond/is
   and resume on the next provider, with checkpoint and restore on agent nodes
   for jobs that have no checkpoint code of their own.
 - Jobs: dispatch payloads, artifacts, build caches, checking out a task's
-  source, submission hooks, variables, and an identity a task can present to a
-  cloud.
+  source, variables, and an identity a task can present to a cloud.
 - CI: commit statuses and push webhooks.
 - Own nodes: Firecracker on arm64.
 - Server: degraded mode that keeps dispatching through a store outage, an
   audit log, an image policy, and redacting secrets from task output.
-- Operations: an event stream, blocking queries, backpressure limits, and
-  version gating for rolling upgrades.
+- Operations: blocking queries, backpressure limits, and version gating for
+  rolling upgrades.
 - Interfaces: a web interface and a read-only terminal UI.
 - Providers: a `worker` plugin.
 - A Nomad task driver that dispatches to Vagabond.
