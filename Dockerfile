@@ -31,6 +31,7 @@ RUN go mod download
 # Copy source code
 COPY cmd/ cmd/
 COPY internal/ internal/
+COPY jobplugin/ jobplugin/
 
 # Build binary (native cross-compilation, no QEMU needed)
 RUN CGO_ENABLED=0 GOOS="${TARGETOS}" GOARCH="${TARGETARCH}" go build \
