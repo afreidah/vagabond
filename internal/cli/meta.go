@@ -361,6 +361,15 @@ func sortedFields(m map[string]string) [][2]string {
 	return pairs
 }
 
+// where names a provider, or one of its agent nodes as provider/node.
+func where(provider, node string) string {
+	if node == "" {
+		return provider
+	}
+
+	return provider + "/" + node
+}
+
 // uiWriter adapts a cli.Ui to io.Writer so the flag package can report through
 // it.
 type uiWriter struct {

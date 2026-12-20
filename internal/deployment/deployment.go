@@ -13,8 +13,6 @@ package deployment
 
 import (
 	"errors"
-	"fmt"
-	"slices"
 	"time"
 
 	"github.com/afreidah/vagabond/internal/execution"
@@ -45,12 +43,7 @@ var ErrUnknownState = errors.New("unknown deployment state")
 
 // ParseState converts in into a State, or reports that it is not one.
 func ParseState(in string) (State, error) {
-	s := State(in)
-	if !slices.Contains(states, s) {
-		return "", fmt.Errorf("%w: %q", ErrUnknownState, in)
-	}
-
-	return s, nil
+	return execution.ParseName(in, states, ErrUnknownState, "states")
 }
 
 // -------------------------------------------------------------------------

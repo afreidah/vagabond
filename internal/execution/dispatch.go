@@ -42,12 +42,7 @@ func DispatchStates() []DispatchState {
 // ParseDispatchState converts in into a DispatchState, or reports that it is
 // not one, listing those that are.
 func ParseDispatchState(in string) (DispatchState, error) {
-	s := DispatchState(in)
-	if !slices.Contains(dispatchStates, s) {
-		return "", unknownName(ErrUnknownDispatchState, in, dispatchStates)
-	}
-
-	return s, nil
+	return ParseName(in, dispatchStates, ErrUnknownDispatchState, "states")
 }
 
 // Dispatch is one run of a job. Error says why an unanswered run got no

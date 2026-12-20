@@ -61,8 +61,13 @@ func ParseID(s string) (ID, error) {
 // QUERIES
 // -------------------------------------------------------------------------
 
-// String returns the canonical hyphenated form.
+// String returns the canonical hyphenated form, or "" for the zero ID, which
+// is how a record with no dispatch or previous attempt stores and reports it.
 func (id ID) String() string {
+	if id.IsZero() {
+		return ""
+	}
+
 	return uuid.UUID(id).String()
 }
 

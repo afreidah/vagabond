@@ -245,13 +245,8 @@ func candidateRows(w io.Writer, candidates []api.Candidate, verbose bool) {
 	for i := range candidates {
 		cand := &candidates[i]
 
-		where := cand.Provider
-		if cand.Node != "" {
-			where += "/" + cand.Node
-		}
-
 		_, _ = fmt.Fprintf(w, "%s\tadmitted\ttier %d\tscore %d\t%s\n",
-			where, cand.Tier, cand.Score, observed(cand))
+			where(cand.Provider, cand.Node), cand.Tier, cand.Score, observed(cand))
 
 		if verbose {
 			for _, s := range cand.Scores {

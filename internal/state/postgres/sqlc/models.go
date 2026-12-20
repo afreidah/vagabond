@@ -58,6 +58,10 @@ type Event struct {
 	Provider   string
 	State      string
 	Detail     string
+	Task       string
+	Node       string
+	DispatchID string
+	Meta       []byte
 }
 
 type EventHead struct {

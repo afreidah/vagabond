@@ -15,6 +15,7 @@ import (
 	"context"
 	"database/sql"
 	"embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -46,7 +47,7 @@ var migrationFS embed.FS
 
 // SchemaVersion is the migration version this binary expects. Raised with every
 // migration added.
-const SchemaVersion = 20
+const SchemaVersion = 21
 
 // connectTimeout bounds opening a connection when the DSN sets none, so an
 // unreachable database fails a request quickly rather than holding it.
@@ -279,6 +280,27 @@ func nullTime(t time.Time) *time.Time {
 	}
 
 	return &t
+}
+
+// metaJSON is a run's metadata as a meta column takes it: the empty object for
+// none, which is also every such column's default.
+func metaJSON(meta map[string]string) ([]byte, error) {
+	if len(meta) == 0 {
+		return []byte("{}"), nil
+	}
+
+	return json.Marshal(meta)
+}
+
+// metaOf reads a meta column back, the empty object as nil, as metadata that
+// was never given reads.
+func metaOf(raw []byte) (map[string]string, error) {
+	var meta map[string]string
+	if err := json.Unmarshal(raw, &meta); err != nil || len(meta) == 0 {
+		return nil, err
+	}
+
+	return meta, nil
 }
 
 // -------------------------------------------------------------------------

@@ -165,6 +165,8 @@ func rowOf(r *execution.Record) db.CreateExecutionParams {
 		Task:          r.Task,
 		Provider:      r.Provider,
 		Node:          r.Node,
+		DispatchID:    r.Dispatch.String(),
+		PreviousID:    r.Previous.String(),
 		Attempt:       int64(r.Attempt),
 		Cpu:           int64(r.CPU),
 		Memory:        int64(r.Memory),
@@ -180,14 +182,6 @@ func rowOf(r *execution.Record) db.CreateExecutionParams {
 		LogsAt:        nullTime(r.LogsAt),
 		LogsStart:     r.LogsStart,
 		LogsTruncated: r.LogsTruncated,
-	}
-
-	if !r.Previous.IsZero() {
-		row.PreviousID = r.Previous.String()
-	}
-
-	if !r.Dispatch.IsZero() {
-		row.DispatchID = r.Dispatch.String()
 	}
 
 	result := r.Result

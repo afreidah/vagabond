@@ -217,7 +217,7 @@ type ListJobVersionsRow struct {
 	CreatedAt   time.Time
 }
 
-// Newest first, without the source.
+// Newest first, without the source or patches.
 func (q *Queries) ListJobVersions(ctx context.Context, arg ListJobVersionsParams) ([]ListJobVersionsRow, error) {
 	rows, err := q.db.Query(ctx, listJobVersions, arg.Namespace, arg.Name)
 	if err != nil {

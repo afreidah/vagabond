@@ -15,6 +15,7 @@ package statetest
 import (
 	"context"
 	"fmt"
+	"maps"
 	"sync"
 	"testing"
 	"time"
@@ -72,7 +73,9 @@ var eventRules = []rule[EventStore]{
 // and end, an execution's creation and change of state, and a deployment's
 // creation, change of state and removal each write one event, numbered from
 // 1. Registering unchanged source, a save in the same state and a deployment
-// change in the same state write none.
+// change in the same state write none. A dispatch's start carries its
+// metadata and its end none; an execution's events carry its task, provider,
+// node and dispatch.
 func eachChangeOneEvent(t *testing.T, s EventStore) {
 	register(t, s, "default", "ci")
 	register(t, s, "default", "ci")
@@ -81,7 +84,7 @@ func eachChangeOneEvent(t *testing.T, s EventStore) {
 		t.Fatalf("Stop() = %v", err)
 	}
 
-	d := dispatched(t, s, held())
+	d := dispatched(t, s, held(), func(d *execution.Dispatch) { d.Meta = map[string]string{"repo": "vagabond"} })
 	r := recorded(t, s, d, time.Time{})
 
 	r.UpdatedAt = instant()
@@ -125,8 +128,14 @@ func eachChangeOneEvent(t *testing.T, s EventStore) {
 		t.Fatalf("Events() head %d, first %d (-want +got):\n%s", page.Head, page.First, diff)
 	}
 
-	if e := page.Events[4]; e.Job != "ci" || e.Provider != "box" || e.Time.IsZero() {
-		t.Errorf("execution event = %+v, want its job, provider and time", e)
+	if started, ended := page.Events[2], page.Events[5]; !maps.Equal(started.Meta, d.Meta) || ended.Meta != nil {
+		t.Errorf("dispatch events carry %v, then %v; want %v at the start only", started.Meta, ended.Meta, d.Meta)
+	}
+
+	e := page.Events[4]
+	if e.Job != "ci" || e.Task != "test" || e.Provider != "box" || e.Node != "box-1" || e.Dispatch != d.ID.String() ||
+		e.Time.IsZero() {
+		t.Errorf("execution event = %+v, want its job, task, provider, node, dispatch and time", e)
 	}
 }
 

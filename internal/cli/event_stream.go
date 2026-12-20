@@ -45,9 +45,12 @@ func (c *EventStreamCommand) Help() string {
 Usage: vagabond event stream [options]
 
   Prints the namespace's events as they happen, one line each, until
-  interrupted: the index, time, topic, job, key, state and, for a failure,
-  why. The key is the dispatch, execution or deployment ID, or the job's
-  name. Events from every server sharing the store arrive in one order.
+  interrupted: the index, time, topic, job, key and state and, for a
+  failure, why. The key is the dispatch, execution or deployment ID, or the
+  job's name. An execution's state follows its task and is followed by the
+  provider, or provider/node, it runs on; a deployment's is followed by its
+  provider; a run's start is followed by its metadata as key=value pairs.
+  Events from every server sharing the store arrive in one order.
 
   Resuming after the last index seen:
 
@@ -114,12 +117,22 @@ func (c *EventStreamCommand) Run(args []string) int {
 	return ExitSuccess
 }
 
-// eventLine renders an event as its index, time, topic, job, key and state,
-// and the detail when there is one.
+// eventLine renders an event as its index, time, topic, job and key, then the
+// state, after an execution's task and before where it runs, then a run's
+// metadata and the detail when there are any.
 func eventLine(e *api.Event) string {
-	line := fmt.Sprintf("%d  %s  %s  %s  %s  %s", e.Index, stamp(e.Time), e.Topic, e.Job, e.Key, e.State)
-	if e.Detail != "" {
-		line += "  " + e.Detail
+	state := strings.TrimSpace(e.Task + " " + e.State)
+	if e.Provider != "" {
+		state += " on " + where(e.Provider, e.Node)
+	}
+
+	line := fmt.Sprintf("%d  %s  %s  %s  %s  %s", e.Index, stamp(e.Time), e.Topic, e.Job, e.Key, state)
+
+	meta := metaFlags(e.Meta)
+	for _, extra := range []string{meta.String(), e.Detail} {
+		if extra != "" {
+			line += "  " + extra
+		}
 	}
 
 	return line

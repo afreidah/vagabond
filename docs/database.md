@@ -85,7 +85,7 @@ server under a supervisor that restarts it.
 | Source | `internal/state/postgres/migrations/*.sql`, embedded in the binary |
 | Applied | At every `vagabond server` start, pending ones only |
 | Version table | `goose_db_version`, created by goose |
-| Expected version | `20` in this release (`SchemaVersion`) |
+| Expected version | `21` in this release (`SchemaVersion`) |
 | Connection | A separate `database/sql` connection opened from the DSN as written and closed after; the 5s `connect_timeout` default does not apply to it |
 
 After migrating, the server reads `MAX(version_id)` from `goose_db_version`
@@ -128,6 +128,7 @@ for:
 | 18 | `00018_deployments.sql` | `jobs.service`, `FALSE` for existing rows; `deployments`, empty, unique on `(namespace, job, version, provider)` |
 | 19 | `00019_events.sql` | `events`, empty; index `events_created_at`; `event_head`, empty until the first event is written |
 | 20 | `00020_job_patches.sql` | `job_versions.patches`, `'[]'` for existing rows |
+| 21 | `00021_event_detail.sql` | `events.task`, `node` and `dispatch_id`, `''` for existing rows; `events.meta`, `'{}'` for existing rows |
 
 ## Schema
 
@@ -362,7 +363,9 @@ index beyond its key; a listing reads it whole, newest first.
 | `topic` | `job`, `dispatch`, `execution` or `deployment` |
 | `namespace`, `job`, `job_version` | What the event belongs to; `job_version` is 0 for a run of a job file |
 | `key` | The dispatch, execution or deployment ID, or the job's name |
+| `task`, `node`, `dispatch_id` | An execution's task, agent node and dispatch; `''` for the other topics, and `node` off agent pools |
 | `provider` | Where an execution ran or a deployment is; `''` for jobs and dispatches |
+| `meta` | JSONB object of strings: the metadata a dispatch's `running` event carries, as `dispatches.meta` holds it; `'{}'` for every other event |
 | `state` | The state reached |
 | `detail` | Why a dispatch, execution or deployment failed; `''` otherwise |
 | `event_head.one` | Always `TRUE`, so the table holds one row |

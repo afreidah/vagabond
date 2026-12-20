@@ -121,18 +121,13 @@ func (s State) Terminal() bool {
 
 // ParseState converts in into a State, or reports that it is not one.
 func ParseState(in string) (State, error) {
-	s := State(in)
-	if !s.Valid() {
-		return "", unknownState(in)
-	}
-
-	return s, nil
+	return ParseName(in, stateNames, ErrUnknownState, "states")
 }
 
 // MarshalText implements encoding.TextMarshaler.
 func (s State) MarshalText() ([]byte, error) {
-	if !s.Valid() {
-		return nil, unknownState(string(s))
+	if _, err := ParseState(string(s)); err != nil {
+		return nil, err
 	}
 
 	return []byte(s), nil
@@ -150,21 +145,19 @@ func (s *State) UnmarshalText(text []byte) error {
 	return nil
 }
 
-// unknownState builds the ErrUnknownState failure for name, listing the valid
-// set.
-func unknownState(name string) error {
-	return unknownName(ErrUnknownState, name, stateNames)
-}
+// ParseName returns in as one of valid, or refuses it behind sentinel, listing
+// valid under noun: `unknown topic "x": valid topics are job, dispatch`.
+func ParseName[T ~string](in string, valid []T, sentinel error, noun string) (T, error) {
+	if name := T(in); slices.Contains(valid, name) {
+		return name, nil
+	}
 
-// unknownName reports that name is none of valid, behind sentinel, listing
-// the names it could have been.
-func unknownName[T ~string](sentinel error, name string, valid []T) error {
 	names := make([]string, 0, len(valid))
 	for _, v := range valid {
 		names = append(names, string(v))
 	}
 
-	return fmt.Errorf("%w %q: valid states are %s", sentinel, name, strings.Join(names, ", "))
+	return "", fmt.Errorf("%w %q: valid %s are %s", sentinel, in, noun, strings.Join(names, ", "))
 }
 
 // -------------------------------------------------------------------------
@@ -179,12 +172,10 @@ func (s State) CanTransition(next State) bool {
 // Transition checks a state change, naming both states in a refusal so the
 // caller that believed the execution was elsewhere can be found.
 func (s State) Transition(next State) error {
-	if !s.Valid() {
-		return unknownState(string(s))
-	}
-
-	if !next.Valid() {
-		return unknownState(string(next))
+	for _, state := range []State{s, next} {
+		if _, err := ParseState(string(state)); err != nil {
+			return err
+		}
 	}
 
 	if !s.CanTransition(next) {

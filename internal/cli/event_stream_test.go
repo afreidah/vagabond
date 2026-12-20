@@ -4,7 +4,8 @@
 // Author: Alex Freidah
 //
 // The stream printed as lines and as JSON until the server stops, against a
-// real server, and a topic refused before anything is printed.
+// real server; a topic refused before anything is printed; and the line each
+// kind of event prints.
 // -------------------------------------------------------------------------------
 
 package cli
@@ -91,5 +92,42 @@ func TestEventStream_UnknownTopic(t *testing.T) {
 	if code, _, stderr := s.at([]string{"event", "stream"}, "-topic", "job,node"); code != ExitFailure ||
 		!strings.Contains(stderr, `unknown topic "node"`) {
 		t.Errorf("event stream -topic job,node: exit %d, want the topic refused\n%s", code, stderr)
+	}
+}
+
+// An execution's line names its task and where it runs, a deployment's its
+// provider, and a run's start its metadata ordered by key, each before any
+// detail.
+func TestEventLine(t *testing.T) {
+	at := time.Date(2026, 12, 19, 18, 21, 38, 0, time.UTC)
+
+	tests := []struct {
+		name  string
+		event api.Event
+		want  string
+	}{
+		{"job", api.Event{Topic: "job", Job: "lint", Key: "lint", State: "registered"},
+			"job  lint  lint  registered"},
+		{"run start", api.Event{
+			Topic: "dispatch", Job: "lint", Key: "d1", State: "running", Meta: map[string]string{"repo": "vagabond", "ref": "main"},
+		}, "dispatch  lint  d1  running  ref=main repo=vagabond"},
+		{"run end", api.Event{Topic: "dispatch", Job: "lint", Key: "d1", State: "unanswered", Detail: "no provider"},
+			"dispatch  lint  d1  unanswered  no provider"},
+		{"on a node", api.Event{
+			Topic: "execution", Job: "lint", Key: "e1", Task: "check", Provider: "homelab", Node: "box-1", State: "running",
+		}, "execution  lint  e1  check running on homelab/box-1"},
+		{"failed", api.Event{
+			Topic: "execution", Job: "lint", Key: "e1", Task: "check", Provider: "lambda", State: "failed", Detail: "infrastructure",
+		}, "execution  lint  e1  check failed on lambda  infrastructure"},
+		{"deployment", api.Event{Topic: "deployment", Job: "web", Key: "p1", Provider: "fly", State: "ready"},
+			"deployment  web  p1  ready on fly"},
+	}
+
+	for _, tt := range tests {
+		tt.event.Index, tt.event.Time = 7, at
+
+		if got, want := eventLine(&tt.event), "7  2026-12-19 18:21:38Z  "+tt.want; got != want {
+			t.Errorf("%s: eventLine() = %q, want %q", tt.name, got, want)
+		}
 	}
 }

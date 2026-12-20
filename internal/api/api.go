@@ -370,8 +370,9 @@ type Health struct {
 
 // Event is one line of GET /v1/event/stream: a job, dispatch, execution or
 // deployment reaching State. Key is the dispatch, execution or deployment ID,
-// or the job's name. A line with Index 0 keeps an idle stream open and
-// carries nothing.
+// or the job's name. Task, Node and DispatchID are an execution's; Meta is a
+// dispatch's, on its running event only. A line with Index 0 keeps an idle
+// stream open and carries nothing.
 type Event struct {
 	Index      int64
 	Time       time.Time
@@ -380,7 +381,11 @@ type Event struct {
 	Job        string
 	JobVersion int64
 	Key        string
-	Provider   string `json:",omitempty"`
+	Task       string            `json:",omitempty"`
+	Provider   string            `json:",omitempty"`
+	Node       string            `json:",omitempty"`
+	DispatchID string            `json:",omitempty"`
+	Meta       map[string]string `json:",omitempty"`
 	State      string
 	Detail     string `json:",omitempty"`
 }
