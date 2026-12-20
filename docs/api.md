@@ -1085,12 +1085,17 @@ output or billing along, write nothing.
 | `Topic` | `job`, `dispatch`, `execution` or `deployment` |
 | `Namespace`, `Job`, `JobVersion` | What the event belongs to. A run of a job file has version 0 |
 | `Key` | The dispatch, execution or deployment ID, or the job's name |
+| `Task` | An execution's task; omitted otherwise |
 | `Provider` | Where an execution ran or a deployment is; omitted for jobs and dispatches |
+| `Node` | The agent node an execution runs on; omitted off agent pools and for other topics |
+| `DispatchID` | The dispatch an execution belongs to; omitted otherwise |
+| `Meta` | The metadata a dispatch's tasks saw, a [secret](job-specification.md#secret-metadata) key's value reading `[redacted]`, as [Read a dispatch](#read-a-dispatch) answers it; on its `running` event only, and omitted when there is none |
 | `State` | The state reached |
 | `Detail` | Why a dispatch, execution or deployment failed; omitted otherwise |
 
 ```json
-{"Index":4182,"Time":"2026-12-17T14:03:09.52Z","Topic":"dispatch","Namespace":"default","Job":"build","JobVersion":3,"Key":"01a27c5e-03ac-7b8d-a4ef-d60e49cc4d70","State":"succeeded"}
+{"Index":4182,"Time":"2026-12-17T14:02:41.07Z","Topic":"dispatch","Namespace":"default","Job":"build","JobVersion":3,"Key":"01a27c5e-03ac-7b8d-a4ef-d60e49cc4d70","Meta":{"ref":"main","repo":"https://github.com/afreidah/vagabond"},"State":"running"}
+{"Index":4183,"Time":"2026-12-17T14:02:41.11Z","Topic":"execution","Namespace":"default","Job":"build","JobVersion":3,"Key":"01a27c5e-03b2-7e14-9c3a-5d8f1b2e4a60","Task":"compile","Provider":"homelab","Node":"box-1","DispatchID":"01a27c5e-03ac-7b8d-a4ef-d60e49cc4d70","State":"pending"}
 ```
 
 **Order.** Indexes follow the order the store committed the changes, without

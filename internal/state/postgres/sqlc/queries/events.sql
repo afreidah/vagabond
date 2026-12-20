@@ -14,13 +14,18 @@ ON CONFLICT (one) DO UPDATE SET head = event_head.head + excluded.head
 RETURNING head;
 
 -- name: InsertEvent :exec
-INSERT INTO events (idx, created_at, topic, namespace, job, job_version, key, provider, state, detail)
-VALUES (@idx, now(), @topic, @namespace, @job, @job_version, @key, @provider, @state, @detail);
+INSERT INTO events (
+    idx, created_at, topic, namespace, job, job_version, key, task, provider, node, dispatch_id, meta, state, detail
+)
+VALUES (
+    @idx, now(), @topic, @namespace, @job, @job_version, @key, @task, @provider, @node, @dispatch_id, @meta, @state,
+    @detail
+);
 
 -- name: ListEvents :many
 -- A namespace's events after an index, oldest first, narrowed by each of the
 -- topics and the job that is not empty.
-SELECT idx, created_at, topic, namespace, job, job_version, key, provider, state, detail
+SELECT idx, created_at, topic, namespace, job, job_version, key, task, provider, node, dispatch_id, meta, state, detail
 FROM events
 WHERE idx > @after AND namespace = @namespace
   AND (cardinality(@topics::text[]) = 0 OR topic = ANY(@topics::text[]))

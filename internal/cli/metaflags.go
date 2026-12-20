@@ -18,19 +18,19 @@ import (
 // repeatable, since the flag package calls Set once per occurrence.
 type metaFlags map[string]string
 
-// String renders the collected pairs, sorted by nothing in particular because
-// the flag package only calls this for usage output.
+// String renders the pairs as key=value, ordered by key and space-separated,
+// as usage output and an event line show metadata.
 func (m *metaFlags) String() string {
-	if m == nil || len(*m) == 0 {
+	if m == nil {
 		return ""
 	}
 
 	pairs := make([]string, 0, len(*m))
-	for k, v := range *m {
-		pairs = append(pairs, k+"="+v)
+	for _, p := range sortedFields(*m) {
+		pairs = append(pairs, p[0]+"="+p[1])
 	}
 
-	return strings.Join(pairs, ",")
+	return strings.Join(pairs, " ")
 }
 
 // Set records one key=value pair. A repeated key is an error rather than a

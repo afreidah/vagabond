@@ -36,9 +36,15 @@ func appendEvents(ctx context.Context, q *db.Queries, evs ...events.Event) error
 	for i := range evs {
 		e := &evs[i]
 
-		err := q.InsertEvent(ctx, db.InsertEventParams{
+		meta, err := metaJSON(e.Meta)
+		if err != nil {
+			return fmt.Errorf("encode the metadata of %s event of %s: %w", e.Topic, e.Key, err)
+		}
+
+		err = q.InsertEvent(ctx, db.InsertEventParams{
 			Idx: head - int64(len(evs)-1-i), Topic: string(e.Topic), Namespace: e.Namespace, Job: e.Job,
-			JobVersion: e.JobVersion, Key: e.Key, Provider: e.Provider, State: e.State, Detail: storable(e.Detail),
+			JobVersion: e.JobVersion, Key: e.Key, Task: e.Task, Provider: e.Provider, Node: e.Node,
+			DispatchID: e.Dispatch, Meta: meta, State: e.State, Detail: storable(e.Detail),
 		})
 		if err != nil {
 			return fmt.Errorf("write %s event of %s: %w", e.Topic, e.Key, err)
@@ -77,19 +83,25 @@ func (s *Store) Events(ctx context.Context, f events.Filter) (events.Page, error
 			return fmt.Errorf("list events in %s: %w", f.Namespace, err)
 		}
 
-		page = events.Page{Head: bounds.Head, First: bounds.First, Events: make([]events.Event, 0, len(rows))}
+		page = events.Page{Head: bounds.Head, First: bounds.First}
+		page.Events, err = mapRows(rows, eventOf)
 
-		for i := range rows {
-			row := &rows[i]
-			page.Events = append(page.Events, events.Event{
-				Index: row.Idx, Time: row.CreatedAt, Topic: events.Topic(row.Topic), Namespace: row.Namespace,
-				Job: row.Job, JobVersion: row.JobVersion, Key: row.Key, Provider: row.Provider, State: row.State,
-				Detail: row.Detail,
-			})
-		}
-
-		return nil
+		return err
 	})
 
 	return page, err
+}
+
+// eventOf rebuilds an event from its row.
+func eventOf(row *db.ListEventsRow) (events.Event, error) {
+	meta, err := metaOf(row.Meta)
+	if err != nil {
+		return events.Event{}, fmt.Errorf("event %d metadata: %w", row.Idx, err)
+	}
+
+	return events.Event{
+		Index: row.Idx, Time: row.CreatedAt, Topic: events.Topic(row.Topic), Namespace: row.Namespace,
+		Job: row.Job, JobVersion: row.JobVersion, Key: row.Key, Task: row.Task, Provider: row.Provider,
+		Node: row.Node, Dispatch: row.DispatchID, Meta: meta, State: row.State, Detail: row.Detail,
+	}, nil
 }

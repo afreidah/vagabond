@@ -1164,8 +1164,18 @@ writes, and how long events are kept, is in
 | `-json` | off | Print each event as a JSON object, as the API sends it |
 
 Each line is the index, time, topic, job, key, state and, for a failure, why.
-The key is the dispatch, execution or deployment ID, or the job's name.
-Indexes count every event in the store, so a filtered stream skips some.
+The key is the dispatch, execution or deployment ID, or the job's name. The
+state reads differently by topic:
+
+| Topic | State reads |
+|---|---|
+| `job` | `<state>` |
+| `dispatch` | `<state>`; the `running` line is followed by the run's metadata as `key=value` pairs, ordered by key, a secret key's value reading `[redacted]` |
+| `execution` | `<task> <state> on <provider>`, or `on <provider>/<node>` on an agent pool |
+| `deployment` | `<state> on <provider>` |
+
+An execution's dispatch ID is in `-json` only. Indexes count every event in
+the store, so a filtered stream skips some.
 
 | Exit | Meaning |
 |---|---|
@@ -1174,10 +1184,10 @@ Indexes count every event in the store, so a filtered stream skips some.
 
 ```shell
 $ vagabond event stream -topic dispatch,execution -job build
-4182  2026-12-17 14:02:41Z  dispatch  build  01a27c5e-03ac-7b8d-a4ef-d60e49cc4d70  running
-4183  2026-12-17 14:02:41Z  execution  build  01a27c5e-03b2-7e14-9c3a-5d8f1b2e4a60  pending
-4185  2026-12-17 14:02:42Z  execution  build  01a27c5e-03b2-7e14-9c3a-5d8f1b2e4a60  accepted
-4186  2026-12-17 14:03:09Z  execution  build  01a27c5e-03b2-7e14-9c3a-5d8f1b2e4a60  succeeded
+4182  2026-12-17 14:02:41Z  dispatch  build  01a27c5e-03ac-7b8d-a4ef-d60e49cc4d70  running  ref=main repo=https://github.com/afreidah/vagabond
+4183  2026-12-17 14:02:41Z  execution  build  01a27c5e-03b2-7e14-9c3a-5d8f1b2e4a60  compile pending on homelab/box-1
+4185  2026-12-17 14:02:42Z  execution  build  01a27c5e-03b2-7e14-9c3a-5d8f1b2e4a60  compile accepted on homelab/box-1
+4186  2026-12-17 14:03:09Z  execution  build  01a27c5e-03b2-7e14-9c3a-5d8f1b2e4a60  compile succeeded on homelab/box-1
 4187  2026-12-17 14:03:09Z  dispatch  build  01a27c5e-03ac-7b8d-a4ef-d60e49cc4d70  succeeded
 ```
 

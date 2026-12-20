@@ -53,8 +53,13 @@ func (q *Queries) EventBounds(ctx context.Context) (EventBoundsRow, error) {
 }
 
 const insertEvent = `-- name: InsertEvent :exec
-INSERT INTO events (idx, created_at, topic, namespace, job, job_version, key, provider, state, detail)
-VALUES ($1, now(), $2, $3, $4, $5, $6, $7, $8, $9)
+INSERT INTO events (
+    idx, created_at, topic, namespace, job, job_version, key, task, provider, node, dispatch_id, meta, state, detail
+)
+VALUES (
+    $1, now(), $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
+    $13
+)
 `
 
 type InsertEventParams struct {
@@ -64,7 +69,11 @@ type InsertEventParams struct {
 	Job        string
 	JobVersion int64
 	Key        string
+	Task       string
 	Provider   string
+	Node       string
+	DispatchID string
+	Meta       []byte
 	State      string
 	Detail     string
 }
@@ -77,7 +86,11 @@ func (q *Queries) InsertEvent(ctx context.Context, arg InsertEventParams) error 
 		arg.Job,
 		arg.JobVersion,
 		arg.Key,
+		arg.Task,
 		arg.Provider,
+		arg.Node,
+		arg.DispatchID,
+		arg.Meta,
 		arg.State,
 		arg.Detail,
 	)
@@ -85,7 +98,7 @@ func (q *Queries) InsertEvent(ctx context.Context, arg InsertEventParams) error 
 }
 
 const listEvents = `-- name: ListEvents :many
-SELECT idx, created_at, topic, namespace, job, job_version, key, provider, state, detail
+SELECT idx, created_at, topic, namespace, job, job_version, key, task, provider, node, dispatch_id, meta, state, detail
 FROM events
 WHERE idx > $1 AND namespace = $2
   AND (cardinality($3::text[]) = 0 OR topic = ANY($3::text[]))
@@ -102,9 +115,26 @@ type ListEventsParams struct {
 	MaxRows   int32
 }
 
+type ListEventsRow struct {
+	Idx        int64
+	CreatedAt  time.Time
+	Topic      string
+	Namespace  string
+	Job        string
+	JobVersion int64
+	Key        string
+	Task       string
+	Provider   string
+	Node       string
+	DispatchID string
+	Meta       []byte
+	State      string
+	Detail     string
+}
+
 // A namespace's events after an index, oldest first, narrowed by each of the
 // topics and the job that is not empty.
-func (q *Queries) ListEvents(ctx context.Context, arg ListEventsParams) ([]Event, error) {
+func (q *Queries) ListEvents(ctx context.Context, arg ListEventsParams) ([]ListEventsRow, error) {
 	rows, err := q.db.Query(ctx, listEvents,
 		arg.After,
 		arg.Namespace,
@@ -116,9 +146,9 @@ func (q *Queries) ListEvents(ctx context.Context, arg ListEventsParams) ([]Event
 		return nil, err
 	}
 	defer rows.Close()
-	items := []Event{}
+	items := []ListEventsRow{}
 	for rows.Next() {
-		var i Event
+		var i ListEventsRow
 		if err := rows.Scan(
 			&i.Idx,
 			&i.CreatedAt,
@@ -127,7 +157,11 @@ func (q *Queries) ListEvents(ctx context.Context, arg ListEventsParams) ([]Event
 			&i.Job,
 			&i.JobVersion,
 			&i.Key,
+			&i.Task,
 			&i.Provider,
+			&i.Node,
+			&i.DispatchID,
+			&i.Meta,
 			&i.State,
 			&i.Detail,
 		); err != nil {

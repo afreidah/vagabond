@@ -21,6 +21,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
+
 	"github.com/afreidah/vagabond/internal/api"
 	"github.com/afreidah/vagabond/internal/events"
 	"github.com/afreidah/vagabond/internal/execution"
@@ -78,7 +81,8 @@ func (r readEvents) Events(_ context.Context, f events.Filter) (events.Page, err
 // -------------------------------------------------------------------------
 
 // A stream from index 0 sends every event kept, in order, one from a later
-// index resumes after it, and a topic or a job narrows what is sent.
+// index resumes after it, and a topic or a job narrows what is sent. An
+// execution's event names its task, where it runs and its dispatch.
 func TestEventStream_InOrder(t *testing.T) {
 	h := newHarness(t)
 	h.helloRegisteredAndStopped(t)
@@ -88,13 +92,14 @@ func TestEventStream_InOrder(t *testing.T) {
 		query string
 		want  api.Event
 	}{
-		{"index=0", api.Event{Index: 1, Topic: "job", Job: "hello", Key: "hello", State: events.Registered}},
-		{"index=1", api.Event{Index: 2, Topic: "job", Job: "hello", Key: "hello", State: events.Stopped}},
+		{"index=0", api.Event{Index: 1, Topic: "job", Job: "hello", JobVersion: 1, Key: "hello", State: events.Registered}},
+		{"index=1", api.Event{Index: 2, Topic: "job", Job: "hello", JobVersion: 1, Key: "hello", State: events.Stopped}},
 		{"index=0&topic=dispatch,execution&job=sleepy", api.Event{
 			Index: 3, Topic: "dispatch", Job: "sleepy", Key: exec.DispatchID, State: string(execution.DispatchRunning),
 		}},
 		{"index=0&topic=execution", api.Event{
-			Index: 4, Topic: "execution", Job: "sleepy", Key: exec.ID, State: string(execution.StatePending),
+			Index: 4, Topic: "execution", Job: "sleepy", Key: exec.ID, Task: exec.Task, Provider: exec.Provider,
+			Node: exec.Node, DispatchID: exec.DispatchID, State: string(execution.StatePending),
 		}},
 	}
 
@@ -104,10 +109,11 @@ func TestEventStream_InOrder(t *testing.T) {
 			t.Fatalf("stream?%s = %d, want 200", tt.query, status)
 		}
 
+		tt.want.Namespace = "default"
+
 		got := nextEvent(t, r)
-		if got.Index != tt.want.Index || got.Topic != tt.want.Topic || got.Job != tt.want.Job ||
-			got.Key != tt.want.Key || got.State != tt.want.State || got.Namespace != "default" || got.Time.IsZero() {
-			t.Errorf("stream?%s first = %+v, want %+v in default", tt.query, got, tt.want)
+		if diff := cmp.Diff(tt.want, got, cmpopts.IgnoreFields(api.Event{}, "Time")); diff != "" || got.Time.IsZero() {
+			t.Errorf("stream?%s first, at %v (-want +got):\n%s", tt.query, got.Time, diff)
 		}
 	}
 }

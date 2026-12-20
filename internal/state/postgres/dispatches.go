@@ -14,7 +14,6 @@ package postgres
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -35,14 +34,9 @@ import (
 // CreateDispatch records a run as it starts, leased to its owner, with its
 // metadata. The ID is the primary key, so recording one twice fails.
 func (s *Store) CreateDispatch(ctx context.Context, d *execution.Dispatch) error {
-	// None is the column's empty object, as every row from before it was kept
-	meta := []byte("{}")
-
-	if len(d.Meta) > 0 {
-		var err error
-		if meta, err = json.Marshal(d.Meta); err != nil {
-			return fmt.Errorf("encode the metadata of dispatch %s: %w", d.ID, err)
-		}
+	meta, err := metaJSON(d.Meta)
+	if err != nil {
+		return fmt.Errorf("encode the metadata of dispatch %s: %w", d.ID, err)
 	}
 
 	return s.serializable(ctx, func(q *db.Queries) error {
@@ -246,13 +240,8 @@ func dispatchOf(row *db.Dispatch) (*execution.Dispatch, error) {
 	d.CancelRequested = ptr.Deref(row.CancelRequestedAt)
 	d.Done = ptr.Deref(row.DoneAt)
 
-	if err := json.Unmarshal(row.Meta, &d.Meta); err != nil {
+	if d.Meta, err = metaOf(row.Meta); err != nil {
 		return nil, fmt.Errorf("dispatch %s metadata: %w", id, err)
-	}
-
-	// The empty object reads as none, as a dispatch given none was recorded
-	if len(d.Meta) == 0 {
-		d.Meta = nil
 	}
 
 	return d, nil

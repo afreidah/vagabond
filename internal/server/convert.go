@@ -132,23 +132,17 @@ func executionOf(r *execution.Record) api.Execution {
 		Namespace:  r.Namespace,
 		Job:        r.Job,
 		JobVersion: r.JobVersion,
+		DispatchID: r.Dispatch.String(),
 		Task:       r.Task,
 		Provider:   r.Provider,
 		Node:       r.Node,
 		Attempt:    r.Attempt,
+		PreviousID: r.Previous.String(),
 		State:      string(r.State),
 		ProviderID: r.ProviderID,
 		Failure:    r.Failure,
 		Created:    r.ID.Created(),
 		Updated:    r.UpdatedAt.UTC(),
-	}
-
-	if !r.Dispatch.IsZero() {
-		out.DispatchID = r.Dispatch.String()
-	}
-
-	if !r.Previous.IsZero() {
-		out.PreviousID = r.Previous.String()
 	}
 
 	if !r.StartedAt.IsZero() {
@@ -254,6 +248,7 @@ func rejectionOf(r *scheduler.Rejection) api.Rejection {
 func eventOf(e *events.Event) api.Event {
 	return api.Event{
 		Index: e.Index, Time: e.Time.UTC(), Topic: string(e.Topic), Namespace: e.Namespace, Job: e.Job,
-		JobVersion: e.JobVersion, Key: e.Key, Provider: e.Provider, State: e.State, Detail: e.Detail,
+		JobVersion: e.JobVersion, Key: e.Key, Task: e.Task, Provider: e.Provider, Node: e.Node,
+		DispatchID: e.Dispatch, Meta: e.Meta, State: e.State, Detail: e.Detail,
 	}
 }
