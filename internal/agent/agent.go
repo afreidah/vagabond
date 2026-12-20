@@ -3,9 +3,10 @@
 //
 // Author: Alex Freidah
 //
-// The process that runs on a node, apart from the server. Dials the server,
+// The process that runs on a node, apart from the server. Dials a server,
 // registers the node, and serves its executions and tunnels to its service
-// instances on the same connection until it drops, then dials again.
+// instances on the same connection until it drops, then dials again, trying
+// each server it was given in turn.
 // Workloads outlive the connection: they belong to containerd or
 // vagabond-firecracker, and the agent reports what it still holds each time
 // it registers.
@@ -16,7 +17,9 @@ package agent
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/afreidah/vagabond/internal/agent/fingerprint"
@@ -43,9 +46,10 @@ const reportEvery = 10 * time.Second
 // TYPES
 // -------------------------------------------------------------------------
 
-// Config is how an agent reaches its server and what it calls its node.
+// Config is how an agent reaches its servers and what it calls its node. The
+// agent connects to one of Servers at a time, trying them in turn.
 type Config struct {
-	Server  string
+	Servers []string
 	Pool    string
 	Name    string
 	Labels  map[string]string
@@ -54,13 +58,15 @@ type Config struct {
 }
 
 // Agent is one node's connection to its server, and the service instances it
-// started, which outlive any one connection.
+// started, which outlive any one connection. first is the index in
+// cfg.Servers of the server to try first: the last one that answered.
 type Agent struct {
 	cfg       Config
 	node      fingerprint.Node
 	exec      *executors
 	instances *instances
 	tel       *telemetry.Telemetry
+	first     int
 }
 
 // -------------------------------------------------------------------------
@@ -80,7 +86,7 @@ func New(
 	}
 
 	tel = tel.Named("agent")
-	tel.Logger = tel.With("node", cfg.Name, "server_addr", cfg.Server)
+	tel.Logger = tel.With("node", cfg.Name, "server_addr", strings.Join(cfg.Servers, ","))
 
 	return &Agent{cfg: *cfg, node: node, exec: exec, instances: newInstances(exec), tel: tel}, nil
 }
@@ -121,7 +127,7 @@ func (a *Agent) Run(ctx context.Context) error {
 // whenever the workloads change, until the connection or ctx ends. An error is
 // a session that never got going.
 func (a *Agent) connect(ctx context.Context) error {
-	session, err := agentrpc.Dial(ctx, a.cfg.Server, a.cfg.TLS, a.tel)
+	session, addr, err := a.dial(ctx)
 	if err != nil {
 		return err
 	}
@@ -145,7 +151,7 @@ func (a *Agent) connect(ctx context.Context) error {
 	a.tel.Metrics.Agent.Connected.Set(1)
 	defer a.tel.Metrics.Agent.Connected.Set(0)
 
-	a.tel.InfoContext(ctx, "connected", "pool", a.cfg.Pool)
+	a.tel.InfoContext(ctx, "connected", "pool", a.cfg.Pool, "connected_to", addr)
 
 	ticker := time.NewTicker(reportEvery)
 	defer ticker.Stop()
@@ -168,6 +174,29 @@ func (a *Agent) connect(ctx context.Context) error {
 			a.tel.WarnContext(ctx, "reporting workloads failed", "error", err)
 		}
 	}
+}
+
+// dial connects to the first server that answers, starting with the one that
+// answered last time, and returns the session and that server's address. It
+// fails only when no server answers.
+func (a *Agent) dial(ctx context.Context) (*agentrpc.Session, string, error) {
+	var errs []error
+
+	for i := range a.cfg.Servers {
+		n := (a.first + i) % len(a.cfg.Servers)
+		addr := a.cfg.Servers[n]
+
+		session, err := agentrpc.Dial(ctx, addr, a.cfg.TLS, a.tel)
+		if err == nil {
+			a.first = n
+
+			return session, addr, nil
+		}
+
+		errs = append(errs, err)
+	}
+
+	return nil, "", errors.Join(errs...)
 }
 
 // register reports the node and every workload it holds to the server, then

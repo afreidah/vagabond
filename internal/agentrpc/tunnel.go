@@ -3,11 +3,12 @@
 //
 // Author: Alex Freidah
 //
-// Raw byte streams to a service's instances, on the same session as gRPC. The
-// server opens a stream that starts with a tunnel preface and the instance's
-// ID; the agent connects it to the instance and answers whether it could,
-// then copies bytes both ways until either side closes. Every other stream
-// starts with the HTTP/2 preface and goes to the gRPC server as before.
+// Raw byte streams that share a session with gRPC. The server uses them to
+// reach a service's instances on an agent, and to reach a node connected to
+// another server. A tunnel starts with a preface and the name of its target.
+// The other side connects to the target, replies whether it could, then
+// copies bytes both ways until either end closes. Any other stream starts
+// with the HTTP/2 preface and goes to the gRPC server.
 // -------------------------------------------------------------------------------
 
 package agentrpc
@@ -43,20 +44,21 @@ const prefaceTimeout = 10 * time.Second
 // TYPES
 // -------------------------------------------------------------------------
 
-// TunnelHandler connects a tunnel to the instance named, returning the
-// connection to it, or why it cannot. The session copies bytes between the
-// two and closes both when either side is done.
-type TunnelHandler func(ctx context.Context, instance string) (net.Conn, error)
+// TunnelHandler connects to the target a tunnel names, an instance on an
+// agent or a node on a server, and returns the connection or an error. The
+// session copies bytes between the tunnel and the connection, and closes both
+// when either side is done.
+type TunnelHandler func(ctx context.Context, name string) (net.Conn, error)
 
 // -------------------------------------------------------------------------
 // OPENING
 // -------------------------------------------------------------------------
 
-// Tunnel opens a stream to instance on the peer, and returns it once the peer
-// has connected it, or with the peer's reason it could not. ctx bounds only
-// the opening.
-func (s *Session) Tunnel(ctx context.Context, instance string) (net.Conn, error) {
-	stream, err := s.mux.OpenStream()
+// Tunnel opens a stream to the target called name, an instance or a node, and
+// returns it once the other side has connected it. If the other side refuses,
+// the error carries its reason. ctx only limits the opening.
+func (s *Session) Tunnel(ctx context.Context, name string) (net.Conn, error) {
+	stream, err := s.open(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("opening a tunnel: %w", err)
 	}
@@ -65,10 +67,10 @@ func (s *Session) Tunnel(ctx context.Context, instance string) (net.Conn, error)
 	stop := context.AfterFunc(ctx, func() { _ = stream.SetDeadline(time.Now()) })
 	defer stop()
 
-	if err := writeFrame(stream, tunnelPreface, instance); err != nil {
+	if err := writeFrame(stream, tunnelPreface, name); err != nil {
 		_ = stream.Close()
 
-		return nil, fmt.Errorf("opening a tunnel to %s: %w", instance, cmpCtx(ctx, err))
+		return nil, fmt.Errorf("opening a tunnel to %s: %w", name, cmpCtx(ctx, err))
 	}
 
 	refusal, err := readFrame(stream)
@@ -79,7 +81,7 @@ func (s *Session) Tunnel(ctx context.Context, instance string) (net.Conn, error)
 	if err != nil || !stop() {
 		_ = stream.Close()
 
-		return nil, fmt.Errorf("tunnel to %s: %w", instance, cmpCtx(ctx, err))
+		return nil, fmt.Errorf("tunnel to %s: %w", name, cmpCtx(ctx, err))
 	}
 
 	return stream, nil
@@ -151,7 +153,7 @@ func (l *streams) serveTunnel(stream net.Conn) {
 	defer func() { _ = stream.Close() }()
 
 	_ = stream.SetReadDeadline(time.Now().Add(prefaceTimeout))
-	instance, err := readTunnelStart(stream)
+	name, err := readTunnelStart(stream)
 	_ = stream.SetReadDeadline(time.Time{})
 
 	if err != nil {
@@ -163,7 +165,7 @@ func (l *streams) serveTunnel(stream net.Conn) {
 	if l.tunnel == nil {
 		err = errors.New("this side takes no tunnels")
 	} else {
-		target, err = l.tunnel(context.Background(), instance)
+		target, err = l.tunnel(context.Background(), name)
 	}
 
 	if err != nil {
@@ -249,7 +251,7 @@ func readFrame(r io.Reader) (string, error) {
 	return string(text), nil
 }
 
-// readTunnelStart reads a tunnel's preface and the instance it is for.
+// readTunnelStart reads a tunnel's preface and its target's name.
 func readTunnelStart(r io.Reader) (string, error) {
 	if _, err := io.ReadFull(r, make([]byte, len(tunnelPreface))); err != nil {
 		return "", err

@@ -5,7 +5,7 @@ description: "The vagabond agent: flags, capacity, cgroup delegation, deployment
 weight: 510
 ---
 
-`vagabond agent` runs on a node you own, apart from the server. It dials the
+`vagabond agent` runs on a node you own, apart from the server. It dials a
 server's `agent_bind` address, registers the node into a named pool, and runs
 the workloads the server sends it with the node's executors: as containers on
 the node's containerd ([containerd](containerd.md)), and, with `-firecracker`,
@@ -53,13 +53,13 @@ vagabond agent -server 10.0.0.5:4748 -pool homelab -label gpu=no -memory 12288 \
 
 | Flag | Default | Description |
 |---|---|---|
-| `-server <addr>` | `127.0.0.1:4748` | The server's `agent_bind` address, `host:port`. |
+| `-server <addr>[,<addr>...]` | `127.0.0.1:4748` | Servers' `agent_bind` addresses, each `host:port`. The agent connects to one at a time ([Several servers](#several-servers)). |
 | `-pool <name>` | `default` | Pool the node joins. Must match the `pool` of a `containerd` or `firecracker` provider on the server to receive work. |
-| `-name <name>` | the certificate's common name with TLS, else the hostname | Node name. Unique per server: an agent registering under a name already connected replaces that connection. With TLS it must match the certificate. |
+| `-name <name>` | the certificate's common name with TLS, else the hostname | Node name. Unique across servers joined to each other: an agent registering under a name already connected to the same server replaces that connection. With TLS it must match the certificate. |
 | `-tls-ca <path>` | none | CA file, or directory of them, the server's certificate chains to. `-tls-ca`, `-tls-cert` and `-tls-key` are all set or none. See [Security](#security). |
 | `-tls-cert <path>` | none | This agent's certificate. Its common name is the node's name. Read again, with the key, on `SIGHUP` ([Certificates](#certificates)). |
 | `-tls-key <path>` | none | This agent's private key. |
-| `-tls-server-name <name>` | host part of `-server` | Name the server's certificate must carry. Needs the three `-tls-*` flags. |
+| `-tls-server-name <name>` | host part of each `-server` address | Name every server's certificate must carry. Needs the three `-tls-*` flags. |
 | `-label <key>=<value>` | none | Node label, repeatable. Published to constraints as `node.label.<key>`. A repeated key, an empty key or a value without `=` is a flag error. |
 | `-cpu <millicores>` | `0` (no cap; negative is the same) | Upper bound on capacity CPU. |
 | `-memory <MiB>` | `0` (no cap; negative is the same) | Upper bound on capacity memory. |
@@ -117,7 +117,7 @@ The full CLI reference is in [CLI](cli.md).
 
 ```text
 level=INFO msg="node read" component=agent node=box1 pool=homelab cpu=4000 memory=12288 cgroup=/system.slice/vagabond-agent.service
-level=INFO msg=connected component=agent server_addr=10.0.0.5:4748 node=box1 pool=homelab
+level=INFO msg=connected component=agent server_addr=10.0.0.5:4748 node=box1 pool=homelab connected_to=10.0.0.5:4748
 ```
 
 Steps 1 to 7 exit with status 1 on failure, before the node registers. A
@@ -215,7 +215,7 @@ children, and the first `Submit` fails `creating the task: ...`.
 | CA missing or not PEM | `loading the CA from <path>: ...` |
 | Certificate without a common name | `the agent's certificate has no common name` |
 | `-name` differs from the certificate | `-name "<name>" does not match the certificate's common name "<cn>"` |
-| TLS set and `-server` has no port | `address <server>: missing port in address` |
+| A `-server` address has no port | `Invalid -server address "<addr>": use host:port, such as 10.0.0.5:4748.` |
 
 ## Deployment
 
@@ -445,11 +445,9 @@ defaults. When the session closes, the server removes the node
 | Reset | to 1 s after a session that registered and later dropped |
 
 A dial or first registration that fails logs
-`connecting to the server server=... error=... retry=<wait>`. A session that
-was up and dropped logs `lost the server`. A dial has no timeout of its own: an
-address that drops packets fails after the kernel's TCP connect timeout, about
-2 minutes with Linux defaults. The agent's TLS handshake has none either; a
-vagabond server drops it after 10 s.
+`connecting to the server failed error=... retry_in=<wait>`. A session that
+was up and dropped logs `lost the server`. A dial, TLS handshake included,
+gives up after 10 s.
 
 The server records each node as it arrives (`node registered node=... pool=...
 address=... cpu=... memory=... held=<n>`). Later reports from the same
@@ -460,6 +458,24 @@ the new connection registers while the old one is still open, logs neither
 
 Agent reporting is one of the loops listed in
 [Background services](background-services.md).
+
+### Several servers
+
+With several `-server` addresses, the agent stays connected to one at a time.
+Each attempt tries the addresses in order, starting with the last one that
+answered, and connects to the first that does; only when none answers does it
+count as a failed attempt and back off. So when its server goes away, the
+agent connects to the next a second later, plus up to 10 s for each address
+that does not answer. Its workloads keep running throughout.
+
+```text
+level=WARN msg="lost the server" component=agent server_addr=10.0.0.5:4748,10.0.0.6:4748 node=box1
+level=INFO msg=connected component=agent server_addr=10.0.0.5:4748,10.0.0.6:4748 node=box1 pool=homelab connected_to=10.0.0.6:4748
+```
+
+List every server joined together, so that each can reach the node whichever
+one it is connected to ([Multiple servers](deployment.md#multiple-servers)).
+Without `join`, the node is used only by the server it is connected to.
 
 ## Pools
 
@@ -679,7 +695,9 @@ The runner records the failed Status as `lost` and answers the attempt, so
 the task can reroute. `lost` is not terminal: the runner keeps polling, and
 the execution keeps its charge and stays unreleased for as long as the node is
 away, after a server restart as before it, since the record names the node. A
-node that reconnects reports its workloads, and they finish normally. One that
+node that reconnects, to the same server or to one
+[joined](deployment.md#multiple-servers) to it, reports its workloads, and
+they finish normally. One that
 never does is `failed` 24 hours after it became `lost`, charged as reserved
 ([Lost executions](dispatch.md#lost-executions)), and released.
 
@@ -942,7 +960,7 @@ With mutual TLS:
   registration under any other name with `PermissionDenied`, so only the
   holder of a node's certificate can replace it.
 - The agent verifies the server's certificate against `-tls-ca`, for the name
-  in `-tls-server-name` or the host of `-server`.
+  in `-tls-server-name` or the host of the `-server` address it dialled.
 - A handshake the agent cannot complete is a failed dial, retried with backoff
   and logged as `connecting to the server failed ... error="TLS with <addr>: ..."`.
 

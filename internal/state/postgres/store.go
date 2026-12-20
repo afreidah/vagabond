@@ -29,6 +29,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	_ "github.com/jackc/pgx/v5/stdlib" // database/sql driver, for goose
 	"github.com/pressly/goose/v3"
+	"github.com/pressly/goose/v3/lock"
 
 	"github.com/afreidah/vagabond/internal/backoff"
 	"github.com/afreidah/vagabond/internal/state"
@@ -113,6 +114,9 @@ func (s *Store) Ping(ctx context.Context) error {
 
 // Migrate applies the embedded migrations, skipping the ones already recorded.
 // goose wants a database/sql handle, so one is opened for the duration only.
+// A lock row in goose_lock lets only one server migrate at a time. The others
+// wait for it, then find nothing left to apply. The lock is a table row rather
+// than an advisory lock because CockroachDB has no advisory locks.
 func (s *Store) Migrate(ctx context.Context) error {
 	handle, err := sql.Open("pgx", s.dsn)
 	if err != nil {
@@ -126,7 +130,12 @@ func (s *Store) Migrate(ctx context.Context) error {
 		return fmt.Errorf("migration filesystem: %w", err)
 	}
 
-	provider, err := goose.NewProvider(goose.DialectPostgres, handle, migrations)
+	locker, err := lock.NewPostgresTableLocker()
+	if err != nil {
+		return fmt.Errorf("migration lock: %w", err)
+	}
+
+	provider, err := goose.NewProvider(goose.DialectPostgres, handle, migrations, goose.WithLocker(locker))
 	if err != nil {
 		return fmt.Errorf("migration provider: %w", err)
 	}

@@ -131,8 +131,9 @@ server; restart it to apply a change. Credentials are also resolved once at
 startup (see [`credentials` block](#credentials-block)).
 
 `SIGHUP` reads the [`tls`](#tls-block), [`agent_tls`](#agent_tls-block),
-[`proxy`](#proxy-block) `tls` and every [`job_plugin`](#job_plugin-block)
-`tls` certificate and key again, so a renewal needs no restart:
+[`peer_tls`](#peer_tls-block), [`proxy`](#proxy-block) `tls` and every
+[`job_plugin`](#job_plugin-block) `tls` certificate and key again, so a
+renewal needs no restart:
 
 - Open connections keep their sessions; the next handshake presents the new
   pair.
@@ -279,7 +280,7 @@ provider "aws-lambda" {
 | `code-engine` | [IBM Code Engine Jobs](providers/code-engine.md) | required: `region`, `project_id`; optional: `image_secret` | required: IAM API key |
 | `lambda` | [AWS Lambda](providers/lambda.md) | required: `region` | optional: `credential_process` JSON; without it, the AWS SDK default chain |
 | `oci-functions` | [OCI Functions](providers/oci-functions.md) | required: `region`, `tenancy`, `user`, `fingerprint` | required: the API key's PEM private key |
-| `containerd` | Containers on the [agent](agent.md#pools) nodes connected to this server that joined its pool | optional: `pool`, `placement`, `idle` | resolved, unused |
+| `containerd` | Containers on the [agent](agent.md#pools) nodes that joined its pool, connected to this server or to one it has joined | optional: `pool`, `placement`, `idle` | resolved, unused |
 | `firecracker` | Firecracker microVMs on the agent nodes that joined its pool and run [vagabond-firecracker](firecracker.md) | optional: `pool`, `placement`, `idle` | resolved, unused |
 | `fake-container` | In-memory container provider | ignored | resolved, unused |
 | `fake-function` | In-memory function provider | ignored | resolved, unused |
@@ -693,14 +694,17 @@ scheduling {
 
 ## `server` block
 
-Where `vagabond server` listens, how much execution output and history it
-keeps, where it takes requests for services, and the Vault its tasks read
-secrets from. Omitting the block uses every default.
+Where `vagabond server` listens, which other servers it joins, how much
+execution output and history it keeps, where it takes requests for services,
+and the Vault its tasks read secrets from. Omitting the block uses every
+default.
 
 ```hcl
 server {
   bind       = "0.0.0.0:4747"   # HTTP API
   agent_bind = "0.0.0.0:4748"   # agent connections
+  peer_bind  = "0.0.0.0:4749"   # other servers' connections
+  join       = ["vagabond-peers.service.consul:4749"]
 
   max_log_mib         = 16      # output kept per execution, the end of it
   log_retention       = "168h"  # how long after an execution ends
@@ -719,6 +723,12 @@ server {
     ca   = "/etc/vagabond/agents/ca.pem"
   }
 
+  peer_tls {                    # the peer listener and peer dials, mutual TLS
+    cert = "/etc/vagabond/peers/server.pem"
+    key  = "/etc/vagabond/peers/server-key.pem"
+    ca   = "/etc/vagabond/peers/ca.pem"
+  }
+
   proxy {                       # requests for services
     domain = "svc.example.com"
   }
@@ -733,12 +743,15 @@ server {
 |---|---|---|---|---|
 | `bind` | string | no | `127.0.0.1:4747` | `host:port` for the HTTP API |
 | `agent_bind` | string | no | `127.0.0.1:4748` | `host:port` [agents](agent.md) dial |
+| `peer_bind` | string | when `join` is set | none: no peer listener | `host:port` other servers dial; `4749` by convention ([Multiple servers](deployment.md#multiple-servers)) |
+| `join` | list of strings | no | none: joins no server | Every server's `peer_bind` as `host:port`, this one's included. Host names are looked up again every 10 seconds, so one DNS name can stand for every server |
 | `max_log_mib` | number | no | `16` | MiB of each execution's output kept, at least 1. Past it the oldest output is dropped, 256 KiB at a time, so the end is kept. An agent node keeps its own `-max-log-mib`, which should be at least this |
 | `log_retention` | duration | no | `"168h"` | How long output is kept after its execution ends, above zero. Only the output is deleted; the records stay until `execution_retention` ([Garbage collection](background-services.md#garbage-collection)) |
 | `execution_retention` | duration | no | `"720h"` | How long a done dispatch, its executions and any output they still have are kept after the dispatch is done, above zero. A dispatch is done once every execution has ended and released its quota; one still running or releasing is never deleted ([Garbage collection](background-services.md#garbage-collection)) |
 | `event_retention` | duration | no | `"168h"` | How long an event is kept after it is written, above zero: how far back an [event stream](api.md#stream-events) can resume from. Older events are deleted oldest first, whatever the record they name ([Garbage collection](background-services.md#garbage-collection)) |
 | `tls` | block | no | plain HTTP | Certificate for the API, and the CA client certificates must chain to |
 | `agent_tls` | block | when `agent_bind` is not loopback | plain TCP | Mutual TLS for agents |
+| `peer_tls` | block | when `peer_bind` is not loopback | plain TCP | Mutual TLS between servers |
 | `proxy` | block | no | none: no service answers | Where requests for services are taken; [`proxy` block](#proxy-block) |
 | `vault` | block | no | none: no task reads Vault | [`vault` block](#vault-block) |
 
@@ -751,12 +764,13 @@ with its record, at the shorter of the two. Events are a few hundred bytes
 each, kept for the days in `event_retention`: a run of one task that
 succeeds first time writes about seven.
 
-`tls` and `agent_tls` take the same attributes, and the proxy's `tls` the same
-without `ca`. A `ca` is a PEM file of one or more CA
+`tls`, `agent_tls` and `peer_tls` take the same attributes, and the proxy's
+`tls` the same without `ca`. A `ca` is a PEM file of one or more CA
 certificates, or a directory of them. Every listener requires TLS 1.3. Use a
 different CA for each: the agent listener registers a node under any
-certificate its CA signed, and the API accepts any certificate its CA signed.
-See [Deployment](deployment.md#network-exposure).
+certificate its CA signed, the peer listener trusts any certificate its CA
+signed as a server, and the API accepts any certificate its CA signed. See
+[Deployment](deployment.md#network-exposure).
 
 ### `tls` block
 
@@ -770,9 +784,10 @@ See [Deployment](deployment.md#network-exposure).
   ...`, an unreadable `ca` with `loading the CA from <path>: ...`. `SIGHUP`
   reads `cert` and `key` again ([Reloading](#reloading)).
 - Covers the API listener only; `agent_tls` covers agents.
-- With `ca`, every route but `/v1/health` and `/.well-known/jwks.json` needs a
-  client certificate that chains to it: no certificate is a 401, one from
-  another CA fails the handshake. See [API: TLS](api.md#tls).
+- With `ca`, every route but `/v1/health`, `/v1/health/live` and
+  `/.well-known/jwks.json` needs a client certificate that chains to it: no
+  certificate is a 401, one from another CA fails the handshake. See
+  [API: TLS](api.md#tls).
 - Without `ca` or [`token` blocks](#token-block) the API has no
   authentication. Anyone who can reach `bind` can register, run and cancel
   jobs, and the server warns at startup when `bind` is not loopback.
@@ -792,9 +807,9 @@ must present a certificate `ca` signed.
 | `ca` | string | yes | CA file or directory agent certificates must chain to. Without it: `Missing agent CA` |
 
 - Required when `agent_bind` is not a loopback address. Without it the server
-  refuses to start: `agent_bind <addr> is reachable beyond this machine: add an
-  agent_tls block to the server block so agents must present a certificate, or
-  bind to 127.0.0.1`. `localhost`, any `127.0.0.0/8` address and `::1` count
+  refuses to start: `agent_bind <addr> is reachable beyond this machine: add
+  agent_tls to the server block so agents must present a certificate, or bind
+  to 127.0.0.1`. `localhost`, any `127.0.0.0/8` address and `::1` count
   as loopback. An empty host (`:4748`) listens everywhere and counts as not
   loopback.
 - An agent registers only under its certificate's common name. Registering
@@ -804,6 +819,30 @@ must present a certificate `ca` signed.
   address or DNS name), or agents set `-tls-server-name`.
 - Loaded at startup. A handshake not finished within 10 seconds is dropped.
   Generating the certificates: [agent](agent.md#certificates).
+
+### `peer_tls` block
+
+Mutual TLS between servers. A server presents `cert` both on its peer
+listener and when it dials another server, and requires the other side's
+certificate to chain to `ca`.
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `cert` | string | yes | PEM certificate (chain) this server presents to other servers |
+| `key` | string | yes | Its PEM private key |
+| `ca` | string | yes | CA file or directory other servers' certificates must chain to. Without it: `Missing peer CA` |
+
+- Required when `peer_bind` is not a loopback address. Without it the server
+  refuses to start: `peer_bind <addr> is reachable beyond this machine: add
+  peer_tls to the server block so other servers must present a certificate,
+  or bind to 127.0.0.1`.
+- The certificate must carry, as a SAN, the host each `join` entry names, and
+  must be valid for both server and client authentication, since each server
+  both answers and dials.
+- Have `ca` sign server certificates only. A certificate it signed can
+  reserve room on this server's nodes and reach their workloads.
+- `join` without `peer_bind` is `Missing peer_bind`; a `join` entry that is
+  not `host:port` is `Invalid join address`.
 
 ### `proxy` block
 

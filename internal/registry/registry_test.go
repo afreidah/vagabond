@@ -81,7 +81,7 @@ func joined(t *testing.T, providers []config.Provider, names ...string) *Registr
 	}
 
 	for _, name := range names {
-		agenttest.Run(t, &agent.Config{Server: listener.Addr().String(), Pool: "homelab", Name: name},
+		agenttest.Run(t, &agent.Config{Servers: []string{listener.Addr().String()}, Pool: "homelab", Name: name},
 			fingerprint.Node{Architecture: "amd64", CPU: 8000, Memory: 4096}, &executortest.Fake{Host: "127.0.0.1"})
 
 		testkit.Eventually(t, 5*time.Second, name+" to join", func() bool {

@@ -30,11 +30,12 @@ import (
 // TYPES
 // -------------------------------------------------------------------------
 
-// The routes a client may ask without a certificate or a token: health, which
-// a load balancer or service check probes, and the public signing keys, which
-// Vault fetches presenting neither.
+// The routes a client may ask without a certificate or a token: the two health
+// checks, which load balancers and supervisors probe, and the public signing
+// keys, which Vault fetches presenting neither.
 const (
 	healthPath = "/v1/health"
+	livePath   = "/v1/health/live"
 	jwksPath   = "/.well-known/jwks.json"
 )
 
@@ -200,7 +201,7 @@ func caller(r *http.Request) string {
 // without one.
 func requireCertificate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		open := r.URL.Path == healthPath || r.URL.Path == jwksPath
+		open := r.URL.Path == healthPath || r.URL.Path == livePath || r.URL.Path == jwksPath
 
 		if !open && (r.TLS == nil || len(r.TLS.VerifiedChains) == 0) {
 			write(w, http.StatusUnauthorized, api.Error{Error: "this server requires a client certificate"})

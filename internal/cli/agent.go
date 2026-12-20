@@ -98,8 +98,11 @@ Usage: vagabond agent [options]
 
 Agent Options:
 
-  -server <addr>
-    The server's agent address. Defaults to 127.0.0.1:4748.
+  -server <addr>[,<addr>...]
+    The servers' agent addresses, comma-separated. The agent connects to one
+    at a time, and when it loses that one, tries each in turn, starting with
+    the one it last reached. A DNS name for several servers works too.
+    Defaults to 127.0.0.1:4748.
 
   -pool <name>
     The pool the node joins. Defaults to "default".
@@ -148,8 +151,8 @@ Agent Options:
     three or none. SIGHUP reads the certificate and key again.
 
   -tls-server-name <name>
-    The name the server's certificate must carry. Defaults to the host part of
-    -server.
+    The name every server's certificate must carry. Defaults to the host part
+    of each address in -server.
 
   -cgroup-parent <path>
     A cgroup to create workloads under, prepared by the operator, in place of
@@ -208,7 +211,7 @@ func (c *AgentCommand) Run(args []string) int {
 		return ExitFailure
 	}
 
-	tlsConfig, pair, name, err := identify(&c.certs, c.server, c.name, flagSet(fs, "name"))
+	tlsConfig, pair, name, err := identify(&c.certs, c.name, flagSet(fs, "name"))
 	if err != nil {
 		return c.Errorf("%s", err)
 	}
@@ -289,7 +292,8 @@ func (c *AgentCommand) Run(args []string) int {
 	onHangup(ctx, func() { reloadCertificate(ctx, tel.Named("agent"), pair) }, pair)
 
 	cfg := agent.Config{
-		Server: c.server, Pool: c.pool, Name: name, Labels: c.labels, TLS: tlsConfig, Version: version.String(),
+		Servers: strings.Split(c.server, ","), Pool: c.pool, Name: name, Labels: c.labels, TLS: tlsConfig,
+		Version: version.String(),
 	}
 
 	a, err := agent.New(ctx, &cfg, node, tel, execs...)
@@ -312,6 +316,13 @@ func (c *AgentCommand) invalid() string {
 		return fmt.Sprintf("Invalid -max-log-mib %d: a node keeps at least 1 MiB of each workload's output.", c.maxLogMiB)
 	case c.imageRetention < 0:
 		return fmt.Sprintf("Invalid -image-retention %s: use a duration of 0 or more.", c.imageRetention)
+	}
+
+	// An address without a port would fail every dial the same way
+	for addr := range strings.SplitSeq(c.server, ",") {
+		if _, _, err := net.SplitHostPort(addr); err != nil {
+			return fmt.Sprintf("Invalid -server address %q: use host:port, such as 10.0.0.5:4748.", addr)
+		}
 	}
 
 	return ""
@@ -425,8 +436,8 @@ func ended(ctx context.Context, err error) error {
 // identify builds the agent's TLS, with the Pair that reloads its certificate,
 // and settles the node's name: with TLS it is the certificate's common name,
 // the name the server knows the agent by, which a given -name must match.
-func identify(certs *tlsFlags, server, name string, nameGiven bool) (*tls.Config, *tlsconfig.Pair, string, error) {
-	tlsConfig, pair, err := agentTLS(certs, server)
+func identify(certs *tlsFlags, name string, nameGiven bool) (*tls.Config, *tlsconfig.Pair, string, error) {
+	tlsConfig, pair, err := agentTLS(certs)
 	if err != nil || tlsConfig == nil {
 		return tlsConfig, nil, name, err
 	}
@@ -455,10 +466,11 @@ func reloadCertificate(ctx context.Context, tel *telemetry.Telemetry, pair *tlsc
 	tel.InfoContext(ctx, "reloaded the certificate")
 }
 
-// agentTLS builds the agent's TLS for dialing server, or nil when no -tls flag
-// is set. The CA, certificate and key come together or not at all, since the
-// agent listener always verifies agents.
-func agentTLS(certs *tlsFlags, server string) (*tls.Config, *tlsconfig.Pair, error) {
+// agentTLS builds the agent's TLS for dialling its servers, or nil when no
+// -tls flag is set. The CA, certificate and key come together or not at all,
+// since the agent listener always verifies agents. Without -tls-server-name,
+// each server's certificate must carry the host the agent dialled.
+func agentTLS(certs *tlsFlags) (*tls.Config, *tlsconfig.Pair, error) {
 	switch {
 	case !certs.set():
 		return nil, nil, nil
@@ -468,18 +480,7 @@ func agentTLS(certs *tlsFlags, server string) (*tls.Config, *tlsconfig.Pair, err
 		return nil, nil, errors.New("-tls-ca, -tls-cert and -tls-key go together: set all three or none")
 	}
 
-	// The server's certificate must carry the dialled host by default, since
-	// the session dials TCP and handshakes itself
-	host := certs.serverName
-	if host == "" {
-		var err error
-
-		if host, _, err = net.SplitHostPort(server); err != nil {
-			return nil, nil, err
-		}
-	}
-
-	return certs.config(host)
+	return certs.config()
 }
 
 // flagSet reports whether name was given on the command line, as opposed to

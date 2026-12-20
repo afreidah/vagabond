@@ -133,8 +133,9 @@ type Targeter interface {
 // Reserver is implemented by a node's provider, which holds room on the node
 // for an execution before it is recorded. A node with too little left is
 // ErrNoRoom, which tries the next candidate without spending an attempt.
+// Reserving may call the server the node is connected to, within ctx.
 type Reserver interface {
-	Reserve(id execution.ID, task *job.Task) error
+	Reserve(ctx context.Context, id execution.ID, task *job.Task) error
 }
 
 // Target returns the provider for executions on node: the node's own for a

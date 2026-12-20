@@ -98,7 +98,7 @@ func newNodeHarness(t *testing.T, cfg string) (*harness, server.Option) {
 func (h *harness) join(pool, name string, exec *executortest.Fake) {
 	h.t.Helper()
 
-	agenttest.Run(h.t, &agent.Config{Server: h.agents.Addr().String(), Pool: pool, Name: name},
+	agenttest.Run(h.t, &agent.Config{Servers: []string{h.agents.Addr().String()}, Pool: pool, Name: name},
 		fingerprint.Node{Architecture: "amd64", CPU: 4000, Memory: 8192}, exec)
 }
 

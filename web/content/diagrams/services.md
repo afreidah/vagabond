@@ -166,7 +166,7 @@ window.vagabondDiagram = {
     NODES: {
       title: 'Node Reports',
       badge: 'storage', badgeText: 'nodes.Conns',
-      body: '<p>Each connected node&rsquo;s last report: every workload it holds, with whether it still runs and, for an instance, the <code>deployment_id</code> it serves. The reports are the only record of instances, so any server the nodes report to can route to them.</p><p><a href="../agents/">Agents diagram &rarr;</a></p>'
+      body: '<p>Each connected node&rsquo;s last report: every workload it holds, with whether it still runs and, for an instance, the <code>deployment_id</code> it serves. The reports are the only record of instances, so any server the nodes report to, or one joined to it, can route to them; a joined server&rsquo;s tunnels pass through the server the node is connected to.</p><p><a href="../agents/">Agents diagram &rarr;</a></p>'
     },
     AGSUBMIT: {
       title: 'Executor Starts the Instance',

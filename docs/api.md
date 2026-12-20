@@ -63,7 +63,7 @@ logs carries `token`, the token's name.
 ## Namespaces
 
 Routes that read or write jobs take `?namespace=<name>`. Routes addressed by a
-dispatch or execution ID, the node and provider routes, `/v1/health` and
+dispatch or execution ID, the node and provider routes, the health routes and
 `/.well-known/jwks.json` ignore it: IDs are unique across namespaces, and
 nodes, providers and signing keys belong to none.
 
@@ -116,7 +116,7 @@ Every non-2xx response from a route in the table below has this body:
 |---|---|
 | 200 | Success. Every route answers 200; none use 201 or 204 |
 | 400 | Unreadable or oversized body; invalid job file, or a job a [job plugin](job-plugins.md) refused or changed into an invalid one (with `Diagnostics`); a dispatch or plan of a version whose kept patch no longer applies; metadata the job does not permit; conflicting or undeclared namespace; malformed dispatch or execution ID; plan with both `Source` and `Name`; an `offset` or `limit` that is not a whole number of at least zero; an unknown `state`; a periodic job or a service sent to run, or a service sent to dispatch |
-| 401 | On a server with tokens, no token (`this server requires an API token`) or one it does not know (`this server does not accept the API token sent`), with `WWW-Authenticate: Bearer`. On a server whose `tls` block names a `ca`, no verified client certificate (`this server requires a client certificate`). Never on `/v1/health` or `/.well-known/jwks.json` |
+| 401 | On a server with tokens, no token (`this server requires an API token`) or one it does not know (`this server does not accept the API token sent`), with `WWW-Authenticate: Bearer`. On a server whose `tls` block names a `ca`, no verified client certificate (`this server requires a client certificate`). Never on `/v1/health`, `/v1/health/live` or `/.well-known/jwks.json` |
 | 403 | The token lacks the access the route needs: `token "ci" has no write access to namespace "default"`, `token "ci" is not a management token`. See [Authentication](#authentication) |
 | 404 | Job not registered in the namespace; no such dispatch or execution; the signing keys of a server with no `vault` block |
 | 409 | Dispatching or planning (by `Name`) a stopped job |
@@ -182,11 +182,12 @@ What happens to dispatches already running: [dispatch](dispatch.md).
 | `POST` | `/v1/provider/{name}/enable` | management | [Enable a provider](#disable-and-enable-a-provider) |
 | `POST` | `/v1/system/gc` | management | [Collect garbage](#collect-garbage) |
 | `GET` | `/v1/health` | none | [Read health](#read-health) |
+| `GET` | `/v1/health/live` | none | [Read liveness](#read-liveness) |
 | `GET` | `/.well-known/jwks.json` | none | [Read the signing keys](#read-the-signing-keys) |
 
 Access applies on a server that declares tokens; read and write are in the
-namespace the request acts in. See [Authentication](#authentication). The two
-routes with no access need no token and no client certificate.
+namespace the request acts in. See [Authentication](#authentication). The
+three routes with no access need no token and no client certificate.
 
 ## Jobs
 
@@ -381,7 +382,7 @@ A service's `Deployment`, one version on one provider:
 | `Deployments[].State` | `deploying`, `ready`, `failed` or `removing`. Only `ready` takes requests |
 | `Deployments[].Endpoint` | Where the platform serves it. Left out for a `containerd` or `firecracker` provider, whose instances are reached through their nodes |
 | `Deployments[].Detail` | Why a `failed` deployment failed, such as `not ready after 10m0s`. Left out otherwise |
-| `Deployments[].Instances` | Instances running for it on the agent nodes connected to this server. `0` for a provider not made of nodes; on a `containerd` or `firecracker` provider, `0` until a request starts one and again once every instance has gone the pool's `idle` without a request |
+| `Deployments[].Instances` | Instances running for it on the agent nodes connected to this server or to one it has joined. `0` for a provider not made of nodes; on a `containerd` or `firecracker` provider, `0` until a request starts one and again once every instance has gone the pool's `idle` without a request |
 | `Deployments[].Updated` | When its state last changed |
 
 Errors: 400 (namespace), 404, 503.
@@ -1144,9 +1145,11 @@ curl -sN 'http://127.0.0.1:4747/v1/event/stream?index=4182'
 
 `GET /v1/nodes`
 
-Every [agent](agent.md) node connected to this server now, sorted by name.
-Held in server memory: each server lists only the agents connected to it, and a
-node disappears when its connection closes. An empty list is `[]`.
+Every [agent](agent.md) node connected now to this server or to a server it
+has [joined](deployment.md#multiple-servers), sorted by name. Held in server
+memory: a node disappears when its connection closes, or when the server
+holding it leaves. A node on another server shows as that server last
+reported it, up to a second old. An empty list is `[]`.
 
 Response, `[]NodeListStub`:
 
@@ -1155,6 +1158,7 @@ Response, `[]NodeListStub`:
   {
     "Name": "rack-01",
     "Pool": "homelab",
+    "Server": "server:vagabond-1:1",
     "Address": "10.0.0.21:51844",
     "Labels": { "zone": "basement" },
     "Architecture": "amd64",
@@ -1179,12 +1183,13 @@ Response, `[]NodeListStub`:
 |---|---|
 | `Name` | Node name the agent registered |
 | `Pool` | Pool the node joins |
+| `Server` | Name of the server the agent is connected to, `server:<hostname>:<pid>` |
 | `Address` | Remote address of the agent's connection |
 | `Labels` | Labels the agent reported |
 | `Architecture` | CPU architecture |
 | `CPU` | Millicores the agent may use |
 | `Memory` | MiB the agent may use |
-| `UsedCPU`, `UsedMemory` | What the node's running workloads take, their declared size and their executor's overhead, as last reported, plus the server's reservations |
+| `UsedCPU`, `UsedMemory` | What the node's running workloads take, their declared size and their executor's overhead, as last reported, plus the reservations held by the server it is connected to |
 | `Executors` | What the node runs workloads with: `containerd`, and `firecracker` with `-firecracker` |
 | `Version` | Agent version |
 | `Executions` | Workloads running on the node, as last reported |
@@ -1207,7 +1212,8 @@ dispatches already running; the rest of its pool still takes work. Workloads
 already running on it are left to finish. Enabling it lets new work go there
 again and ends a [drain](#drain-a-node).
 
-The node must be connected to this server. The change is written to the store
+The node must be connected to this server or to one it has joined. The change
+is written to the store
 under the node's name, so it survives the agent reconnecting and the server
 restarting, and applies to every server sharing the store: this one before
 answering, the others within 5 seconds.
@@ -1225,7 +1231,7 @@ Response: the node's [`NodeListStub`](#list-nodes) after the change.
 | Status | When |
 |---|---|
 | 403 | On a server with tokens, the token is not a management token |
-| 404 | No node named `name` is connected to this server |
+| 404 | No node named `name` is connected to this server or to one it has joined |
 | 503 | The store is unreachable; nothing changed |
 
 Each change is logged at `info` as `node disabled` or `node enabled`, with the
@@ -1261,7 +1267,7 @@ Response: the node's [`NodeListStub`](#list-nodes) after the change.
 |---|---|
 | 400 | `deadline` does not parse or is negative |
 | 403 | On a server with tokens, the token is not a management token |
-| 404 | No node named `name` is connected to this server |
+| 404 | No node named `name` is connected to this server or to one it has joined |
 | 503 | The store is unreachable; nothing changed |
 
 Logged at `info` as `node drained`, with the node, `by` and `deadline`.
@@ -1479,6 +1485,18 @@ from its snapshot and finishes running dispatches, but refuses new ones.
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:4747/v1/health
 ```
 
+### Read liveness
+
+`GET /v1/health/live`
+
+Whether the process is serving. Always 200 with `{}`, touching neither the
+store nor any provider, so a supervisor restarts only a server that has
+stopped answering, not one waiting out a database outage.
+
+```bash
+curl -s http://127.0.0.1:4747/v1/health/live
+```
+
 ## Signing keys
 
 ### Read the signing keys
@@ -1537,7 +1555,7 @@ curl -s --cacert /etc/vagabond/ca.crt https://vagabond.internal:4747/.well-known
 ## Authentication
 
 A server whose configuration declares [`token` blocks](configuration.md#token-block)
-requires one of them on every route but `/v1/health` and
+requires one of them on every route but `/v1/health`, `/v1/health/live` and
 `/.well-known/jwks.json`. The secret goes in either header:
 
 | Header | Form |
@@ -1610,12 +1628,13 @@ With `ca`:
 | Client | Result |
 |---|---|
 | Certificate that chains to `ca` | Every route |
-| No certificate | `GET /v1/health` and `GET /.well-known/jwks.json` only; every other route answers 401 |
+| No certificate | `GET /v1/health`, `GET /v1/health/live` and `GET /.well-known/jwks.json` only; every other route answers 401 |
 | Certificate that does not chain to `ca`, or is expired | The handshake fails; no route answers, health included |
 
-- `/v1/health` is exempt so load balancers and service checks can probe the
-  server without a certificate, and `/.well-known/jwks.json` so Vault can
-  read the signing keys, presenting none.
+- The health routes are exempt so load balancers, supervisors and service
+  checks can probe the server without a certificate, and
+  `/.well-known/jwks.json` so Vault can read the signing keys, presenting
+  none.
 - Any verified certificate is accepted; its subject is not checked. Issue API
   client certificates from a CA of their own, not `agent_tls`'s: the agent
   listener registers a node under any certificate its CA signed. See

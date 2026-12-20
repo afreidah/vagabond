@@ -3,11 +3,14 @@
 //
 // Author: Alex Freidah
 //
-// What a server and its agents say to each other. The agent dials the server
-// and both sides run gRPC over streams of that one multiplexed connection:
-// Node is served by the server and called by the agent, AgentExecutions is
-// served by the agent and called by the server. Requests to a service's
-// instances travel the same connection as tunnels, outside gRPC.
+// What a server and its agents say to each other, and what servers say to
+// each other. The agent dials the server and both sides run gRPC over streams
+// of that one multiplexed connection: Node is served by the server and called
+// by the agent, AgentExecutions is served by the agent and called by the
+// server. Requests to a service's instances travel the same connection as
+// tunnels, outside gRPC. Servers connect to each other the same way. A server
+// calls another server's Peer service, and reaches that server's nodes
+// through tunnels it passes on to them.
 // -----------------------------------------------------------------------------
 
 syntax = "proto3";
@@ -193,3 +196,41 @@ message LogChunk {
 }
 
 message Empty {}
+
+// -----------------------------------------------------------------------------
+// PEER: server to server
+// -----------------------------------------------------------------------------
+
+service Peer {
+  // Nodes lists the nodes connected to the server that answers.
+  rpc Nodes(Empty) returns (PeerNodes);
+
+  // Reserve sets aside room on one of those nodes, or fails with the reason.
+  rpc Reserve(PeerReservation) returns (Empty);
+
+  // Unreserve releases the room set aside for an execution.
+  rpc Unreserve(PeerReservation) returns (Empty);
+}
+
+// PeerNodes holds the answering server's name and the nodes connected to it.
+message PeerNodes {
+  string server = 1;
+  repeated PeerNode nodes = 2;
+}
+
+// PeerNode is one node: its agent's latest report, the address and time it
+// connected, and the room it has left after reservations.
+message PeerNode {
+  NodeRegisterRequest node = 1;
+  string address = 2;
+  google.protobuf.Timestamp connected = 3;
+  Resources free = 4;
+}
+
+// PeerReservation asks for need on node for one execution. Unreserve leaves
+// need unset.
+message PeerReservation {
+  string node = 1;
+  string execution_id = 2;
+  Resources need = 3;
+}

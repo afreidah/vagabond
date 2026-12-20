@@ -362,7 +362,7 @@ func (r *router) submit(ctx context.Context) (instance, error) {
 	for _, node := range r.p.place(r.service) {
 		on := r.p.on(node)
 
-		if err := on.Reserve(id, task); err != nil {
+		if err := on.Reserve(ctx, id, task); err != nil {
 			refusals = append(refusals, err)
 
 			continue

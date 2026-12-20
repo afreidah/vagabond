@@ -19,6 +19,7 @@ import (
 	"net"
 	"time"
 
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -30,7 +31,7 @@ import (
 // CONSTANTS
 // -------------------------------------------------------------------------
 
-// handshakeTimeout bounds an agent's TLS handshake.
+// handshakeTimeout limits how long a new connection's TLS handshake can take.
 const handshakeTimeout = 10 * time.Second
 
 // How long a failed accept waits before the next, doubling up to the maximum
@@ -51,17 +52,35 @@ type Answer func(ctx context.Context, report *agentrpc.NodeRegisterRequest) *age
 
 // Serve accepts agent connections on listener until ctx is done, then closes
 // every session. Each registration is answered with what answer says; nil
-// tells a node nothing. A failed accept, such as one out of file descriptors,
-// is retried; the listener closing while ctx is live is the only error, since
-// no agent could connect again.
+// tells a node nothing.
 func (c *Conns) Serve(ctx context.Context, listener net.Listener, answer Answer) error {
-	go func() {
-		<-ctx.Done()
-		_ = listener.Close()
-		c.CloseAll()
-	}()
+	return c.serve(ctx, listener, "agent", func(session *agentrpc.Session) {
+		// The agent calls this endpoint down the session it opened; a handler's panic answers Internal.
+		srv := agentrpc.NewServer(c.tel)
+		agentrpc.RegisterNodeServer(srv, &endpoint{conns: c, session: session, answer: answer})
 
-	c.tel.InfoContext(ctx, "serving agents", "listen_addr", listener.Addr().String())
+		// The server opens tunnels to its agents and takes none from them
+		run(session, srv, nil)
+
+		for _, name := range c.Remove(session) {
+			c.tel.WarnContext(ctx, "node disconnected", "node", name)
+		}
+	})
+}
+
+// serve accepts connections on listener until ctx is done, and runs handle on
+// each one's session in its own goroutine. When ctx is done it closes the
+// listener and every session. A failed accept, such as one out of file
+// descriptors, is retried. It returns an error only if the listener closes
+// while ctx is still live, since nothing could connect again. what says who
+// connects, agent or peer, in logs and errors.
+func (c *Conns) serve(
+	ctx context.Context, listener net.Listener, what string, handle func(*agentrpc.Session),
+) error {
+	stop := context.AfterFunc(ctx, func() { _ = listener.Close() })
+	defer stop()
+
+	c.tel.InfoContext(ctx, "serving "+what+"s", "listen_addr", listener.Addr().String())
 
 	failures := 0
 
@@ -72,16 +91,16 @@ func (c *Conns) Serve(ctx context.Context, listener net.Listener, answer Answer)
 		case err == nil:
 			failures = 0
 
-			go c.handle(ctx, conn, &endpoint{conns: c, answer: answer})
+			go c.accept(ctx, conn, what, handle)
 
 			continue
 		case ctx.Err() != nil:
 			return nil
 		case errors.Is(err, net.ErrClosed):
-			return fmt.Errorf("agent listener closed: %w", err)
+			return fmt.Errorf("%s listener closed: %w", what, err)
 		}
 
-		c.tel.WarnContext(ctx, "accepting agent connections failed, retrying", "error", err)
+		c.tel.WarnContext(ctx, "accepting "+what+" connections failed, retrying", "error", err)
 
 		if backoff.Sleep(ctx, backoff.Exponential(acceptRetry, acceptRetryMax, failures)) != nil {
 			return nil
@@ -91,9 +110,9 @@ func (c *Conns) Serve(ctx context.Context, listener net.Listener, answer Answer)
 	}
 }
 
-// handle runs one agent's session: serves the Node endpoint on it, and
-// forgets the node when the session ends.
-func (c *Conns) handle(ctx context.Context, conn net.Conn, e *endpoint) {
+// accept finishes setting up conn as a session and runs handle on it. The
+// session is closed when ctx is done.
+func (c *Conns) accept(ctx context.Context, conn net.Conn, what string, handle func(*agentrpc.Session)) {
 	// A peer that never finishes the TLS handshake is dropped, not held open.
 	handshake, cancel := context.WithTimeout(ctx, handshakeTimeout)
 	session, err := agentrpc.Accept(handshake, conn, c.tel)
@@ -101,25 +120,24 @@ func (c *Conns) handle(ctx context.Context, conn net.Conn, e *endpoint) {
 	cancel()
 
 	if err != nil {
-		c.tel.WarnContext(ctx, "agent connection failed", "remote_addr", conn.RemoteAddr().String(), "error", err)
+		c.tel.WarnContext(ctx, what+" connection failed", "remote_addr", conn.RemoteAddr().String(), "error", err)
 
 		return
 	}
 
-	// The agent calls this endpoint down the session it opened; a handler's panic answers Internal.
-	e.session = session
-	srv := agentrpc.NewServer(c.tel)
-	agentrpc.RegisterNodeServer(srv, e)
+	stop := context.AfterFunc(ctx, func() { _ = session.Close() })
+	defer stop()
 
-	// The server opens tunnels to its agents and takes none from them
-	go func() { _ = session.Serve(srv, nil) }()
+	handle(session)
+}
+
+// run serves srv on session, and passes each tunnel the other side opens to
+// tunnel, until the session closes.
+func run(session *agentrpc.Session, srv *grpc.Server, tunnel agentrpc.TunnelHandler) {
+	go func() { _ = session.Serve(srv, tunnel) }()
 
 	<-session.Done()
 	srv.Stop()
-
-	for _, name := range c.Remove(session) {
-		c.tel.WarnContext(ctx, "node disconnected", "node", name)
-	}
 }
 
 // -------------------------------------------------------------------------
@@ -147,11 +165,8 @@ func (e *endpoint) Register(
 			"node %q cannot register as %q: its certificate names %q", identity, req.GetName(), identity)
 	}
 
-	_, known := e.conns.Get(req.GetName())
-	e.conns.Report(req, e.session)
-
 	// Only a node arriving is worth a log line; its periodic reports are not.
-	if !known {
+	if e.conns.Report(req, e.session) {
 		e.conns.tel.InfoContext(ctx, "node registered",
 			"node", req.GetName(), "pool", req.GetPool(), "remote_addr", e.session.RemoteAddr().String(),
 			"cpu", req.GetCapacity().GetCpu(), "memory", req.GetCapacity().GetMemory(),

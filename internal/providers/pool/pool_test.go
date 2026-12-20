@@ -84,7 +84,7 @@ func provider(t *testing.T, providerType, src string, conns *nodes.Conns) *Provi
 func (h *harness) join(t *testing.T, name string, memory int64, exec *executortest.Fake) func() {
 	t.Helper()
 
-	stop := agenttest.Run(t, &agent.Config{Server: h.address, Pool: "homelab", Name: name},
+	stop := agenttest.Run(t, &agent.Config{Servers: []string{h.address}, Pool: "homelab", Name: name},
 		fingerprint.Node{Architecture: "amd64", CPU: 8000, Memory: memory}, exec)
 
 	testkit.Eventually(t, 5*time.Second, name+" to join", func() bool {
@@ -124,7 +124,7 @@ func (h *harness) submit(t *testing.T, node string, work *job.Task) execution.ID
 	id := testkit.NewID(t)
 	on := h.pool.Target(node)
 
-	if err := on.(plugin.Reserver).Reserve(id, work); err != nil {
+	if err := on.(plugin.Reserver).Reserve(t.Context(), id, work); err != nil {
 		t.Fatalf("Reserve() = %v", err)
 	}
 
@@ -251,7 +251,7 @@ func TestPool_FirecrackerTakesItsNodesAndOverhead(t *testing.T) {
 	id := testkit.NewID(t)
 	on := micro.Target("box2")
 
-	if err := on.(plugin.Reserver).Reserve(id, task(t, 4064)); err != nil {
+	if err := on.(plugin.Reserver).Reserve(t.Context(), id, task(t, 4064)); err != nil {
 		t.Fatalf("Reserve() = %v", err)
 	}
 
@@ -281,7 +281,7 @@ func TestPool_FilesReachTheNode(t *testing.T) {
 		Files: []job.RenderedFile{{Path: "secrets/ca.pem", Content: "pem", Mode: 0o600}},
 	})
 
-	if err := on.(plugin.Reserver).Reserve(id, rendered); err != nil {
+	if err := on.(plugin.Reserver).Reserve(t.Context(), id, rendered); err != nil {
 		t.Fatalf("Reserve() = %v", err)
 	}
 
@@ -350,7 +350,8 @@ func TestPool_RoomIsTakenAndReturned(t *testing.T) {
 
 	refused := []string{"box1", "gone"}
 	for _, node := range refused {
-		if err := h.pool.Target(node).(plugin.Reserver).Reserve(testkit.NewID(t), task(t, 2048)); !errors.Is(err, plugin.ErrNoRoom) {
+		err := h.pool.Target(node).(plugin.Reserver).Reserve(t.Context(), testkit.NewID(t), task(t, 2048))
+		if !errors.Is(err, plugin.ErrNoRoom) {
 			t.Errorf("Reserve() on %s = %v, want ErrNoRoom", node, err)
 		}
 	}
@@ -385,7 +386,7 @@ func TestPool_RefusedSubmissionUnreserves(t *testing.T) {
 	for name, s := range submissions {
 		id := testkit.NewID(t)
 
-		if err := on.(plugin.Reserver).Reserve(id, task(t, 1024)); err != nil {
+		if err := on.(plugin.Reserver).Reserve(t.Context(), id, task(t, 1024)); err != nil {
 			t.Fatalf("Reserve() = %v", err)
 		}
 

@@ -37,13 +37,15 @@ Interactive version, with notes on each loop:
 | [Periodic launches](#periodic-launches) | Until the next launch is due, 1m at most | Yes, without holding up serving | Store: periodic jobs and their last launch; one dispatch per launch | Warn, retried within 1m |
 | [Deployer](#deployer) | 5s, and on `job register` or `job stop` | Yes, without holding up serving | Store: service jobs and `deployments`; each provider's `Service` calls | Warn, retried next tick; a failed deployment deployed again after 5m |
 | [Signing key refresh](#signing-key-refresh) | 10m, with a `vault` block | Yes, before serving | Store: `signing_keys` | Last keys kept, warn |
-| [Certificate reload](#certificate-reload) | On `SIGHUP`, with a `tls`, `agent_tls` or proxy `tls` block | No | Those blocks' certificate and key files | Pair before kept, warn |
+| [Certificate reload](#certificate-reload) | On `SIGHUP`, with a `tls`, `agent_tls`, `peer_tls` or proxy `tls` block | No | Those blocks' certificate and key files | Pair before kept, warn |
 | [Dispatch runner](#dispatch-runner) | Per dispatch | | Store, ledger | Dispatch ends `unanswered` |
 | [Execution runner](#execution-runner) | Per execution, polling 2s to 15s | | Provider, store, ledger | Write retried, warn; refused write stops it |
 | [Lease renewal](#lease-renewal) | 20s per open dispatch | | Store: the dispatch's lease | Ignored; stale lease stops every runner |
 | [Output capture](#output-capture) | Per running execution, storing every 1s | | Provider `CaptureLogs`, store: the execution's output | Warn, called again; past the end, output marked truncated |
 | [Output follow](#output-follow) | 1s re-read, per followed request | | Store: one execution and its output | Response ends, warn |
 | [Agent listener](#agent-listener) | Long-running | Yes | Agent connections | Session dropped, node forgotten |
+| [Peer listener](#peer-listener) | Long-running, with `peer_bind` | Yes | Other servers' connections; this server's nodes | Session dropped |
+| [Joining peers](#joining-peers) | Lookup every 10s; each peer's nodes every 1s | Yes | DNS; each peer's `Nodes` call | Peer and its nodes forgotten, dialled again at the next lookup, warn |
 | [Proxy listener](#proxy-listener) | Long-running, with a `proxy` block | Yes | Services' requests, each provider's transport | `502` or `503` to the caller, warn |
 | [Service routes](#service-routes) | 2s, with a `proxy` block | Yes, before the proxy serves | Store: service jobs and `deployments`; ledger: the proxy's quota blocks | Last routes kept, warn |
 | [Store health](#store-health) | Per request | | Store ping | 503 from `GET /v1/health` |
@@ -195,7 +197,7 @@ and the `proxy` and `job_plugin` blocks' `tls` pairs
 
 | | |
 |---|---|
-| Trigger | `SIGHUP`, with a `tls`, `agent_tls`, proxy `tls` or job plugin `tls` block |
+| Trigger | `SIGHUP`, with a `tls`, `agent_tls`, `peer_tls`, proxy `tls` or job plugin `tls` block |
 | At startup | No; the pairs are read before serving |
 | Touches | The `cert` and `key` files |
 
@@ -562,6 +564,49 @@ disconnected` with `node`; warn `agent connection failed` with `remote_addr`
 and `error` when a session cannot be opened; warn `accepting agent
 connections failed, retrying` with `error` for each failed accept.
 
+### Peer listener
+
+Accepts other servers' connections on the `server` block's `peer_bind`
+address ([configuration](configuration.md#server-block)), one goroutine per
+session. Without `peer_bind` there is no listener and no joining.
+
+- Each connection is a yamux session, accepted as an agent's is: a TLS
+  handshake within 10s on a `peer_tls` listener, keepalives, and failed
+  accepts retried 5ms doubling to 1s.
+- On it the server answers three calls: `Nodes`, listing its own nodes with
+  the room free on each; `Reserve`, setting aside room on one of them under
+  the same lock its own placements take; and `Unreserve`.
+- A stream the other server opens names one of this server's nodes, and is
+  joined to a stream on that node's agent session. Calls to the node and
+  requests to its service instances pass this way.
+- A session that ends is forgotten; the other server dials again.
+
+**Logs:** all `component=nodes`. Info `serving peers` with `listen_addr`;
+warn `peer connection failed` with `remote_addr` and `error`; warn
+`accepting peer connections failed, retrying` with `error`.
+
+### Joining peers
+
+Dials every server in `join` and keeps a list of each one's nodes
+([Multiple servers](deployment.md#multiple-servers)).
+
+- Every 10s each `join` host is looked up again. An address not yet dialled
+  is dialled, presenting the `peer_tls` certificate.
+- A server that answers with this server's own name is this server; that
+  address is never dialled again.
+- Each peer is asked for its nodes every second, with a 5s timeout. Its nodes
+  join this server's own in plans, placements, `GET /v1/nodes` and the
+  service proxy.
+- A failed call drops the peer and its nodes. The address is dialled again at
+  the next lookup.
+- Room on a peer's node is reserved and released by calling that peer, each
+  release with a 5s timeout.
+
+**Logs:** all `component=nodes`. Info `joined a peer` with `peer_addr` and
+`peer_name`; warn `looking up a peer failed`, `connecting to a peer failed`
+and `lost a peer`, each with `peer_addr` and `error`; warn `relaying to a
+peer's node failed` with `node` and `error`.
+
 ### Proxy listener
 
 Takes requests for [services](services.md) on the `proxy` block's `bind`
@@ -843,4 +888,5 @@ store keeps them apart:
 | Disabled provider read | Per-server reads of one table; a change made through one server reaches the rest within 5s |
 | Signing key refresh | A rotation inserts only while no recent key exists, so one key is stored; a key signs only once every server has had 10 minutes to read it; deleting a key another server deleted is not an error |
 | Usage refresh, capability refresh | Per-server reads; nothing to coordinate |
-| Agent sessions | Per server. An agent connects to one server, and its pools exist only there, so only that server's proxy starts and reaches service instances on it |
+| Agent sessions | Per server. An agent connects to one server. Servers joined to each other list each other's nodes and reserve room on them through the server holding the node; without `join`, a node's pools exist only on its own server |
+| Migrations | A `goose_lock` row with a 30s lease: servers starting together migrate one at a time ([database](database.md#migrations)) |

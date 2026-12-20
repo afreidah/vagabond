@@ -89,16 +89,21 @@ const (
 // done dispatch and its executions are kept, and EventRetention how long an
 // event is kept for a stream to resume from. Vault is where tasks that read
 // secrets log in. Proxy serves services' requests; without it the server
-// serves none.
+// serves none. PeerBind is where other servers connect to this one, and Join
+// lists the other servers to connect to, as host:port. PeerTLS covers both
+// directions. Without PeerBind the server works alone.
 type ServerBlock struct {
 	Bind               *string       `hcl:"bind,optional"`
 	AgentBind          *string       `hcl:"agent_bind,optional"`
+	PeerBind           *string       `hcl:"peer_bind,optional"`
+	Join               []string      `hcl:"join,optional"`
 	MaxLogMiB          *int          `hcl:"max_log_mib,optional"`
 	LogRetention       *job.Duration `hcl:"log_retention,optional"`
 	ExecutionRetention *job.Duration `hcl:"execution_retention,optional"`
 	EventRetention     *job.Duration `hcl:"event_retention,optional"`
 	TLS                *TLSBlock     `hcl:"tls,block"`
 	AgentTLS           *TLSBlock     `hcl:"agent_tls,block"`
+	PeerTLS            *TLSBlock     `hcl:"peer_tls,block"`
 	Vault              *VaultBlock   `hcl:"vault,block"`
 	Proxy              *ProxyBlock   `hcl:"proxy,block"`
 }
@@ -444,6 +449,8 @@ func (s *ServerBlock) validate() hcl.Diagnostics {
 			"must be verified against a CA."))
 	}
 
+	diags = append(diags, s.validatePeers()...)
+
 	if s.Proxy != nil && s.Proxy.TLS != nil && s.Proxy.TLS.CA != "" {
 		diags = append(diags, hclx.Error("Unused proxy CA", "The proxy's tls block names a ca, but the "+
 			"proxy asks callers for no certificate: a token service checks a token instead. Remove the ca."))
@@ -465,6 +472,33 @@ func (s *ServerBlock) validate() hcl.Diagnostics {
 		"how long an event is kept for a stream to resume from")...)
 
 	return append(diags, s.Vault.validate()...)
+}
+
+// validatePeers reports peer settings that can't work. A server that joins
+// others must listen for them too, since each server dials every other one.
+// Each join entry must be host:port, and peer_tls must name a CA to check the
+// other servers' certificates against.
+func (s *ServerBlock) validatePeers() hcl.Diagnostics {
+	var diags hcl.Diagnostics
+
+	if len(s.Join) > 0 && s.PeerBind == nil {
+		diags = append(diags, hclx.Error("Missing peer_bind", "The server block sets join but not "+
+			"peer_bind. The servers it joins connect back to it there, so set peer_bind too."))
+	}
+
+	for _, entry := range s.Join {
+		if _, _, err := net.SplitHostPort(entry); err != nil {
+			diags = append(diags, hclx.Error("Invalid join address", fmt.Sprintf("The server block's join "+
+				"lists %q. Each entry is a peer_bind address as host:port, such as \"10.0.0.2:4749\".", entry)))
+		}
+	}
+
+	if s.PeerTLS != nil && s.PeerTLS.CA == "" {
+		diags = append(diags, hclx.Error("Missing peer CA", "The peer_tls block names no ca. Servers "+
+			"check each other's certificates against it, in both directions."))
+	}
+
+	return diags
 }
 
 // positiveDuration reports the setting key of owner when it is set to d and d

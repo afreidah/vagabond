@@ -405,8 +405,9 @@ func (c *Client) Nodes(ctx context.Context) ([]NodeListStub, error) {
 	return *nodes, nil
 }
 
-// DisableNode stops new work going to a node connected to this server, on
-// every server sharing the store, and answers with the node as it now stands.
+// DisableNode stops new work going to a node connected to this server or one
+// it has joined, on every server sharing the store, and answers with the node
+// as it now stands.
 func (c *Client) DisableNode(ctx context.Context, name string) (*NodeListStub, error) {
 	return call[NodeListStub](ctx, c, http.MethodPost, nodePath(name)+"/disable", nil, nil)
 }

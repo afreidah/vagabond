@@ -273,14 +273,16 @@ type Billed struct {
 // NODES
 // -------------------------------------------------------------------------
 
-// NodeListStub is one connected node as GET /v1/nodes lists it. CPU is
-// millicores and Memory MiB, what the agent may use; UsedCPU and UsedMemory
-// are what its running workloads take, and Executions how many there are, as
-// the agent last reported. Executors names what it runs workloads with.
-// Disabled is set when an operator turned it off through the API.
+// NodeListStub is one connected node as GET /v1/nodes lists it. Server names
+// the server the agent is connected to. CPU is millicores and Memory MiB,
+// what the agent may use; UsedCPU and UsedMemory are what its running
+// workloads take, and Executions how many there are, as the agent last
+// reported. Executors names what it runs workloads with. Disabled is set when
+// an operator turned it off through the API.
 type NodeListStub struct {
 	Name         string
 	Pool         string
+	Server       string
 	Address      string
 	Labels       map[string]string
 	Architecture string

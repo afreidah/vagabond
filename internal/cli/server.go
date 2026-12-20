@@ -18,6 +18,7 @@ import (
 	"flag"
 	"fmt"
 	"net"
+	"slices"
 	"strings"
 	"time"
 
@@ -180,13 +181,13 @@ func (c *ServerCommand) Run(args []string) int {
 
 	c.warnOpenAPI(cfg.Server.Address(), tlsConfig, len(cfg.Tokens) > 0)
 
-	beside, agentPair, proxyPair, err := besideAPI(ctx, srv, cfg.Server)
+	beside, besidePairs, err := besideAPI(ctx, srv, cfg.Server)
 	if err != nil {
 		return c.Errorf("%s", err)
 	}
 
 	// A renewed certificate is presented from the next handshake on
-	pairs := append([]*tlsconfig.Pair{apiPair, agentPair, proxyPair}, pluginPairs...)
+	pairs := slices.Concat([]*tlsconfig.Pair{apiPair}, besidePairs, pluginPairs)
 	onHangup(ctx, func() { srv.ReloadCertificates(ctx, pairs...) }, pairs...)
 
 	if err := runServer(ctx, srv, cfg.Server.Address(), tlsConfig, beside); err != nil {
@@ -395,63 +396,125 @@ func storeServer(
 // LISTENERS
 // -------------------------------------------------------------------------
 
-// besideAPI opens the agent listener and, with a proxy block, the proxy's, and
-// returns what runServer serves beside the API, named, with the Pairs that
-// reload the agent and proxy certificates.
+// besideAPI opens the agent listener, the proxy's when there is a proxy block,
+// and the peer listener when peer_bind is set. It returns what runServer
+// serves beside the API, by name, and the Pairs that reload their
+// certificates. If one listener fails, the ones already open are closed.
 func besideAPI(
 	ctx context.Context, srv *server.Server, block *config.ServerBlock,
-) (map[string]func(context.Context) error, *tlsconfig.Pair, *tlsconfig.Pair, error) {
-	agents, agentPair, err := agentListener(ctx, block)
-	if err != nil {
-		return nil, nil, nil, err
+) (_ map[string]func(context.Context) error, _ []*tlsconfig.Pair, err error) {
+	if block == nil {
+		block = &config.ServerBlock{}
 	}
 
+	var opened []net.Listener
+
+	defer func() {
+		for _, l := range opened {
+			if err != nil {
+				_ = l.Close()
+			}
+		}
+	}()
+
+	agents, agentPair, err := mutualListener(ctx, block.AgentAddress(), block.AgentTLS,
+		"agent_bind", "agent_tls", "agents")
+	if err != nil {
+		return nil, nil, err
+	}
+
+	opened = append(opened, agents)
+	pairs := []*tlsconfig.Pair{agentPair}
 	beside := map[string]func(context.Context) error{
 		"serving agents": func(ctx context.Context) error { return srv.ServeAgents(ctx, agents) },
 	}
 
 	services, proxyTLS, proxyPair, err := proxyListener(ctx, block)
 	if err != nil {
-		return nil, nil, nil, errors.Join(err, agents.Close())
+		return nil, nil, err
 	}
 
 	if services != nil {
+		opened = append(opened, services)
+		pairs = append(pairs, proxyPair)
 		beside["serving services"] = func(ctx context.Context) error {
 			return srv.ServeProxy(ctx, services, block.Proxy.Domain, proxyTLS)
 		}
 	}
 
-	return beside, agentPair, proxyPair, nil
+	if block.PeerBind == nil {
+		return beside, pairs, nil
+	}
+
+	peers, peerPairs, err := peering(ctx, srv, block, beside)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	opened = append(opened, peers)
+
+	return beside, append(pairs, peerPairs...), nil
 }
 
-// agentListener listens for agents over mutual TLS with agent_tls, with the
-// Pair that reloads its certificate, or in plain TCP only on loopback, since
-// an unauthenticated agent could replace any node.
-func agentListener(ctx context.Context, block *config.ServerBlock) (net.Listener, *tlsconfig.Pair, error) {
-	addr := block.AgentAddress()
+// peering opens the peer listener at peer_bind and adds to beside both
+// answering other servers there and joining the servers in join. It returns
+// the listener and the Pairs that reload the listener's certificate and the
+// one presented when dialling.
+func peering(
+	ctx context.Context, srv *server.Server, block *config.ServerBlock, beside map[string]func(context.Context) error,
+) (net.Listener, []*tlsconfig.Pair, error) {
+	var (
+		dialTLS  *tls.Config
+		dialPair *tlsconfig.Pair
+	)
 
+	if t := block.PeerTLS; t != nil {
+		var err error
+		if dialTLS, dialPair, err = tlsconfig.Client(t.CA, t.Cert, t.Key, ""); err != nil {
+			return nil, nil, err
+		}
+	}
+
+	peers, peerPair, err := mutualListener(ctx, *block.PeerBind, block.PeerTLS,
+		"peer_bind", "peer_tls", "other servers")
+	if err != nil {
+		return nil, nil, err
+	}
+
+	beside["serving peers"] = func(ctx context.Context) error { return srv.ServePeers(ctx, peers) }
+	beside["joining peers"] = func(ctx context.Context) error { return srv.Join(ctx, block.Join, dialTLS) }
+
+	return peers, []*tlsconfig.Pair{peerPair, dialPair}, nil
+}
+
+// mutualListener listens on addr. With t it uses mutual TLS, so whoever
+// connects must present a certificate signed by t's CA, and returns the Pair
+// that reloads the listener's certificate. Without t it listens in plain TCP,
+// and only on loopback, since anyone who could connect would be trusted.
+// bindKey, tlsKey and who name the settings and the clients in errors.
+func mutualListener(
+	ctx context.Context, addr string, t *config.TLSBlock, bindKey, tlsKey, who string,
+) (net.Listener, *tlsconfig.Pair, error) {
 	var (
 		tlsConfig *tls.Config
 		pair      *tlsconfig.Pair
 	)
 
-	if block != nil && block.AgentTLS != nil {
+	if t != nil {
 		var err error
-
-		t := block.AgentTLS
 		if tlsConfig, pair, err = tlsconfig.Server(t.Cert, t.Key, t.CA, tls.RequireAndVerifyClientCert); err != nil {
 			return nil, nil, err
 		}
 	} else if !config.Loopback(addr) {
-		return nil, nil, fmt.Errorf("agent_bind %s is reachable beyond this machine: add an agent_tls block "+
-			"to the server block so agents must present a certificate, or bind to 127.0.0.1", addr)
+		return nil, nil, fmt.Errorf("%s %s is reachable beyond this machine: add %s "+
+			"to the server block so %s must present a certificate, or bind to 127.0.0.1", bindKey, addr, tlsKey, who)
 	}
 
 	var lc net.ListenConfig
 
 	listener, err := lc.Listen(ctx, "tcp", addr)
 	if err != nil {
-		return nil, nil, fmt.Errorf("listening for agents on %s: %w", addr, err)
+		return nil, nil, fmt.Errorf("listening for %s on %s: %w", who, addr, err)
 	}
 
 	if tlsConfig != nil {

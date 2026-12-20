@@ -3,9 +3,10 @@
 //
 // Author: Alex Freidah
 //
-// Tunnels on a real session over TCP: bytes copied both ways beside gRPC
-// calls on the same session, the agent's refusal reaching the server, a side
-// that takes no tunnels, and the context bounding only the opening.
+// Tests tunnels on a real session over TCP. Bytes are copied both ways beside
+// gRPC calls on the same session, the agent's refusal reaches the server, a
+// side that takes no tunnels refuses them, and the context limits only the
+// opening. A session relayed through a middle server works the same way.
 // -------------------------------------------------------------------------------
 
 package agentrpc
@@ -146,6 +147,71 @@ func TestTunnel_Refused(t *testing.T) {
 				t.Errorf("Tunnel() = %v, want %q", err, tt.want)
 			}
 		})
+	}
+}
+
+// A relayed session reaches a node through a middle server. gRPC calls and
+// tunnels arrive at the node as if made on its own session, a node the middle
+// server doesn't hold is refused with its reason, and closing the relayed
+// session leaves the session it went through open.
+func TestRelayed(t *testing.T) {
+	asked := make(chan string, 1)
+	toNode := pair(t, echo(asked))
+
+	via := pair(t, func(ctx context.Context, node string) (net.Conn, error) {
+		if node != "box1" {
+			return nil, errors.New("node " + node + " is not connected to this server")
+		}
+
+		return toNode.Open(ctx)
+	})
+
+	relayed, err := Relayed(via, "box1", nil)
+	if err != nil {
+		t.Fatalf("Relayed() = %v", err)
+	}
+
+	_, err = NewAgentExecutionsClient(relayed.Peer()).Status(t.Context(), &ExecutionRequest{ExecutionId: "x"})
+	if status.Code(err) != codes.Unimplemented {
+		t.Errorf("Status() = %v, want Unimplemented from the node's server", err)
+	}
+
+	conn, err := relayed.Tunnel(t.Context(), "instance-1")
+	if err != nil {
+		t.Fatalf("Tunnel() = %v", err)
+	}
+
+	if got := <-asked; got != "instance-1" {
+		t.Errorf("node asked for %q, want instance-1", got)
+	}
+
+	got := make([]byte, 4)
+	if _, err := conn.Write([]byte("ping")); err != nil {
+		t.Fatalf("Write() = %v", err)
+	}
+
+	if _, err := io.ReadFull(conn, got); err != nil || string(got) != "ping" {
+		t.Errorf("read %q, %v; want ping", got, err)
+	}
+
+	_ = conn.Close()
+
+	other, err := Relayed(via, "box2", nil)
+	if err != nil {
+		t.Fatalf("Relayed() = %v", err)
+	}
+
+	if _, err := other.Tunnel(t.Context(), "instance-1"); err == nil || !strings.Contains(err.Error(), "node box2 is not connected") {
+		t.Errorf("Tunnel() through a server without the node = %v, want its refusal", err)
+	}
+
+	_ = relayed.Close()
+	_ = other.Close()
+
+	select {
+	case <-via.Done():
+		t.Error("closing a relayed session closed the session it went through")
+	default:
 	}
 }
 

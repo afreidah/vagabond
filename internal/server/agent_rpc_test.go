@@ -161,7 +161,7 @@ func (h *agentHarness) connect(t *testing.T, name string, exec *executortest.Fak
 	t.Helper()
 
 	return agenttest.Run(t,
-		&agent.Config{Server: h.address, Pool: "homelab", Name: name, Labels: map[string]string{"gpu": "no"}},
+		&agent.Config{Servers: []string{h.address}, Pool: "homelab", Name: name, Labels: map[string]string{"gpu": "no"}},
 		fingerprint.Node{Architecture: "amd64", CPU: 4000, Memory: 8192},
 		exec,
 	)
@@ -254,7 +254,8 @@ func TestAgent_ReconnectsAfterTheServerDropsIt(t *testing.T) {
 	h.connect(t, "box1", finishing())
 	h.node(t, "box1")
 
-	h.srv.nodeConns.CloseAll()
+	conn, _ := h.srv.nodeConns.Get("box1")
+	_ = conn.Session.Close()
 
 	testkit.Eventually(t, 5*time.Second, "box1 to leave", func() bool {
 		conn, _ := h.srv.nodeConns.Get("box1")
@@ -513,8 +514,8 @@ func TestNodes_DrainDisableEnable(t *testing.T) {
 	}
 }
 
-// A node not connected to this server answers 404 on every route, naming it,
-// and a drain deadline that does not parse or is negative answers 400.
+// A node not connected answers 404 on every route, naming it, and a drain
+// deadline that does not parse or is negative answers 400.
 func TestNodes_SwitchingRefusals(t *testing.T) {
 	h := newHarness(t)
 
@@ -664,9 +665,13 @@ func TestAgent_NodesListAndLeave(t *testing.T) {
 		t.Fatalf("Nodes() = %+v, %v; want box1 and box2", listed, err)
 	}
 
-	// Each lists the executor its agent registered.
+	// Each lists the executor its agent registered, and this server as the one it is connected to.
 	if !slices.Equal(listed[0].Executors, []string{agentrpc.ExecutorContainerd}) {
 		t.Errorf("Executors = %v, want containerd", listed[0].Executors)
+	}
+
+	if listed[0].Server != h.srv.owner {
+		t.Errorf("Server = %q, want this server, %q", listed[0].Server, h.srv.owner)
 	}
 
 	stop()

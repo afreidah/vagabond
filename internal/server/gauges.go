@@ -41,7 +41,7 @@ func (s *Server) watch() {
 
 	nodes.Connected.Watch(func(emit telemetry.Emit) {
 		pools := make(map[string]int)
-		for _, c := range s.nodeConns.All() {
+		for _, c := range s.nodeConns.Local() {
 			pools[c.Node.GetPool()]++
 		}
 
@@ -74,13 +74,14 @@ func (s *Server) eachProvider(read func(emit telemetry.Emit, in *scheduler.Input
 	}
 }
 
-// eachNode hands read what every connected node last reported, with the room
-// it has left after its reservations, in millicores and MiB.
+// eachNode passes read each local node's latest report, with the room it has
+// left after reservations, in millicores and MiB. Nodes on other servers are
+// left to those servers' gauges, so a cluster counts each node once.
 func (s *Server) eachNode(
 	read func(emit telemetry.Emit, n *agentrpc.NodeRegisterRequest, cpu, memory int64),
 ) func(telemetry.Emit) {
 	return func(emit telemetry.Emit) {
-		for _, c := range s.nodeConns.All() {
+		for _, c := range s.nodeConns.Local() {
 			cpu, memory := s.nodeConns.Free(c.Node.GetName())
 			read(emit, c.Node, cpu, memory)
 		}

@@ -515,7 +515,7 @@ func (d *Dispatcher) prepare(
 
 	// A full node spends no attempt; its charge is dropped, or reaped unrecorded
 	if reserver, ok := target.(plugin.Reserver); ok {
-		if err := reserver.Reserve(id, req.Task); err != nil {
+		if err := reserver.Reserve(ctx, id, req.Task); err != nil {
 			_ = d.ledger.Drop(ctx, id)
 
 			return rec, err

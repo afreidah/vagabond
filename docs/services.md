@@ -149,7 +149,7 @@ homelab-vm  1        ready  0          2026-12-14 18:02:47Z
 |---|---|
 | `PROVIDER`, `VERSION` | Where, and which version of the job |
 | `STATE` | One of the states above |
-| `INSTANCES` | Instances the agent nodes connected to this server report running for it |
+| `INSTANCES` | Instances the agent nodes connected to this server, or to one it has joined, report running for it |
 | `UPDATED`, `DETAIL` | When the state last changed, and why a deployment failed |
 
 ### New versions

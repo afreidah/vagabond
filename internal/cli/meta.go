@@ -141,7 +141,7 @@ func (m *Meta) connect(fs *flag.FlagSet, args []string, want operands, help stri
 // and the -tls options.
 func (m *Meta) client() (*api.Client, error) {
 	// net/http checks the server's certificate against the address's host
-	tlsConfig, _, err := m.tls.config("")
+	tlsConfig, _, err := m.tls.config()
 	if err != nil {
 		return nil, err
 	}

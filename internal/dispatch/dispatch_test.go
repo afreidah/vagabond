@@ -165,8 +165,12 @@ type onNode struct {
 	node string
 }
 
+// Compile-time proof that onNode reserves room, which the dispatcher only
+// checks for at run time.
+var _ plugin.Reserver = onNode{}
+
 // Reserve refuses room on the full node.
-func (o onNode) Reserve(execution.ID, *job.Task) error {
+func (o onNode) Reserve(context.Context, execution.ID, *job.Task) error {
 	if o.node == o.full {
 		return fmt.Errorf("%w: %s", plugin.ErrNoRoom, o.node)
 	}

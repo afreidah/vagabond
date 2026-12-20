@@ -38,12 +38,13 @@ func TestNodeState(t *testing.T) {
 	}
 }
 
-// The table has a STATUS column, after the pool, with each node's state.
+// The table has a STATUS column after the pool, with each node's state, then
+// the server the node is connected to.
 func TestNodeTable(t *testing.T) {
-	got := nodeTable([]api.NodeListStub{{Name: "box1", Pool: "homelab", Disabled: &api.Disabled{}}})
+	got := nodeTable([]api.NodeListStub{{Name: "box1", Pool: "homelab", Server: "web1", Disabled: &api.Disabled{}}})
 
 	header, row, _ := strings.Cut(got, "\n")
-	if !strings.HasPrefix(header, "NAME  POOL     STATUS") || !strings.HasPrefix(row, "box1  homelab  disabled") {
-		t.Errorf("table =\n%s\nwant STATUS after POOL, reading disabled", got)
+	if !strings.HasPrefix(header, "NAME  POOL     STATUS    SERVER") || !strings.HasPrefix(row, "box1  homelab  disabled  web1") {
+		t.Errorf("table =\n%s\nwant STATUS after POOL reading disabled, then SERVER", got)
 	}
 }

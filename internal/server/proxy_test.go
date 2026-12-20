@@ -283,7 +283,7 @@ provider "spare" {
 	}}
 
 	agents.connect(t, "box1", broken)
-	agenttest.Run(t, &agent.Config{Server: agents.address, Pool: "spare", Name: "box2"},
+	agenttest.Run(t, &agent.Config{Servers: []string{agents.address}, Pool: "spare", Name: "box2"},
 		fingerprint.Node{Architecture: "amd64", CPU: 4000, Memory: 8192}, &executortest.Fake{Host: "127.0.0.1"})
 	agents.node(t, "box1")
 	agents.node(t, "box2")

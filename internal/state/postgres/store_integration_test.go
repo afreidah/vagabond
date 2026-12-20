@@ -15,6 +15,7 @@ package postgres_test
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -118,6 +119,27 @@ func TestMigrate_IsIdempotent(t *testing.T) {
 	pgtest.Each(t, func(t *testing.T, _ *pgtest.Engine, store *postgres.Store) {
 		if err := store.Migrate(t.Context()); err != nil {
 			t.Errorf("second Migrate() = %v", err)
+		}
+	})
+}
+
+// Two servers starting at once both migrate without an error, each taking the
+// migration lock in turn.
+func TestMigrate_TwoAtOnce(t *testing.T) {
+	pgtest.Each(t, func(t *testing.T, e *pgtest.Engine, store *postgres.Store) {
+		other := pgtest.Open(t, e)
+
+		var wg sync.WaitGroup
+
+		errs := make([]error, 2)
+		for i, s := range []*postgres.Store{store, other} {
+			wg.Go(func() { errs[i] = s.Migrate(t.Context()) })
+		}
+
+		wg.Wait()
+
+		if err := errors.Join(errs...); err != nil {
+			t.Errorf("Migrate() at once = %v", err)
 		}
 	})
 }

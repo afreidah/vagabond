@@ -3,9 +3,11 @@
 //
 // Author: Alex Freidah
 //
-// Whether the server can take new work. A server whose store is unreachable
-// still answers plans from its last snapshot and finishes what it is running,
-// but refuses new dispatches, so it reports 503 for a load balancer to act on.
+// Two health checks. /v1/health says whether the server can take new work. A
+// server whose store is unreachable still answers plans from its last
+// snapshot and finishes what it is running, but refuses new dispatches, so it
+// reports 503 for a load balancer to act on. /v1/health/live says only that
+// the process is up, for a supervisor deciding whether to restart it.
 // -------------------------------------------------------------------------------
 
 package server
@@ -41,4 +43,10 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	}
 
 	write(w, status, out)
+}
+
+// live answers 200 whenever the process can answer at all. It ignores the
+// store, so a server waiting out a store outage isn't restarted for it.
+func live(w http.ResponseWriter, _ *http.Request) {
+	write(w, http.StatusOK, struct{}{})
 }
