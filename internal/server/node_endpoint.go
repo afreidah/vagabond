@@ -3,17 +3,21 @@
 //
 // Author: Alex Freidah
 //
-// The server's side of its agents: serving their connections, telling each
-// node which of its workloads no execution or deployment needs any more and
-// which ran past its drain deadline, GET /v1/nodes, which lists the nodes connected now, and
-// POST /v1/node/{name}/disable, /enable and /drain, which turn one off and on
-// for every server sharing the store.
+// The server's side of its agents and of the other servers it joins. It
+// serves agent connections, and tells each node which of its workloads no
+// execution or deployment needs any more and which ran past its drain
+// deadline. It serves other servers' connections and joins theirs, so each
+// server can use every server's nodes. GET /v1/nodes lists the nodes on every
+// server, and POST /v1/node/{name}/disable, /enable and /drain turn one off
+// and on for every server sharing the store.
 // -------------------------------------------------------------------------------
 
 package server
 
 import (
+	"cmp"
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
@@ -36,6 +40,18 @@ import (
 // closes every session.
 func (s *Server) ServeAgents(ctx context.Context, listener net.Listener) error {
 	return s.nodeConns.Serve(ctx, listener, s.answer)
+}
+
+// ServePeers accepts connections from other servers on listener until ctx is
+// done, and answers them under this server's name.
+func (s *Server) ServePeers(ctx context.Context, listener net.Listener) error {
+	return s.nodeConns.ServePeers(ctx, listener, s.owner)
+}
+
+// Join keeps a connection to every server in join until ctx is done, so this
+// server can place work on their nodes. tlsConfig is nil only on loopback.
+func (s *Server) Join(ctx context.Context, join []string, tlsConfig *tls.Config) error {
+	return s.nodeConns.Join(ctx, s.owner, join, tlsConfig)
 }
 
 // answer tells a node which of the workloads it reports nothing will ask for
@@ -138,7 +154,7 @@ func (s *Server) fate(ctx context.Context, id string, overdue bool) (release, ca
 // LISTING
 // -------------------------------------------------------------------------
 
-// listNodes answers with every connected node, by name.
+// listNodes answers with every node on every server, by name.
 func (s *Server) listNodes(*http.Request) (any, error) {
 	conns := s.nodeConns.All()
 	out := make([]api.NodeListStub, 0, len(conns))
@@ -150,8 +166,8 @@ func (s *Server) listNodes(*http.Request) (any, error) {
 	return out, nil
 }
 
-// nodeStub describes a connected node for the wire, as its agent last
-// reported it, with the record of an operator turning it off.
+// nodeStub describes a node for the wire: its agent's latest report, the
+// server it is connected to, and whether an operator turned it off.
 func (s *Server) nodeStub(conn *nodes.Conn) api.NodeListStub {
 	node := conn.Node
 	freeCPU, freeMemory := s.nodeConns.Free(node.GetName())
@@ -173,6 +189,7 @@ func (s *Server) nodeStub(conn *nodes.Conn) api.NodeListStub {
 	return api.NodeListStub{
 		Name:         node.GetName(),
 		Pool:         node.GetPool(),
+		Server:       cmp.Or(conn.Server, s.owner),
 		Address:      conn.Address,
 		Labels:       node.GetLabels(),
 		Architecture: node.GetArchitecture(),
@@ -246,14 +263,15 @@ func (s *Server) drainNode(r *http.Request) (any, error) {
 }
 
 // switchNode makes change to the node r names, applies it on this server, and
-// answers with the node as it now stands. A node not connected to this server
-// is a 404, though what an operator turned off stays off when it leaves.
+// answers with the node as it now stands. A node connected neither to this
+// server nor to one it has joined is a 404, though what an operator turned
+// off stays off when it leaves.
 func (s *Server) switchNode(r *http.Request, change func(context.Context, state.Ref) error) (any, error) {
 	name := r.PathValue("name")
 
 	conn, ok := s.nodeConns.Get(name)
 	if !ok {
-		return nil, refuse(http.StatusNotFound, fmt.Errorf("no node named %q is connected to this server", name))
+		return nil, refuse(http.StatusNotFound, fmt.Errorf("no node named %q is connected to this server or one it has joined", name))
 	}
 
 	if err := change(r.Context(), state.Ref{Kind: state.KindNode, Name: name}); err != nil {

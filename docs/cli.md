@@ -1212,15 +1212,17 @@ Error: events after index 12 were collected; the oldest kept is 3071
 vagabond node status [options]
 ```
 
-Lists the [agent](agent.md) nodes connected to the server now. A node that
-loses its connection leaves the list until it reconnects. Takes no arguments,
-and only the [client flags](#connecting-to-the-server).
+Lists the [agent](agent.md) nodes connected now to the server, or to a server
+it has [joined](deployment.md#multiple-servers). A node that loses its
+connection leaves the list until it reconnects. Takes no arguments, and only
+the [client flags](#connecting-to-the-server).
 
 | Column | Description |
 |---|---|
 | `NAME` | Node name (`-name` on the agent) |
 | `POOL` | Pool the node joined (`-pool`) |
 | `STATUS` | `enabled`; `disabled` when an operator turned it off with [`node disable`](#node-disable-and-node-enable) or [`node drain`](#node-drain); `draining` while a drained node still runs workloads |
+| `SERVER` | The server the agent is connected to, `server:<hostname>:<pid>` |
 | `ADDRESS` | Address the agent connected from |
 | `ARCH` | Node architecture |
 | `EXECUTORS` | What the node runs workloads with: `containerd`, and `firecracker` with `-firecracker` |
@@ -1231,9 +1233,9 @@ and only the [client flags](#connecting-to-the-server).
 
 ```shell
 $ vagabond node status
-NAME    POOL     STATUS    ADDRESS          ARCH   EXECUTORS               CPU USED    MEMORY USED    WORKLOADS  CONNECTED
-nuc-01  homelab  draining  10.0.4.21:51432  amd64  containerd,firecracker  1000/4000m  1024/15872MiB  1          2026-09-28 09:14:03Z
-pi-02   homelab  enabled   10.0.4.35:40118  arm64  containerd              0/4000m     0/7680MiB      0          2026-09-28 09:14:07Z
+NAME    POOL     STATUS    SERVER                 ADDRESS          ARCH   EXECUTORS               CPU USED    MEMORY USED    WORKLOADS  CONNECTED
+nuc-01  homelab  draining  server:vagabond-1:812  10.0.4.21:51432  amd64  containerd,firecracker  1000/4000m  1024/15872MiB  1          2026-09-28 09:14:03Z
+pi-02   homelab  enabled   server:vagabond-2:790  10.0.4.35:40118  arm64  containerd              0/4000m     0/7680MiB      0          2026-09-28 09:14:07Z
 
 $ vagabond node status
 No agent nodes are connected.
@@ -1257,8 +1259,10 @@ still takes work. Workloads already running on it are left to finish. `enable`
 lets new work go there again, and ends a [drain](#node-drain). Both take only
 the [client flags](#connecting-to-the-server).
 
-The node must be connected to the server the command talks to; a name it does
-not know fails with `no node named "<name>" is connected to this server`. The
+The node must be connected to the server the command talks to, or to one it
+has [joined](deployment.md#multiple-servers); a name it does not know fails
+with `no node named "<name>" is connected to this server or one it has
+joined`. The
 change is kept in the store under the node's name, so it survives the agent
 reconnecting and the server restarting, and applies to every server sharing
 the store: the one asked at once, the others within 5 seconds. "By whom", the
@@ -1490,17 +1494,21 @@ vagabond server [options]
 Runs the server until SIGINT or SIGTERM: the HTTP API under `/v1`, backed by
 the configured providers and store, on the `server` block's `bind` address
 (`127.0.0.1:4747` by default), the agent listener on `agent_bind`
-(`127.0.0.1:4748` by default), and with a `proxy` block the
+(`127.0.0.1:4748` by default), with a `proxy` block the
 [service proxy](api.md#service-proxy) on its `bind` (`0.0.0.0:4750` by
-default). Requires a `store` block unless `-dev` is given. See
-[configuration](configuration.md) and [deployment](deployment.md).
+default), and with `peer_bind` the listener other servers dial. Requires a
+`store` block unless `-dev` is given. See [configuration](configuration.md)
+and [deployment](deployment.md).
 
 - The API is served over TLS when the `tls` block names a certificate and key.
-  When it also names a `ca`, every route but `/v1/health` and
-  `/.well-known/jwks.json` requires a client certificate. `token` blocks
-  require an API token on every route but those two.
+  When it also names a `ca`, every route but `/v1/health`, `/v1/health/live`
+  and `/.well-known/jwks.json` requires a client certificate. `token` blocks
+  require an API token on every route but those three.
 - An `agent_bind` beyond loopback requires an `agent_tls` block, so every
-  agent presents a certificate.
+  agent presents a certificate, and a `peer_bind` beyond loopback requires a
+  `peer_tls` block.
+- With `join`, the server joins the servers listed and shares its agent nodes
+  with them ([Multiple servers](deployment.md#multiple-servers)).
 - With a [`vault` block](configuration.md#vault-block), tasks with a `vault`
   block log in to Vault at submit with an identity the server signs, and read
   secrets into their environment through their templates. The signing keys are
@@ -1579,10 +1587,12 @@ are left to the next server, which resumes them once their leases lapse (see
 | `vault client for <address>: ...` | A malformed `VAULT_*` variable in the server's environment ([`vault` block](configuration.md#vault-block)) |
 | `The server needs a store block, or -dev to keep everything in memory.` | No `store` block and no `-dev` |
 | `could not open the store: ...` / `could not prepare the store: ...` | Store unreachable, migration or schema check failed |
-| `loading the certificate <cert>: ...` | `tls`, `agent_tls` or the `proxy` block's `tls` certificate or key unreadable or mismatched |
-| `loading the CA from <path>: ...` | `tls` or `agent_tls` `ca` missing or not PEM |
-| `agent_bind <addr> is reachable beyond this machine: add an agent_tls block ...` | Non-loopback `agent_bind` with no `agent_tls` |
+| `loading the certificate <cert>: ...` | `tls`, `agent_tls`, `peer_tls` or the `proxy` block's `tls` certificate or key unreadable or mismatched |
+| `loading the CA from <path>: ...` | `tls`, `agent_tls` or `peer_tls` `ca` missing or not PEM |
+| `agent_bind <addr> is reachable beyond this machine: add agent_tls ...` | Non-loopback `agent_bind` with no `agent_tls` |
+| `peer_bind <addr> is reachable beyond this machine: add peer_tls ...` | Non-loopback `peer_bind` with no `peer_tls` |
 | `listening for agents on <addr>: ...` | Agent address in use or not bindable |
+| `listening for other servers on <addr>: ...` | `peer_bind` in use or not bindable |
 | `listening for services' requests on <addr>: ...` | The `proxy` block's `bind` in use or not bindable |
 | `could not read quota usage: ...` | The store opened but the quota ledger could not be loaded |
 | `listening on <addr>: ...` | API `bind` address in use or not bindable |
@@ -1629,13 +1639,13 @@ snapshotter and a vagabond-firecracker answering on the socket too.
 
 | Flag | Default | Description |
 |---|---|---|
-| `-server <addr>` | `127.0.0.1:4748` | Server's agent address (`agent_bind`), not its API address |
+| `-server <addr>[,<addr>...]` | `127.0.0.1:4748` | Servers' agent addresses (`agent_bind`), not their API addresses. The agent connects to one, starting with the last that answered, and moves to the next when it goes away |
 | `-pool <name>` | `default` | Pool the node joins. Jobs reach it through a `containerd` or `firecracker` provider whose `pool` is this name |
 | `-name <name>` | certificate's common name with TLS, else hostname | Node name, shown in `node status` and as the execution's provider ID. With TLS it must match the certificate |
 | `-tls-ca <path>` | none | CA file or directory the server's certificate chains to. With `-tls-cert` and `-tls-key`: all three or none. Not read from `$VAGABOND_TLS_CA`, which is the client commands' |
 | `-tls-cert <path>` | none | This agent's certificate; its common name is the node's name |
 | `-tls-key <path>` | none | This agent's private key |
-| `-tls-server-name <name>` | host part of `-server` | Name the server's certificate must carry |
+| `-tls-server-name <name>` | host part of each `-server` address | Name every server's certificate must carry |
 | `-label <key>=<value>` | none | Node label, repeatable. Published as `node.label.<key>` for [constraints](job-specification.md#attributes). Same rules as `-meta`: a key twice is an error |
 | `-cpu <millicores>` | `0` (no cap) | Cap on CPU the agent offers |
 | `-memory <MiB>` | `0` (no cap) | Cap on memory the agent offers |
@@ -1682,6 +1692,7 @@ namespace `vagabond`.
 | `the agent's certificate has no common name` | TLS certificate has an empty CN |
 | `Invalid -max-log-mib <n>: a node keeps at least 1 MiB of each workload's output.` | `-max-log-mib` below 1 |
 | `Invalid -image-retention <duration>: use a duration of 0 or more.` | `-image-retention` below 0 |
+| `Invalid -server address "<addr>": use host:port, such as 10.0.0.5:4748.` | A `-server` address without a port |
 | `invalid value "<value>" for flag -log-level: use debug, info, warn or error` | Bad log level |
 | Telemetry flag errors | As on the server |
 

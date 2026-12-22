@@ -337,6 +337,7 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("DELETE /v1/execution/{id}", s.route(Write, s.cancelExecution))
 	mux.HandleFunc("GET /v1/event/stream", s.authenticate(Read, s.eventStream))
 	mux.HandleFunc("GET "+healthPath, s.health)
+	mux.HandleFunc("GET "+livePath, live)
 	mux.HandleFunc("GET "+jwksPath, s.wrap(s.jwks))
 	mux.HandleFunc("GET /v1/nodes", s.route(Authenticated, s.listNodes))
 	mux.HandleFunc("GET /v1/providers", s.route(Authenticated, s.listProviders))

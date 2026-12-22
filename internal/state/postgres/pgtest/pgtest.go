@@ -160,7 +160,7 @@ func empty(ctx context.Context, dsn string) error {
 
 	rows, err := conn.Query(ctx, `
 		SELECT table_name FROM information_schema.tables
-		WHERE table_schema = 'public' AND table_type = 'BASE TABLE' AND table_name <> 'goose_db_version'`)
+		WHERE table_schema = 'public' AND table_type = 'BASE TABLE' AND table_name NOT IN ('goose_db_version', 'goose_lock')`)
 	if err != nil {
 		return err
 	}

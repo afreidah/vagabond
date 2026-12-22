@@ -92,7 +92,7 @@ variable "vagabond_version" {
 job "vagabond" {
   type = "service"
 
-  # No canary: migrations take no lock, so two servers must not start at once
+  # No canary: the old server stops before the new one starts
   update {
     max_parallel     = 1
     canary           = 0

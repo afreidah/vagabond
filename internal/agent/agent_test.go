@@ -32,7 +32,7 @@ func TestRun_ConnectionMetrics(t *testing.T) {
 	tel := telemetry.Of(slog.New(slog.DiscardHandler), nil)
 	addr := testkit.FreeAddress(t)
 
-	a, err := agent.New(t.Context(), &agent.Config{Server: addr, Pool: "lab", Name: "box1"},
+	a, err := agent.New(t.Context(), &agent.Config{Servers: []string{addr}, Pool: "lab", Name: "box1"},
 		fingerprint.Node{Architecture: "amd64", CPU: 1000, Memory: 1024}, tel, &executortest.Fake{})
 	if err != nil {
 		t.Fatalf("agent.New() = %v", err)
@@ -59,4 +59,55 @@ func TestRun_ConnectionMetrics(t *testing.T) {
 	testkit.Eventually(t, 10*time.Second, "the agent connected", func() bool {
 		return testutil.ToFloat64(tel.Metrics.Agent.Connected) == 1
 	})
+}
+
+// An agent that loses its server connects to the next one in its list.
+func TestRun_FailsOverToTheNextServer(t *testing.T) {
+	first, firstAddr, stopFirst := serveAgents(t)
+	second, secondAddr, _ := serveAgents(t)
+
+	a, err := agent.New(t.Context(),
+		&agent.Config{Servers: []string{firstAddr, secondAddr}, Pool: "lab", Name: "box1"},
+		fingerprint.Node{Architecture: "amd64", CPU: 1000, Memory: 1024},
+		telemetry.Of(slog.New(slog.DiscardHandler), nil), &executortest.Fake{})
+	if err != nil {
+		t.Fatalf("agent.New() = %v", err)
+	}
+
+	go func() { _ = a.Run(t.Context()) }()
+
+	testkit.Eventually(t, 5*time.Second, "box1 on the first server", func() bool {
+		_, ok := first.Get("box1")
+
+		return ok
+	})
+
+	stopFirst()
+
+	testkit.Eventually(t, 10*time.Second, "box1 on the second server", func() bool {
+		_, ok := second.Get("box1")
+
+		return ok
+	})
+}
+
+// serveAgents serves agents on a free loopback port until stop is called or
+// the test ends. It returns the nodes connected there, the address, and stop.
+func serveAgents(t *testing.T) (*nodes.Conns, string, context.CancelFunc) {
+	t.Helper()
+
+	ctx, stop := context.WithCancel(t.Context())
+
+	var lc net.ListenConfig
+
+	listener, err := lc.Listen(ctx, "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("Listen() = %v", err)
+	}
+
+	conns := nodes.New(nil)
+
+	go func() { _ = conns.Serve(ctx, listener, nil) }()
+
+	return conns, listener.Addr().String(), stop
 }

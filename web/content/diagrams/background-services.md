@@ -38,6 +38,9 @@ window.vagabondDiagram = {
     '    PROVIDERS[Providers]:::data',
     '    STORE[(Store)]:::storage',
     '    LISTENER[Agent<br>listener]:::process',
+    '    PEERL[Peer<br>listener]:::process',
+    '    JOIN[Joining peers:<br>lookup 10s, nodes 1s]:::background',
+    '    PEERSRV([Joined<br>servers]):::entry',
     '    NODES[(Connected<br>nodes)]:::storage',
     '    AGENT([vagabond<br>agent]):::entry',
     '    CONN[Server<br>connection]:::process',
@@ -58,6 +61,8 @@ window.vagabondDiagram = {
     '    SRV --> LAUNCH',
     '    SRV --> DEPLOY',
     '    SRV --> LISTENER',
+    '    SRV -->|peer_bind| PEERL',
+    '    SRV -->|join| JOIN',
     '    SRV -->|proxy block| PROXYL',
     '',
     '    API --> DISPATCH',
@@ -97,6 +102,10 @@ window.vagabondDiagram = {
     '    HEALTH --> STORE',
     '    FOLLOW --> STORE',
     '    LISTENER --> NODES',
+    '    PEERSRV -->|Nodes, Reserve, relays| PEERL',
+    '    PEERL -->|its own nodes| NODES',
+    '    JOIN -->|dials, pulls| PEERSRV',
+    '    JOIN -->|their nodes| NODES',
     '    POOLRES --> NODES',
     '    DEPLOY -->|deployments| STORE',
     '    DEPLOY -->|Deploy, Undeploy| PROVIDERS',
@@ -127,12 +136,12 @@ window.vagabondDiagram = {
     SRV: {
       title: 'vagabond server',
       badge: 'entry', badgeText: 'process',
-      body: '<p><code>internal/cli/server.go</code> builds the registry and refreshes every provider, opens, migrates and verifies the store (or builds memory stores under <code>-dev</code>), and reads quota usage. A server that cannot read usage does not start.</p><p>It then opens the agent listener and, with a <code>proxy</code> block, the proxy listener, serves both beside the API, and listens on the API address; any of the three stopping on its own stops the others. <code>Server.ServeListener</code> reads the disabled providers, with a <code>vault</code> block reads the signing keys, claims lapsed dispatches and reaps stale reservations once, in that order, starts the upkeep loops in <code>internal/server/upkeep.go</code>, eight and with a <code>vault</code> block a ninth that reads and rotates the signing keys every 10 minutes, and serves HTTP. Periodic launches and the deploy pass get their first pass at once, beside serving.</p><p>Each tick runs synchronously; a tick longer than its interval is followed at once by the next, and ticks do not pile up. A failure is logged and waits for the next tick, and one loop failing never stops another. No loop applies jitter or takes a lock across servers: where two servers could collide, the store statement decides.</p><p><a href="../../docs/background-services/">Background services reference &rarr;</a></p>'
+      body: '<p><code>internal/cli/server.go</code> builds the registry and refreshes every provider, opens, migrates and verifies the store (or builds memory stores under <code>-dev</code>), and reads quota usage. A server that cannot read usage does not start.</p><p>It then opens the agent listener, with <code>peer_bind</code> the peer listener, and with a <code>proxy</code> block the proxy listener, serves them beside the API with the joining of <code>join</code>&rsquo;s servers, and listens on the API address; any of them stopping on its own stops the others. <code>Server.ServeListener</code> reads the disabled providers, with a <code>vault</code> block reads the signing keys, claims lapsed dispatches and reaps stale reservations once, in that order, starts the upkeep loops in <code>internal/server/upkeep.go</code>, eight and with a <code>vault</code> block a ninth that reads and rotates the signing keys every 10 minutes, and serves HTTP. Periodic launches and the deploy pass get their first pass at once, beside serving.</p><p>Each tick runs synchronously; a tick longer than its interval is followed at once by the next, and ticks do not pile up. A failure is logged and waits for the next tick, and one loop failing never stops another. No loop applies jitter or takes a lock across servers: where two servers could collide, the store statement decides. Only migrating at startup takes one, goose&rsquo;s <code>goose_lock</code> row.</p><p><a href="../../docs/background-services/">Background services reference &rarr;</a></p>'
     },
     API: {
       title: 'HTTP API',
       badge: 'entry', badgeText: 'per request',
-      body: '<p>Requests start the per-dispatch and per-request goroutines: <code>POST /v1/jobs/run</code> and <code>POST /v1/job/{name}/dispatch</code> start a dispatch, <code>GET /v1/health</code> pings the store, and <code>GET /v1/execution/{id}/logs?follow=true</code> opens a live output stream.</p><p><code>DELETE /v1/execution/{id}</code> cancels a dispatch this server runs at once. For one held elsewhere it writes <code>cancel_requested_at</code> on the dispatch, keeping the first request&rsquo;s time, and returns the execution as it stands; the owner sees the request at its next lease renewal.</p><p><code>POST /v1/system/gc</code> runs garbage collection at once and answers with what it deleted. A register (<code>POST /v1/jobs</code>) or stop (<code>DELETE /v1/job/{name}</code>) wakes the periodic launches and the deploy pass on this server; a wake already pending covers it.</p><p>On SIGINT or SIGTERM in-flight requests get 10s and every live stream ends at once. Running dispatches are not cancelled.</p><p><a href="../architecture/">Architecture diagram &rarr;</a></p>'
+      body: '<p>Requests start the per-dispatch and per-request goroutines: <code>POST /v1/jobs/run</code> and <code>POST /v1/job/{name}/dispatch</code> start a dispatch, <code>GET /v1/health</code> pings the store (<code>GET /v1/health/live</code> does not), and <code>GET /v1/execution/{id}/logs?follow=true</code> opens a live output stream.</p><p><code>DELETE /v1/execution/{id}</code> cancels a dispatch this server runs at once. For one held elsewhere it writes <code>cancel_requested_at</code> on the dispatch, keeping the first request&rsquo;s time, and returns the execution as it stands; the owner sees the request at its next lease renewal.</p><p><code>POST /v1/system/gc</code> runs garbage collection at once and answers with what it deleted. A register (<code>POST /v1/jobs</code>) or stop (<code>DELETE /v1/job/{name}</code>) wakes the periodic launches and the deploy pass on this server; a wake already pending covers it.</p><p>On SIGINT or SIGTERM in-flight requests get 10s and every live stream ends at once. Running dispatches are not cancelled.</p><p><a href="../architecture/">Architecture diagram &rarr;</a></p>'
     },
     CAPS: {
       title: 'Capability refresh',
@@ -237,7 +246,7 @@ window.vagabondDiagram = {
     CONN: {
       title: 'Server connection',
       badge: 'process', badgeText: 'reconnect 1 s to 30 s',
-      body: '<p><code>Agent.Run</code> holds one session to the server and dials again whenever it drops. A dial, TLS handshake or registration that fails counts as a failed connection and doubles the wait, from 1s to 30s. A session that registered and then dropped resets it to 1s.</p><p>Keepalive is yamux&rsquo;s, every 30s. Workloads keep running while disconnected; they belong to containerd, and the agent reports them when it reconnects.</p><p>The session also carries the server&rsquo;s tunnels to service instances, one goroutine each: the agent dials the instance&rsquo;s address and port, within 5s, and copies bytes both ways until either side closes. A stream that has not shown what it is within 10s is closed.</p><p class="dg-metric">Logs: info <code>connected</code> with <code>pool</code>, every agent line carrying <code>node</code> and <code>server_addr</code>; warn <code>lost the server</code>; warn <code>connecting to the server failed</code> with <code>error</code> and <code>retry_in</code>, the next wait</p><p><a href="../agents/">Agents diagram &rarr;</a></p>'
+      body: '<p><code>Agent.Run</code> holds one session to a server and dials again whenever it drops, trying each <code>-server</code> address in turn from the last that answered, each within 10s. When none connects and registers, the attempt fails and doubles the wait, from 1s to 30s. A session that registered and then dropped resets it to 1s.</p><p>Keepalive is yamux&rsquo;s, every 30s. Workloads keep running while disconnected; they belong to containerd, and the agent reports them when it reconnects.</p><p>The session also carries the server&rsquo;s tunnels to service instances, one goroutine each: the agent dials the instance&rsquo;s address and port, within 5s, and copies bytes both ways until either side closes. A stream that has not shown what it is within 10s is closed.</p><p class="dg-metric">Logs: info <code>connected</code> with <code>pool</code> and <code>connected_to</code>, every agent line carrying <code>node</code> and <code>server_addr</code>; warn <code>lost the server</code>; warn <code>connecting to the server failed</code> with <code>error</code> and <code>retry_in</code>, the next wait</p><p><a href="../agents/">Agents diagram &rarr;</a></p>'
     },
     REPORT: {
       title: 'Workload report',
@@ -287,7 +296,22 @@ window.vagabondDiagram = {
     NODES: {
       title: 'Connected nodes',
       badge: 'storage', badgeText: 'server memory',
-      body: '<p><code>nodes.Conns</code>: each connected node with its last report and session, and the room reserved on each. Filled by the agent listener, read and reserved on by the <code>containerd</code> and <code>firecracker</code> providers, read by <code>GET /v1/nodes</code>. The proxy reads the reports for each deployment&rsquo;s running instances and opens tunnels on the sessions.</p><p>Not persisted. After a server restart, agents reconnect with backoff and report again.</p>'
+      body: '<p><code>nodes.Conns</code>: each connected node with its last report and session, and the room reserved on each. Filled by the agent listener, read and reserved on by the <code>containerd</code> and <code>firecracker</code> providers, read by <code>GET /v1/nodes</code>. The proxy reads the reports for each deployment&rsquo;s running instances and opens tunnels on the sessions.</p><p>Beside its own nodes it holds every joined server&rsquo;s, as each last listed them; room on those is reserved by calling the server holding the node.</p><p>Not persisted. After a server restart, agents reconnect with backoff and report again.</p>'
+    },
+    PEERL: {
+      title: 'Peer listener',
+      badge: 'process', badgeText: 'with peer_bind',
+      body: '<p><code>Server.ServePeers</code> runs <code>nodes.Conns.ServePeers</code> (<code>internal/nodes/peers.go</code>), which accepts other servers&rsquo; sessions on <code>peer_bind</code> the way the agent listener accepts agents: mutual TLS with <code>peer_tls</code> beyond loopback, a 10s handshake, yamux, failed accepts retried 5ms doubling to 1s.</p><p>On each session it answers <code>Peer.Nodes</code>, listing this server&rsquo;s nodes with the room free on each, <code>Reserve</code>, holding room under the same lock its own placements take, and <code>Unreserve</code>. A stream naming one of its nodes is joined to a stream on that node&rsquo;s session.</p><p class="dg-metric">Logs: info <code>serving peers</code>; warn <code>peer connection failed</code>; warn <code>accepting peer connections failed, retrying</code></p><p><a href="../../docs/background-services/#peer-listener">Peer listener &rarr;</a></p>'
+    },
+    JOIN: {
+      title: 'Joining peers',
+      badge: 'background', badgeText: '10s and 1s',
+      body: '<p><code>Server.Join</code> runs <code>nodes.Conns.Join</code>: every 10s it looks up each <code>join</code> host and dials each address not yet dialled, one goroutine per peer. A peer that answers with this server&rsquo;s own name is never dialled again.</p><p>Each goroutine asks its peer for its nodes every second, with a 5s timeout, and replaces what that peer listed before. A failed call forgets the peer and its nodes; its address is dialled again at the next lookup.</p><p class="dg-metric">Logs: info <code>joined a peer</code> with <code>peer_addr</code> and <code>peer_name</code>; warn <code>looking up a peer failed</code>, <code>connecting to a peer failed</code>, <code>lost a peer</code>, <code>relaying to a peer&rsquo;s node failed</code></p><p><a href="../../docs/background-services/#joining-peers">Joining peers &rarr;</a></p>'
+    },
+    PEERSRV: {
+      title: 'Joined servers',
+      badge: 'entry', badgeText: 'other servers',
+      body: '<p>Other servers on the same store, each with its own agents. Each dials this one as this one dials it; each calls only on the session it dialled.</p><p><a href="../../docs/deployment/#multiple-servers">Multiple servers &rarr;</a></p>'
     },
     CONTAINERD: {
       title: 'containerd',
@@ -328,11 +352,13 @@ window.vagabondDiagram = {
 | Deploy pass | Server | 5s, and after each register or stop | Yes, beside serving | `Server.deployPass` |
 | Signing key refresh | Server | 10m, with a `vault` block | Yes, before serving | `Keyring.Refresh` |
 | Routes refresh | Server | 2s, with a `proxy` block | Yes, before the proxy serves | `Proxy.Refresh` |
-| Certificate reload | Server | On SIGHUP, with a `tls`, `agent_tls` or proxy `tls` block | No | `Server.ReloadCertificates` |
+| Certificate reload | Server | On SIGHUP, with a `tls`, `agent_tls`, `peer_tls` or proxy `tls` block | No | `Server.ReloadCertificates` |
 | Dispatch run | Server | Per dispatch | | `Dispatcher.Run`, `Dispatcher.Resume` |
 | Execution runner | Server | Per execution, `Status` every 2s to 15s | | `runner.run` |
 | Lease renewal | Server | 20s per dispatch, until it is done | | `Dispatcher.hold` |
 | Agent listener | Server | Long-running | Yes | `Server.ServeAgents`, `Conns.Serve` |
+| Peer listener | Server | Long-running, with `peer_bind` | Yes | `Server.ServePeers`, `Conns.ServePeers` |
+| Joining peers | Server | Lookup every 10s; each peer's nodes every 1s | Yes | `Server.Join`, `Conns.Join` |
 | Proxy listener | Server | Long-running, with a `proxy` block | Yes | `Server.ServeProxy` |
 | Instance start | Server | Per start, checked every 250ms, 2m at most | | `router.startInstance` |
 | Output capture | Server | Per running execution, storing every 1s | For a claimed dispatch's running executions | `capture.run` |

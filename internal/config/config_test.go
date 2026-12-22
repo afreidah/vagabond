@@ -224,6 +224,29 @@ server {
 `,
 			want: "Missing agent CA",
 		},
+		"join without peer_bind": {
+			src:  `server { join = ["10.0.0.2:4749"] }`,
+			want: "Missing peer_bind",
+		},
+		"join entry without a port": {
+			src: `server {
+  peer_bind = "127.0.0.1:4749"
+  join      = ["10.0.0.2"]
+}`,
+			want: `Invalid join address`,
+		},
+		"peer_tls without a ca": {
+			src: `
+server {
+  peer_bind = "0.0.0.0:4749"
+  peer_tls {
+    cert = "server.pem"
+    key  = "server-key.pem"
+  }
+}
+`,
+			want: "Missing peer CA",
+		},
 		"proxy tls with a ca": {
 			src: `
 server {
@@ -448,13 +471,16 @@ func TestServerOutputRefusals(t *testing.T) {
 	}
 }
 
-// The API's tls block takes a CA or not, and agent_tls decodes to the same
-// shape.
+// The API's tls block takes a CA or not, and agent_tls and peer_tls decode to
+// the same shape. peer_bind and join decode as written.
 func TestServerTLS(t *testing.T) {
 	t.Parallel()
 
 	file := load(t, `
 server {
+  peer_bind = "0.0.0.0:4749"
+  join      = ["vagabond-peers.service.consul:4749"]
+
   tls {
     cert = "api.pem"
     key  = "api-key.pem"
@@ -465,12 +491,21 @@ server {
     key  = "agents-key.pem"
     ca   = "agents-ca.pem"
   }
+
+  peer_tls {
+    cert = "peer.pem"
+    key  = "peer-key.pem"
+    ca   = "peers-ca.pem"
+  }
 }
 `)
 
 	want := &ServerBlock{
+		PeerBind: new("0.0.0.0:4749"),
+		Join:     []string{"vagabond-peers.service.consul:4749"},
 		TLS:      &TLSBlock{Cert: "api.pem", Key: "api-key.pem"},
 		AgentTLS: &TLSBlock{Cert: "agents.pem", Key: "agents-key.pem", CA: "agents-ca.pem"},
+		PeerTLS:  &TLSBlock{Cert: "peer.pem", Key: "peer-key.pem", CA: "peers-ca.pem"},
 	}
 
 	if diff := cmp.Diff(want, file.Server); diff != "" {

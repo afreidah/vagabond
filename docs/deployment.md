@@ -51,7 +51,8 @@ make push DOCKER_REGISTRY=registry.internal   # linux/amd64 and linux/arm64, tag
 | Registry | `REGISTRY`, else `$DOCKER_REGISTRY`, else `registry.example.com` |
 
 - `bind` and `agent_bind` default to loopback; set a non-loopback address to
-  reach them from outside the container, and add `agent_tls` for `agent_bind`.
+  reach them from outside the container, and add `agent_tls` for `agent_bind`
+  and `peer_tls` for `peer_bind`.
   The [proxy](services.md#the-proxy), when configured, listens on
   `0.0.0.0:4750` by default.
 - The server is PID 1; give each server container a distinct hostname
@@ -168,6 +169,7 @@ Details: [database](database.md#in-memory-store--dev).
 |---|---|---|---|---|
 | API, `bind` | `127.0.0.1:4747` | HTTP, JSON | Optional, `server { tls { ... } }` | API token when the configuration declares `token` blocks; client certificate when `tls` names a `ca`; otherwise none |
 | Agents, `agent_bind` | `127.0.0.1:4748` | gRPC over a multiplexed TCP session | Mutual, `server { agent_tls { ... } }`; required beyond loopback | Agent certificate; node name is its common name |
+| Peers, `peer_bind` | Off; `4749` suggested | gRPC over a multiplexed TCP session | Mutual, `server { peer_tls { ... } }`; required beyond loopback | Server certificate signed by `peer_tls`'s CA |
 | Proxy, `proxy { bind }` | `0.0.0.0:4750`, only with a `proxy` block | HTTP, requests to services | Optional, `proxy { tls { ... } }`, or ended at a load balancer in front | Per service: a `token` service needs `X-Vagabond-Token` with read on its namespace; a `public` one needs nothing |
 
 **Without `token` blocks or a `ca` the API has no authentication.** Anyone who
@@ -176,13 +178,13 @@ spend every configured provider's quota. The server warns at startup when
 `bind` is beyond loopback with neither.
 
 - With [`token` blocks](configuration.md#token-block), every route but
-  `/v1/health` and `/.well-known/jwks.json` needs a token, and each token
-  reads or writes only the namespaces it names; a management token does
-  everything. Over plain HTTP the token crosses the network as written, so
-  beyond loopback serve TLS as well.
-- With a `ca`, every route but `/v1/health` and `/.well-known/jwks.json` needs
-  a certificate that chains to it. Without tokens, a valid certificate can use
-  every route.
+  `/v1/health`, `/v1/health/live` and `/.well-known/jwks.json` needs a token,
+  and each token reads or writes only the namespaces it names; a management
+  token does everything. Over plain HTTP the token crosses the network as
+  written, so beyond loopback serve TLS as well.
+- With a `ca`, every route but `/v1/health`, `/v1/health/live` and
+  `/.well-known/jwks.json` needs a certificate that chains to it. Without
+  tokens, a valid certificate can use every route.
 - `/.well-known/jwks.json` serves public keys only, so Vault can read it
   presenting no token or certificate
   ([Reading secrets from Vault](#reading-secrets-from-vault)).
@@ -225,17 +227,20 @@ vagabond job status -namespace ci -address https://vagabond.internal:4747 \
   -tls-ca /etc/vagabond/ca.pem -tls-cert ci.pem -tls-key ci-key.pem
 ```
 
-**Issue agent certificates and API client certificates from different CAs.**
-Each listener accepts any certificate its CA signed:
+**Issue agent, server and API client certificates from different CAs.** Each
+listener accepts any certificate its CA signed:
 
 - The agent listener registers a node under the certificate's common name. A
   client certificate from the agent CA could join a pool as a node named for
   it and be sent workloads, with their environment.
+- The peer listener trusts the caller as a server. A certificate from the peer
+  CA can reserve room on this server's nodes and reach their workloads, as the
+  server itself can.
 - The API accepts any certificate from its `ca`. An agent certificate from the
   same CA could submit and dispatch jobs.
 
-Two CAs, such as two Vault PKI mounts or two intermediates, keep each kind of
-certificate to its own listener. The server does not check this.
+Separate CAs, such as separate Vault PKI mounts or intermediates, keep each
+kind of certificate to its own listener. The server does not check this.
 
 - Keep the API on localhost, or bind it to an interface only trusted hosts
   reach, unless it requires tokens or the `tls` block names a `ca`.
@@ -425,11 +430,13 @@ refused with Vault's 403, and the run fails without rerouting
 ## Running agents
 
 Agents run on the nodes that execute `containerd` and `firecracker` workloads,
-not on the server host (though they can). Each dials one server's `agent_bind` address, over mutual
-TLS unless both are on the same host:
+not on the server host (though they can). Each dials a server's `agent_bind`
+address, over mutual TLS unless both are on the same host. With several
+servers, list them all; the agent connects to one and moves to the next when
+it goes away ([Multiple servers](#multiple-servers)):
 
 ```bash
-vagabond agent -server 10.0.0.5:4748 -pool homelab \
+vagabond agent -server 10.0.0.5:4748,10.0.0.6:4748 -pool homelab \
   -tls-ca /etc/vagabond/ca.pem -tls-cert /etc/vagabond/box1.pem -tls-key /etc/vagabond/box1-key.pem
 ```
 
@@ -486,7 +493,77 @@ The full list of periodic loops: [background services](background-services.md).
 
 Several servers can share one database. Each runs every background loop; the
 store's single-statement operations keep them from acting on the same row
-twice.
+twice. Servers joined to each other also share their agents: a run or a
+service request sent to any server can use a node connected to any other.
+
+```hcl
+server {
+  bind       = "0.0.0.0:4747"
+  agent_bind = "0.0.0.0:4748"
+  peer_bind  = "0.0.0.0:4749"
+  join       = ["vagabond-peers.service.consul:4749"]
+
+  agent_tls {
+    cert = "/etc/vagabond/tls/agents.pem"
+    key  = "/etc/vagabond/tls/agents-key.pem"
+    ca   = "/etc/vagabond/tls/agents-ca.pem"
+  }
+
+  peer_tls {
+    cert = "/etc/vagabond/tls/server.pem"
+    key  = "/etc/vagabond/tls/server-key.pem"
+    ca   = "/etc/vagabond/tls/servers-ca.pem" # server certificates only
+  }
+}
+```
+
+Every server takes the same `join` list, its own address included. Agents
+list every server's `agent_bind`:
+
+```bash
+vagabond agent -server 10.0.0.5:4748,10.0.0.6:4748 -pool homelab ...
+```
+
+### Joining
+
+- Each server dials every address in `join`. Host names are looked up again
+  every 10 seconds, so one DNS name can stand for every server, and a server
+  added behind it is joined within 10 seconds.
+- A server that dials itself sees its own name in the answer and stops
+  dialling that address.
+- Each server asks every peer for its nodes once a second. `GET /v1/nodes`
+  and `node status` on any server list every node, with the server it is
+  connected to in `Server` and `SERVER`.
+- A peer is dropped, with its nodes, when the connection this server dialled
+  to it fails. Its address is dialled again at the next lookup.
+- Each server presents its `peer_tls` certificate when dialling, and checks
+  the peer's certificate against the host in the `join` entry.
+
+### Using another server's node
+
+- Room on a node is reserved by asking the server it is connected to, which
+  reserves it under its own lock. Two servers racing for a node's last room
+  cannot both get it.
+- Every call to the node, and every request to a service instance on it,
+  passes through that server. The run is held by the server that started it.
+- A plan sees another server's node as it stood at the last pull, up to a
+  second old. Reservations are still exact.
+
+### Failover
+
+- An agent tries its `-server` addresses in turn, starting with the last one
+  it reached. When its server goes away it connects to the next a second
+  later, plus up to 10 seconds for each address that does not answer. Its
+  workloads keep running.
+- A stopped server's dispatches are claimed by another server once their
+  lease lapses: up to 60 seconds after the last renewal, plus up to 30
+  seconds until the next claim. An execution on a node that has not
+  reconnected yet is `lost` until it does
+  ([Agent](agent.md#node-leaving-mid-run)).
+- Health checks: point a supervisor at `/v1/health/live` and a load balancer
+  at `/v1/health` ([Health checking](#health-checking)).
+
+### What the store keeps apart
 
 Safe:
 
@@ -511,18 +588,19 @@ Not safe, or not shared:
   provider it does not have configured records its unfinished executions
   `failed`, charges them for the time they were seen running, and marks them
   released without a provider call.
-- **Agents belong to one server.** An agent dials one `-server` address, and
-  a `containerd` or `firecracker` provider sees only the agents connected to
-  its own server.
-  The same pool name on two servers is two disjoint sets of nodes. When a
-  server dies, another server that claims its dispatches cannot reach those
-  nodes: their executions stay `lost`, charged and unreleased, until the
-  nodes connect to it or 24 hours pass
-  ([Agent](agent.md#node-leaving-mid-run)).
-- **Owners need distinct hostnames.** A lease owner is
-  `server:<hostname>:<pid>`. Two servers with the same hostname and PID, such
-  as containers both running as PID 1 under one hostname, share an owner and
-  cannot tell their leases apart.
+- **Without `join`, agents belong to one server.** A `containerd` or
+  `firecracker` provider then sees only the agents connected to its own
+  server, and the same pool name on two servers is two disjoint sets of
+  nodes. An execution on a dead server's node stays `lost`, charged and
+  unreleased, until the node connects to the server that claimed its
+  dispatch or 24 hours pass.
+- **Servers need distinct hostnames.** A server's name is
+  `server:<hostname>:<pid>`, used as its lease owner and among its peers. Two
+  servers with the same hostname and PID, such as containers both running as
+  PID 1 under one hostname, cannot tell their leases apart, and each takes
+  the other for itself and never joins it.
+- **Keep clocks in sync.** Each server judges lease expiry by its own clock.
+  Run NTP on every server.
 - **Cancelling goes through the lease.** `DELETE /v1/execution/{id}` on the
   server holding the dispatch stops it at once. On any other server it records
   the request on the dispatch, and the holder cancels the whole dispatch at
@@ -531,8 +609,11 @@ Not safe, or not shared:
   so `job plan` on two servers can disagree briefly. Reservations are still
   exact.
 - **Health is per server.** `Running` in `/v1/health` counts this server's
-  dispatches only.
-- **Migrations take no lock.** Start one server on a new release first.
+  dispatches only, and the node gauges count only this server's nodes.
+- **Migrations take turns.** A server migrating holds a row in `goose_lock`
+  with a 30-second lease, renewed every 5 seconds. Servers starting together
+  on a new release wait for it, retrying every 5 seconds for up to 5 minutes
+  ([database](database.md#migrations)).
 - `-dev` servers share nothing, signing keys included: Vault's `jwks_url`
   must name the one server that signs.
 
@@ -587,8 +668,20 @@ $ curl -s http://127.0.0.1:4747/v1/health
 
 - Provider health is not part of it. A plan shows unhealthy providers.
 - With `-dev` the store always answers.
-- Use it as a load balancer or supervisor check; 503 means send new work
-  elsewhere, not restart the process.
+- Use it as a load balancer check; 503 means send new work elsewhere, not
+  restart the process.
+
+`GET /v1/health/live` answers whether the process is serving at all. It
+answers 200 with an empty object whenever the server can answer, the database
+down included, so a supervisor restarts only a server that has stopped
+answering.
+
+```shell
+$ curl -s http://127.0.0.1:4747/v1/health/live
+{}
+```
+
+Both routes need no token or certificate.
 
 ## Logs
 

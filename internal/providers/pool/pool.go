@@ -235,7 +235,7 @@ func (p *Provider) member(conn *nodes.Conn) plugin.Member {
 
 // Reserve holds room on the node for the task, at the size it runs at with
 // the executor's overhead, until the node reports the workload.
-func (p *Provider) Reserve(id execution.ID, task *job.Task) error {
+func (p *Provider) Reserve(ctx context.Context, id execution.ID, task *job.Task) error {
 	conn, ok := p.conns.Get(p.node)
 	if !ok {
 		return fmt.Errorf("%w: node %s is not connected", plugin.ErrNoRoom, p.node)
@@ -243,7 +243,7 @@ func (p *Provider) Reserve(id execution.ID, task *job.Task) error {
 
 	size := resourcesOf(plugin.Declared(task).Or(defaultResources))
 
-	if err := p.conns.Reserve(p.node, id.String(), agentrpc.Charge(size, p.overhead(conn))); err != nil {
+	if err := p.conns.Reserve(ctx, p.node, id.String(), agentrpc.Charge(size, p.overhead(conn))); err != nil {
 		return fmt.Errorf("%w: %w", plugin.ErrNoRoom, err)
 	}
 
@@ -265,7 +265,7 @@ func (p *Provider) submit(
 ) (_ plugin.Submission, err error) {
 	defer func() {
 		if err != nil {
-			p.conns.Unreserve(id.String())
+			p.conns.Unreserve(ctx, p.node, id.String())
 		}
 	}()
 

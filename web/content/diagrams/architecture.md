@@ -5,7 +5,7 @@ description: "Interactive diagram of the CLI, the server's API and internals, th
 weight: 1
 ---
 
-The components of a Vagabond deployment: the CLI and the server's `/v1` API, the server's internals, the proxy that takes service requests and the deployer that keeps services deployed, the store, and the providers it dispatches to, agent nodes included. **Hover over any component** for implementation details.
+The components of a Vagabond deployment: the CLI and the server's `/v1` API, the server's internals, the proxy that takes service requests and the deployer that keeps services deployed, the store, the providers it dispatches to, agent nodes included, and the other servers it joins. **Hover over any component** for implementation details.
 
 {{< diagram >}}
 
@@ -17,6 +17,7 @@ window.vagabondDiagram = {
     '    CALLER([Service<br>callers]):::entry',
     '    STORE[("Store<br>Postgres / CockroachDB")]:::storage',
     '    JOBPLUGIN[Job plugins<br>gRPC]:::data',
+    '    PEERSRV([Joined<br>servers]):::entry',
     '',
     '    subgraph SRV [vagabond server]',
     '        AUTHN[API authentication<br>tokens, certificates]:::filter',
@@ -37,6 +38,7 @@ window.vagabondDiagram = {
     '        FCP[firecracker<br>provider]:::process',
     '        NODES[(Connected<br>nodes)]:::storage',
     '        AGENTL[Agent listener<br>mTLS, yamux]:::filter',
+    '        PEERL[Peer listener<br>and joining]:::filter',
     '    end',
     '',
     '    subgraph CLOUD [Cloud platforms]',
@@ -100,6 +102,8 @@ window.vagabondDiagram = {
     '    FCP -->|room, reserve| NODES',
     '    AGENTL -->|register, remove| NODES',
     '    AGENTL <-->|session the agent dials| AGENT',
+    '    PEERL -->|their nodes, room| NODES',
+    '    PEERL <-->|"sessions both ways:<br>Nodes, Reserve, relays"| PEERSRV',
     '    CTRDP -->|AgentExecutions gRPC,<br>tunnels| AGENT',
     '    FCP -->|AgentExecutions gRPC,<br>tunnels| AGENT',
     '    AGENT -->|containers, images| CONTAINERD',
@@ -117,7 +121,7 @@ window.vagabondDiagram = {
     AUTHN: {
       title: 'API authentication',
       badge: 'filter', badgeText: 'every request',
-      body: '<p><code>internal/server/auth.go</code>. With a <code>tls</code> <code>ca</code>, a request without a verified client certificate is a 401. With <code>token</code> blocks, so is one carrying none of the tokens, in <code>X-Vagabond-Token</code> or as a bearer token; its secret is compared as a SHA-256 digest, in constant time, with every token&rsquo;s. <code>/v1/health</code> and <code>/.well-known/jwks.json</code> need neither: a health check and Vault present none.</p><p>Each route declares the access it needs: any token, read, write or management. A management route is checked before it runs. A read or write route is checked once it knows its namespace, the one the request resolves to or the dispatch&rsquo;s or execution&rsquo;s, so a token outside its namespaces is a 403.</p><p>The token&rsquo;s name goes on with the request: what its handler logs carries <code>token</code>, and a provider disabled through it records the name as <code>By</code>.</p><p><a href="../../docs/api/#authentication">Authentication &rarr;</a></p>'
+      body: '<p><code>internal/server/auth.go</code>. With a <code>tls</code> <code>ca</code>, a request without a verified client certificate is a 401. With <code>token</code> blocks, so is one carrying none of the tokens, in <code>X-Vagabond-Token</code> or as a bearer token; its secret is compared as a SHA-256 digest, in constant time, with every token&rsquo;s. <code>/v1/health</code>, <code>/v1/health/live</code> and <code>/.well-known/jwks.json</code> need neither: a health check and Vault present none.</p><p>Each route declares the access it needs: any token, read, write or management. A management route is checked before it runs. A read or write route is checked once it knows its namespace, the one the request resolves to or the dispatch&rsquo;s or execution&rsquo;s, so a token outside its namespaces is a 403.</p><p>The token&rsquo;s name goes on with the request: what its handler logs carries <code>token</code>, and a provider disabled through it records the name as <code>By</code>.</p><p><a href="../../docs/api/#authentication">Authentication &rarr;</a></p>'
     },
     CLI: {
       title: 'vagabond CLI',
@@ -127,7 +131,7 @@ window.vagabondDiagram = {
     API: {
       title: 'HTTP API (/v1)',
       badge: 'process', badgeText: 'server',
-      body: '<p><code>net/http</code> mux in <code>internal/server</code>, on the <code>server</code> block&rsquo;s <code>bind</code> (default <code>127.0.0.1:4747</code>), with TLS when its <code>tls</code> block names a certificate and key. Every request but <code>/v1/health</code> and <code>/.well-known/jwks.json</code> passes API authentication first. Routes that read or write jobs take <code>?namespace=</code>; routes addressed by an ID, <code>/v1/nodes</code>, <code>/v1/providers</code> and <code>/v1/health</code> ignore it.</p><p><b>Jobs:</b> <code>POST /v1/jobs</code>, <code>GET /v1/jobs</code>, <code>POST /v1/jobs/run</code>, <code>POST /v1/jobs/plan</code>, <code>GET</code> and <code>DELETE /v1/job/{name}</code>, <code>GET /v1/job/{name}/source</code>, <code>POST /v1/job/{name}/dispatch</code>.<br><b>Runs:</b> <code>GET /v1/dispatches</code>, <code>GET</code> and <code>DELETE /v1/dispatch/{id}</code>, <code>GET /v1/executions</code>, <code>GET</code> and <code>DELETE /v1/execution/{id}</code>, <code>GET /v1/execution/{id}/logs</code>.<br><b>Events:</b> <code>GET /v1/event/stream</code>, each change to a job, dispatch, execution or deployment as newline-delimited JSON, read from the store every second.<br><b>Fleet:</b> <code>GET /v1/nodes</code>, <code>POST /v1/node/{name}/disable</code>, <code>/enable</code> and <code>/drain</code>, <code>GET /v1/providers</code>, <code>POST /v1/provider/{name}/disable</code> and <code>/enable</code>, <code>POST /v1/system/gc</code>, <code>GET /v1/health</code>.<br><b>Vault:</b> <code>GET /.well-known/jwks.json</code>, the public signing keys Vault verifies task identities against; 404 without a <code>vault</code> block.</p><p><code>POST /v1/jobs/run</code> and <code>POST /v1/job/{name}/dispatch</code> refuse a service with 400. <code>GET /v1/job/{name}</code> answers for a service with its deployments in place of runs. Services&rsquo; own requests go to the proxy listener, not here.</p><p>JSON request bodies are capped at 1 MiB and headers must arrive within 10s. <code>GET /v1/health</code> pings the store with a 5s timeout and answers 503 when it does not answer. On SIGINT or SIGTERM in-flight requests get 10s; running dispatches are left to their leases.</p><p><a href="../../docs/api/">API reference &rarr;</a></p>'
+      body: '<p><code>net/http</code> mux in <code>internal/server</code>, on the <code>server</code> block&rsquo;s <code>bind</code> (default <code>127.0.0.1:4747</code>), with TLS when its <code>tls</code> block names a certificate and key. Every request but the health routes and <code>/.well-known/jwks.json</code> passes API authentication first. Routes that read or write jobs take <code>?namespace=</code>; routes addressed by an ID, <code>/v1/nodes</code>, <code>/v1/providers</code> and the health routes ignore it.</p><p><b>Jobs:</b> <code>POST /v1/jobs</code>, <code>GET /v1/jobs</code>, <code>POST /v1/jobs/run</code>, <code>POST /v1/jobs/plan</code>, <code>GET</code> and <code>DELETE /v1/job/{name}</code>, <code>GET /v1/job/{name}/source</code>, <code>POST /v1/job/{name}/dispatch</code>.<br><b>Runs:</b> <code>GET /v1/dispatches</code>, <code>GET</code> and <code>DELETE /v1/dispatch/{id}</code>, <code>GET /v1/executions</code>, <code>GET</code> and <code>DELETE /v1/execution/{id}</code>, <code>GET /v1/execution/{id}/logs</code>.<br><b>Events:</b> <code>GET /v1/event/stream</code>, each change to a job, dispatch, execution or deployment as newline-delimited JSON, read from the store every second.<br><b>Fleet:</b> <code>GET /v1/nodes</code>, <code>POST /v1/node/{name}/disable</code>, <code>/enable</code> and <code>/drain</code>, <code>GET /v1/providers</code>, <code>POST /v1/provider/{name}/disable</code> and <code>/enable</code>, <code>POST /v1/system/gc</code>, <code>GET /v1/health</code>, <code>GET /v1/health/live</code>.<br><b>Vault:</b> <code>GET /.well-known/jwks.json</code>, the public signing keys Vault verifies task identities against; 404 without a <code>vault</code> block.</p><p><code>POST /v1/jobs/run</code> and <code>POST /v1/job/{name}/dispatch</code> refuse a service with 400. <code>GET /v1/job/{name}</code> answers for a service with its deployments in place of runs. Services&rsquo; own requests go to the proxy listener, not here.</p><p>JSON request bodies are capped at 1 MiB and headers must arrive within 10s. <code>GET /v1/health</code> pings the store with a 5s timeout and answers 503 when it does not answer; <code>GET /v1/health/live</code> always answers 200. On SIGINT or SIGTERM in-flight requests get 10s; running dispatches are left to their leases.</p><p><a href="../../docs/api/">API reference &rarr;</a></p>'
     },
     JOBS: {
       title: 'Job loading (jobspec, jobs)',
@@ -212,7 +216,17 @@ window.vagabondDiagram = {
     NODES: {
       title: 'Connected nodes',
       badge: 'storage', badgeText: 'in memory',
-      body: '<p><code>nodes.Conns</code>, shared by the server and every <code>containerd</code> and <code>firecracker</code> provider: each connected node by name, with its last report, its session and a client for its executions, and the room reserved on each. A node&rsquo;s room is counted here once, whatever providers draw on it. Read by <code>GET /v1/nodes</code>.</p><p>A report on a new session replaces and closes the old one. When a session ends, the node is removed. The proxy reads the reports for each deployment&rsquo;s running instances and opens its tunnels on the sessions, so a server reaches only the instances on nodes connected to it.</p><p>Server memory only. After a restart, agents reconnect with backoff and report again.</p>'
+      body: '<p><code>nodes.Conns</code>, shared by the server and every <code>containerd</code> and <code>firecracker</code> provider: each connected node by name, with its last report, its session and a client for its executions, and the room reserved on each. A node&rsquo;s room is counted here once, whatever providers draw on it. Read by <code>GET /v1/nodes</code>.</p><p>A report on a new session replaces and closes the old one. When a session ends, the node is removed. The proxy reads the reports for each deployment&rsquo;s running instances and opens its tunnels on the sessions.</p><p>It also holds the nodes of every joined server, as each last listed them. Room on one of those is reserved by calling the server it is connected to, and its calls and tunnels pass through that server.</p><p>Server memory only. After a restart, agents reconnect with backoff and report again.</p>'
+    },
+    PEERL: {
+      title: 'Peer listener and joining',
+      badge: 'filter', badgeText: 'server connections',
+      body: '<p><code>Server.ServePeers</code> and <code>Server.Join</code>, in <code>internal/nodes/peers.go</code>, with <code>peer_bind</code> and <code>join</code>. The listener accepts other servers&rsquo; sessions, mutual TLS with <code>peer_tls</code> beyond loopback, and answers <code>Peer.Nodes</code>, <code>Reserve</code> and <code>Unreserve</code>. A stream another server opens naming one of this server&rsquo;s nodes is joined to a stream on that node&rsquo;s agent session.</p><p>Joining dials every <code>join</code> address, looked up again every 10s, and asks each server for its nodes every second. A server that answers with this server&rsquo;s own name is skipped. A failed call forgets that server and its nodes until the next lookup.</p><p><a href="../../docs/deployment/#multiple-servers">Multiple servers &rarr;</a></p>'
+    },
+    PEERSRV: {
+      title: 'Joined servers',
+      badge: 'entry', badgeText: 'other servers',
+      body: '<p>Other <code>vagabond server</code> processes on the same store, each with its own agents. Each dials this one as this one dials it, so every pair has two sessions; each server calls on the session it dialled.</p><p>Every server lists, places on and proxies to every joined server&rsquo;s nodes. When a server stops, its agents connect to another in their <code>-server</code> list, and its dispatches are claimed once their leases lapse.</p><p><a href="../../docs/deployment/#failover">Failover &rarr;</a></p>'
     },
     AGENTL: {
       title: 'Agent listener',
@@ -222,7 +236,7 @@ window.vagabondDiagram = {
     STORE: {
       title: 'Store (Postgres or CockroachDB)',
       badge: 'storage', badgeText: 'store',
-      body: '<p><code>state/postgres</code>: one implementation for Postgres and CockroachDB over <code>pgxpool</code>. Opened, migrated and schema-checked at startup. Connections time out after 5s unless the DSN sets one, and writes run in serializable transactions, except a few single statements such as disabling a provider. A write that changes a job, dispatch, execution or deployment also writes its event in the same transaction.</p><p>Tables: <code>jobs</code> (with whether each is a service), <code>job_versions</code>, <code>periodic_launches</code>, <code>dispatches</code> (with leases, deleted with their executions <code>execution_retention</code> after done), <code>executions</code> (results), <code>execution_logs</code> (each execution&rsquo;s output in 256 KiB chunks, deleted after <code>log_retention</code>), <code>deployments</code> (one version of a service on one provider), <code>quota_usage</code>, <code>quota_reservations</code>, <code>disabled</code> (providers and nodes an operator turned off), <code>signing_keys</code> (the keys task identities are signed with), <code>events</code> and <code>event_head</code> (each change, numbered in commit order, deleted after <code>event_retention</code>).</p><p>Under <code>-dev</code>, <code>state/memory</code> and an in-memory ledger store replace it, empty at every start. An unreachable store is answered 503.</p><p><a href="../database-schema/">Database schema diagram &rarr;</a></p>'
+      body: '<p><code>state/postgres</code>: one implementation for Postgres and CockroachDB over <code>pgxpool</code>. Opened, migrated and schema-checked at startup. Connections time out after 5s unless the DSN sets one, and writes run in serializable transactions, except a few single statements such as disabling a provider. A write that changes a job, dispatch, execution or deployment also writes its event in the same transaction.</p><p>Tables: <code>jobs</code> (with whether each is a service), <code>job_versions</code>, <code>periodic_launches</code>, <code>dispatches</code> (with leases, deleted with their executions <code>execution_retention</code> after done), <code>executions</code> (results), <code>execution_logs</code> (each execution&rsquo;s output in 256 KiB chunks, deleted after <code>log_retention</code>), <code>deployments</code> (one version of a service on one provider), <code>quota_usage</code>, <code>quota_reservations</code>, <code>disabled</code> (providers and nodes an operator turned off), <code>signing_keys</code> (the keys task identities are signed with), <code>events</code> and <code>event_head</code> (each change, numbered in commit order, deleted after <code>event_retention</code>). Migrations run under goose&rsquo;s <code>goose_lock</code> row, so servers starting together take turns.</p><p>Under <code>-dev</code>, <code>state/memory</code> and an in-memory ledger store replace it, empty at every start. An unreachable store is answered 503.</p><p><a href="../database-schema/">Database schema diagram &rarr;</a></p>'
     },
     CLOUDRUN: {
       title: 'cloud-run: Cloud Run Jobs',

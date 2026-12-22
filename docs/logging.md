@@ -69,7 +69,7 @@ Every line carries `component`, the part of Vagabond that wrote it:
 | `dispatch` | Store writes retried, output capture, provider releases, abandoned dispatches | `internal/dispatch` |
 | `render` | A task's Vault token that could not be revoked after its templates rendered | `internal/render` |
 | `submission` | What each job plugin described, jobs a plugin refused, and plugins skipped | `internal/submission` |
-| `nodes` | Agent connections to the server: serving, registering, disconnecting | `internal/nodes` |
+| `nodes` | Agent connections to the server: serving, registering, disconnecting; and connections between joined servers | `internal/nodes` |
 | `agent` | The agent's node, its connection to the server, and the service instances it stops; every line also carries `node` and `server_addr` | `internal/agent` |
 | `executor` | The containerd and Firecracker executors on a node: trimming logs and removing unused images | `internal/agent/executor` |
 | `telemetry` | The metrics listener, on the server and the agent | `internal/telemetry` |
@@ -122,7 +122,9 @@ for the whole run, so request lines pass them themselves.
 | `pprof` | Whether the metrics listener serves pprof too |
 | `listen_addr` | An address the server listens on |
 | `remote_addr` | The address a connection came from |
-| `server_addr` | The server an agent dials |
+| `server_addr` | The servers an agent dials, as `-server` lists them |
+| `connected_to` | The one of them an agent connected to |
+| `peer_addr`, `peer_name` | Another server's peer address, as `join` lists it or as looked up, and the name it answered with |
 | `method`, `path`, `status`, `duration` | An API request, its status and how long it took |
 | `count` | How many were acted on |
 | `epoch`, `state`, `reason` | A resumed dispatch's lease epoch, its verdict and why |
@@ -152,8 +154,8 @@ these, which earlier versions wrote:
 | Level | `component=server` | `component=dispatch` | `component=nodes` |
 |---|---|---|---|
 | `debug` | `request` | | |
-| `info` | `serving`, `stopped`, `dispatch started`, `dispatch finished`, `dispatch resumed`, `resumed dispatch finished`, `periodic launch`, `periodic launch skipped`, `resolved abandoned quota reservations`, `collected old executions`, `reloaded the TLS certificates`, `provider disabled`, `provider enabled`, `node disabled`, `node enabled`, `node drained`, `deploying service`, `service deployment ready`, `removed service deployment` | | `serving agents`, `node registered` |
-| `warn` | `dispatch finished without an answer`, `resuming the dispatch failed`, `upkeep task failed`, `store unreachable`, `reading stored output ended early`, `service deployment failed`, `deleting a deployment on a provider no longer configured; anything it deployed is left on the platform` | `store write failed, retrying`, `releasing provider leftovers failed, retrying`, `capturing output failed`, `reading stored output back failed, retrying`, `output left incomplete` | `node disconnected`, `agent connection failed`, `accepting agent connections failed, retrying` |
+| `info` | `serving`, `stopped`, `dispatch started`, `dispatch finished`, `dispatch resumed`, `resumed dispatch finished`, `periodic launch`, `periodic launch skipped`, `resolved abandoned quota reservations`, `collected old executions`, `reloaded the TLS certificates`, `provider disabled`, `provider enabled`, `node disabled`, `node enabled`, `node drained`, `deploying service`, `service deployment ready`, `removed service deployment` | | `serving agents`, `serving peers`, `node registered`, `joined a peer` |
+| `warn` | `dispatch finished without an answer`, `resuming the dispatch failed`, `upkeep task failed`, `store unreachable`, `reading stored output ended early`, `service deployment failed`, `deleting a deployment on a provider no longer configured; anything it deployed is left on the platform` | `store write failed, retrying`, `releasing provider leftovers failed, retrying`, `capturing output failed`, `reading stored output back failed, retrying`, `output left incomplete` | `node disconnected`, `agent connection failed`, `accepting agent connections failed, retrying`, `peer connection failed`, `accepting peer connections failed, retrying`, `looking up a peer failed`, `connecting to a peer failed`, `lost a peer`, `relaying to a peer's node failed` |
 | `error` | `request failed`: an API request that answered 500; `recovered a panic` | `abandoning dispatch`, `recovered a panic` | `recovered a panic` |
 
 `upkeep task failed` names its task in `task`: `refreshing provider

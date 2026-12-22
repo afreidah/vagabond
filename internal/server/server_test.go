@@ -1032,6 +1032,11 @@ func TestStoreOutage_RefusesNewWork(t *testing.T) {
 		t.Errorf("health = %d %+v, want 503 unreachable", status, health)
 	}
 
+	// Liveness ignores the store, so a supervisor doesn't restart the server for an outage
+	if status := h.call(t, http.MethodGet, livePath, nil, nil); status != http.StatusOK {
+		t.Errorf("liveness = %d, want 200 while the store is down", status)
+	}
+
 	if status := h.call(t, http.MethodPost, "/v1/jobs/plan", api.PlanRequest{Source: sleepyJob}, nil); status != http.StatusOK {
 		t.Errorf("plan status = %d, want 200", status)
 	}

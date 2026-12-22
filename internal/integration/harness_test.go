@@ -62,13 +62,18 @@ func TestMain(m *testing.M) {
 
 // harness is the providers a test configured and the store they charge. Servers
 // started from it share both, serve agents on agents when it is set, and
-// services through the proxy on proxy when that is.
+// services through the proxy on proxy when that is. When peers is set, they
+// also answer other servers there and join the servers in cluster. stop stops
+// the server started last.
 type harness struct {
 	t        *testing.T
 	registry *registry.Registry
 	store    *postgres.Store
 	agents   net.Listener
 	proxy    net.Listener
+	peers    net.Listener
+	cluster  []string
+	stop     context.CancelFunc
 }
 
 // newHarness builds the providers cfg declares, refreshed, and an empty store.
@@ -123,6 +128,13 @@ func (h *harness) serve(opts ...server.Option) *api.Client {
 	if h.agents != nil {
 		go func() { _ = srv.ServeAgents(ctx, h.agents) }()
 	}
+
+	if h.peers != nil {
+		go func() { _ = srv.ServePeers(ctx, h.peers) }()
+		go func() { _ = srv.Join(ctx, h.cluster, nil) }()
+	}
+
+	h.stop = cancel
 
 	proxied := make(chan struct{})
 

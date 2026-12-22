@@ -3,46 +3,59 @@
 //
 // Author: Alex Freidah
 //
-// Every agent node connected to this server, by name, with what it last
-// reported, a client for calling its executions, and the room it has left.
-// Room is counted here, once per node, whatever providers draw on it: a
-// reservation holds it between placing a workload and the node reporting it.
+// Tracks every agent node this server can use: the ones connected to it, and
+// the ones connected to the other servers it has joined. For each node it
+// keeps the agent's latest report and a client for calling it. It also counts
+// how much room each local node has left, including room reserved for
+// workloads the node hasn't reported yet. Room on another server's node is
+// reserved by asking that server, so only one server ever counts a node.
 // -------------------------------------------------------------------------------
 
 package nodes
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"google.golang.org/grpc/status"
+
 	"github.com/afreidah/vagabond/internal/agentrpc"
 	"github.com/afreidah/vagabond/internal/telemetry"
 )
 
-// reservationTTL bounds how long a reservation covers for a node that has not
-// reported the workload, so one lost to a failed call cannot hold room forever.
+// reservationTTL limits how long a reservation lasts if the node never reports
+// the workload, so one lost to a failed call can't hold room forever.
 const reservationTTL = 2 * time.Minute
 
 // -------------------------------------------------------------------------
 // TYPES
 // -------------------------------------------------------------------------
 
-// Conn is one connected node: what it last reported, where it connected from
-// and when, and a client for its executions. Session identifies which
-// connection this is, since an agent that reconnects gets a new one.
+// Conn is one node. Session identifies the agent's connection, which changes
+// when the agent reconnects. For a node connected to another server, Server
+// is that server's name and Session sends everything through it. holder is
+// the client for that server, and free is the room it last reported. Both are
+// unset for local nodes.
 type Conn struct {
 	Node        *agentrpc.NodeRegisterRequest
 	Executions  agentrpc.AgentExecutionsClient
 	Address     string
 	Established time.Time
 	Session     *agentrpc.Session
+	Server      string
+
+	holder agentrpc.PeerClient
+	free   *agentrpc.Resources
 }
 
-// Conns is every connected node by name, and the room reserved on each by
-// execution ID.
+// Conns holds the nodes connected to this server, the room reserved on them,
+// and the nodes each other server last reported. peers is keyed by the
+// address the other server was dialled at, then by node name.
 type Conns struct {
 	now func() time.Time
 	tel *telemetry.Telemetry
@@ -50,10 +63,11 @@ type Conns struct {
 	mu       sync.Mutex
 	conns    map[string]*Conn
 	reserved map[string]reservation
+	peers    map[string]map[string]*Conn
 }
 
-// reservation is room taken on a node for an execution it has not yet
-// reported.
+// reservation is room set aside on a node for an execution the node hasn't
+// reported yet.
 type reservation struct {
 	node string
 	need *agentrpc.Resources
@@ -64,13 +78,14 @@ type reservation struct {
 // CONSTRUCTOR
 // -------------------------------------------------------------------------
 
-// New returns an empty set of connections, which logs agents connecting and
-// leaving through tel, and traces the calls made down their sessions, or
-// nowhere when tel is nil.
+// New returns an empty set of nodes. It logs agents and servers connecting
+// and leaving through tel, and traces calls made to them, or does neither
+// when tel is nil.
 func New(tel *telemetry.Telemetry) *Conns {
 	return &Conns{
 		now: time.Now, tel: tel.Named("nodes"),
 		conns: make(map[string]*Conn), reserved: make(map[string]reservation),
+		peers: make(map[string]map[string]*Conn),
 	}
 }
 
@@ -78,11 +93,13 @@ func New(tel *telemetry.Telemetry) *Conns {
 // CHANGES
 // -------------------------------------------------------------------------
 
-// Report records what a node reported on session. A first report adds the
-// node; a later one on the same session updates it; one on a new session is
-// the agent reconnecting, and replaces and closes the old connection. A
-// workload the node reports is in its own numbers, so its reservation goes.
-func (c *Conns) Report(node *agentrpc.NodeRegisterRequest, session *agentrpc.Session) {
+// Report records what a node reported on session. The first report adds the
+// node, and later ones on the same session update it. A report on a new
+// session means the agent reconnected, so it replaces the old connection and
+// closes it. A workload the node reports is already counted in its numbers,
+// so its reservation is dropped. It returns true when the node wasn't
+// connected to this server before.
+func (c *Conns) Report(node *agentrpc.NodeRegisterRequest, session *agentrpc.Session) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -91,17 +108,18 @@ func (c *Conns) Report(node *agentrpc.NodeRegisterRequest, session *agentrpc.Ses
 	}
 
 	name := node.GetName()
+	old, known := c.conns[name]
 
 	// Replaced, not modified, since readers hold the old entry unlocked.
-	if old, ok := c.conns[name]; ok && old.Session == session {
+	if known && old.Session == session {
 		updated := *old
 		updated.Node = node
 		c.conns[name] = &updated
 
-		return
+		return false
 	}
 
-	if old, ok := c.conns[name]; ok {
+	if known {
 		_ = old.Session.Close()
 	}
 
@@ -112,6 +130,8 @@ func (c *Conns) Report(node *agentrpc.NodeRegisterRequest, session *agentrpc.Ses
 		Established: c.now(),
 		Session:     session,
 	}
+
+	return !known
 }
 
 // Remove forgets the nodes connected on session, returning their names.
@@ -132,27 +152,29 @@ func (c *Conns) Remove(session *agentrpc.Session) []string {
 	return removed
 }
 
-// CloseAll ends every connection, when the server stops accepting agents.
-func (c *Conns) CloseAll() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	for _, conn := range c.conns {
-		_ = conn.Session.Close()
-	}
-}
-
 // -------------------------------------------------------------------------
 // ROOM
 // -------------------------------------------------------------------------
 
-// Reserve holds need on node for execution id, or says why it cannot: the
-// node is not connected, or has less room left. Checking and holding are one
-// step under the lock, so two placements cannot take the same last room.
-func (c *Conns) Reserve(node, id string, need *agentrpc.Resources) error {
+// Reserve sets aside need on node for execution id, or returns why it can't.
+// For a local node, the check and the reservation happen under one lock, so
+// two placements can't both take the last room. For a node on another server,
+// that server does the same check.
+func (c *Conns) Reserve(ctx context.Context, node, id string, need *agentrpc.Resources) error {
+	if holder := c.holder(node); holder != nil {
+		_, err := holder.Reserve(ctx, &agentrpc.PeerReservation{Node: node, ExecutionId: id, Need: need})
+
+		return peerError(err)
+	}
+
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	return c.reserve(node, id, need)
+}
+
+// reserve is Reserve for a local node. The caller holds mu.
+func (c *Conns) reserve(node, id string, need *agentrpc.Resources) error {
 	conn, ok := c.conns[node]
 	if !ok {
 		return fmt.Errorf("node %s is not connected", node)
@@ -169,31 +191,48 @@ func (c *Conns) Reserve(node, id string, need *agentrpc.Resources) error {
 	return nil
 }
 
-// Unreserve gives back the room held for id.
-func (c *Conns) Unreserve(id string) {
+// Unreserve releases the room set aside for id on node. If the server holding
+// the node can't be reached, the reservation expires there after
+// reservationTTL.
+func (c *Conns) Unreserve(ctx context.Context, node, id string) {
+	if holder := c.holder(node); holder != nil {
+		// Runs even when ctx was cancelled, as after a cancelled submit
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), peerCallTimeout)
+		defer cancel()
+
+		_, _ = holder.Unreserve(ctx, &agentrpc.PeerReservation{Node: node, ExecutionId: id})
+
+		return
+	}
+
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
 	delete(c.reserved, id)
 }
 
-// Free is the room node has left, in millicores and MiB, counting what is
-// reserved there; none when it is not connected. Read from its latest report
-// under the lock, as a report drops the reservations it accounts for.
-// Reservations can take it below zero.
+// Free returns the room node has left after reservations, in millicores and
+// MiB. For a node on another server, it returns what that server last
+// reported. It returns zero for a node that isn't connected anywhere, and can
+// go below zero when more is reserved than is left.
 func (c *Conns) Free(node string) (cpu, memory int64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	conn, ok := c.conns[node]
-	if !ok {
+	conn, ok := c.lookup(node)
+
+	switch {
+	case !ok:
 		return 0, 0
+	case conn.holder != nil:
+		return conn.free.GetCpu(), conn.free.GetMemory()
 	}
 
 	return c.free(conn)
 }
 
-// free is Free with mu held. A reservation past its TTL is dropped here.
+// free is Free for a local node. The caller holds mu. Expired reservations
+// are dropped here.
 func (c *Conns) free(conn *Conn) (cpu, memory int64) {
 	pending := make(map[string]*agentrpc.Resources)
 
@@ -209,42 +248,79 @@ func (c *Conns) free(conn *Conn) (cpu, memory int64) {
 	return agentrpc.Free(conn.Node.GetCapacity(), conn.Node.GetHeld(), pending)
 }
 
+// holder returns the client for the server that node is connected to, or nil
+// when the node is local or not connected anywhere.
+func (c *Conns) holder(node string) agentrpc.PeerClient {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	conn, ok := c.lookup(node)
+	if !ok {
+		return nil
+	}
+
+	return conn.holder
+}
+
+// peerError strips gRPC's status wrapping from another server's error, so a
+// refusal reads the same as a local one.
+func peerError(err error) error {
+	if err == nil {
+		return nil
+	}
+
+	return errors.New(status.Convert(err).Message())
+}
+
 // -------------------------------------------------------------------------
 // READS
 // -------------------------------------------------------------------------
 
-// Get returns the connected node named name.
+// Get returns the node named name, whichever server it is connected to.
 func (c *Conns) Get(name string) (*Conn, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	conn, ok := c.conns[name]
-
-	return conn, ok
+	return c.lookup(name)
 }
 
-// All returns every connected node, by name.
+// All returns every node on every server, sorted by name.
 func (c *Conns) All() []*Conn {
 	return c.filter(func(*Conn) bool { return true })
 }
 
-// InPool returns the connected nodes that joined pool and run executor, by
-// name.
+// Local returns only the nodes connected to this server, sorted by name.
+func (c *Conns) Local() []*Conn {
+	return c.filter(func(conn *Conn) bool { return conn.holder == nil })
+}
+
+// InPool returns the nodes in pool that run executor, sorted by name.
 func (c *Conns) InPool(pool, executor string) []*Conn {
 	return c.filter(func(conn *Conn) bool {
 		return conn.Node.GetPool() == pool && conn.Node.Executor(executor) != nil
 	})
 }
 
-// filter returns the connections keep accepts, sorted by name.
+// filter returns the nodes keep accepts, sorted by name.
 func (c *Conns) filter(keep func(*Conn) bool) []*Conn {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	out := make([]*Conn, 0, len(c.conns))
+	names := make(map[string]bool, len(c.conns))
+	for name := range c.conns {
+		names[name] = true
+	}
 
-	for _, conn := range c.conns {
-		if keep(conn) {
+	for _, listed := range c.peers {
+		for name := range listed {
+			names[name] = true
+		}
+	}
+
+	out := make([]*Conn, 0, len(names))
+
+	for name := range names {
+		if conn, _ := c.lookup(name); keep(conn) {
 			out = append(out, conn)
 		}
 	}
@@ -252,4 +328,24 @@ func (c *Conns) filter(keep func(*Conn) bool) []*Conn {
 	slices.SortFunc(out, func(a, b *Conn) int { return strings.Compare(a.Node.GetName(), b.Node.GetName()) })
 
 	return out
+}
+
+// lookup finds the node named name. The caller holds mu. A local node comes
+// first. If more than one other server lists the node, the newest connection
+// wins, because an agent that just moved can still show up on its old server
+// for about a second.
+func (c *Conns) lookup(name string) (*Conn, bool) {
+	if conn, ok := c.conns[name]; ok {
+		return conn, true
+	}
+
+	var found *Conn
+
+	for _, listed := range c.peers {
+		if conn, ok := listed[name]; ok && (found == nil || conn.Established.After(found.Established)) {
+			found = conn
+		}
+	}
+
+	return found, found != nil
 }

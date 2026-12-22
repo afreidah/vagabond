@@ -83,7 +83,7 @@ func (p *Provider) Cancel(ctx context.Context, id execution.ID) error {
 // Release deletes a finished execution from its node. A node not connected
 // is told to when it next registers, since its execution is released by then.
 func (p *Provider) Release(ctx context.Context, id execution.ID) error {
-	p.conns.Unreserve(id.String())
+	p.conns.Unreserve(ctx, p.node, id.String())
 
 	conn, ok := p.conns.Get(p.node)
 	if !ok {

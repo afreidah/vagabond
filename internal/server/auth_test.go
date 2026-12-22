@@ -80,8 +80,10 @@ func TestAuth_Authenticate(t *testing.T) {
 		t.Errorf("unknown token: %d %q, want 401 refusing it", status, refused.Error)
 	}
 
-	if status := h.call(t, http.MethodGet, healthPath, nil, nil); status != http.StatusOK {
-		t.Errorf("health without a token = %d, want 200", status)
+	for _, path := range []string{healthPath, livePath} {
+		if status := h.call(t, http.MethodGet, path, nil, nil); status != http.StatusOK {
+			t.Errorf("%s without a token = %d, want 200", path, status)
+		}
 	}
 
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, h.url+"/v1/providers", nil)

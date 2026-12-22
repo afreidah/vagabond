@@ -60,9 +60,9 @@ func (f *tlsFlags) set() bool {
 
 // config builds the TLS for dialing a server, or nil when no -tls flag is set,
 // with the Pair that reloads its certificate when one is given. The
-// certificate and key go together, and fallbackName is the server's name when
-// -tls-server-name is not given.
-func (f *tlsFlags) config(fallbackName string) (*tls.Config, *tlsconfig.Pair, error) {
+// certificate and key go together. Without -tls-server-name, the server's
+// certificate is checked against the host dialled.
+func (f *tlsFlags) config() (*tls.Config, *tlsconfig.Pair, error) {
 	switch {
 	case !f.set():
 		return nil, nil, nil
@@ -70,10 +70,5 @@ func (f *tlsFlags) config(fallbackName string) (*tls.Config, *tlsconfig.Pair, er
 		return nil, nil, errors.New("-tls-cert and -tls-key go together: set both or neither")
 	}
 
-	name := f.serverName
-	if name == "" {
-		name = fallbackName
-	}
-
-	return tlsconfig.Client(f.ca, f.cert, f.key, name)
+	return tlsconfig.Client(f.ca, f.cert, f.key, f.serverName)
 }

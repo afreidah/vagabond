@@ -85,6 +85,7 @@ server under a supervisor that restarts it.
 | Source | `internal/state/postgres/migrations/*.sql`, embedded in the binary |
 | Applied | At every `vagabond server` start, pending ones only |
 | Version table | `goose_db_version`, created by goose |
+| Lock | One row in `goose_lock`, created by goose, held while migrating |
 | Expected version | `21` in this release (`SchemaVersion`) |
 | Connection | A separate `database/sql` connection opened from the DSN as written and closed after; the 5s `connect_timeout` default does not apply to it |
 
@@ -95,14 +96,21 @@ for:
 | Database version | Result |
 |---|---|
 | Equal | Starts |
-| Lower | Refuses: `older than the 20 this binary expects; a migration may have failed partway` |
-| Higher | Refuses: `newer than the 20 this binary expects; upgrade vagabond` |
+| Lower | Refuses: `older than the 21 this binary expects; a migration may have failed partway` |
+| Higher | Refuses: `newer than the 21 this binary expects; upgrade vagabond` |
 
 - There is no command to migrate down. The files carry `Down` sections, but
   the binary never runs them. Rolling back a release means restoring a backup
   taken before the upgrade.
-- Migrations take no lock. After an upgrade that adds migrations, start one
-  server first and the rest after it has started.
+- Servers take turns migrating. Each checks for pending migrations only while
+  it holds the `goose_lock` row, so servers starting together on a new release
+  apply each migration once.
+- The lock has a 30-second lease, renewed every 5 seconds while the server
+  migrates. A server that dies holding it blocks the others until the lease
+  runs out.
+- A server waiting for the lock retries every 5 seconds. After 5 minutes it
+  exits: `could not prepare the store: apply migrations: acquire lock ... after
+  retries: ...`.
 - The version is checked at startup only. A server already running when a
   newer binary migrates the database keeps running.
 
@@ -153,6 +161,7 @@ Interactive version, with columns and indexes on each table:
 | `events` | `idx` | One row per change an [event stream](api.md#stream-events) sends: a job registered, stopped or purged, a run started or ended, an execution or deployment changing state |
 | `event_head` | `one` | One row: the index of the newest event written |
 | `goose_db_version` | goose's | Applied migrations |
+| `goose_lock` | goose's | The migration lock: who holds it and until when |
 
 ### `jobs` and `job_versions`
 
@@ -530,11 +539,13 @@ Restoring an older backup:
 
 Supported with the same code and migrations. Differences the code accounts for:
 
-- Migrations 2, 4 and 6 to 18 run outside a transaction (`-- +goose NO
+- Migrations 2, 4 and 6 to 21 run outside a transaction (`-- +goose NO
   TRANSACTION`). CockroachDB refuses a primary key change in the same
   transaction as the column it adds (2 and 17); the others follow suit so each
   schema change applies on its own.
 - The schema uses no sequences, triggers or foreign keys.
+- The migration lock is a table row, not an advisory lock, which CockroachDB
+  does not have.
 - CockroachDB raises `40001` for any contended transaction, not only under
   serializable conflicts on Postgres; the same retry covers both.
 - `BYTEA` is read as `BYTES`.

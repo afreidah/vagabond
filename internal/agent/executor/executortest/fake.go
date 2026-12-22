@@ -181,6 +181,15 @@ func (f *Fake) Held(context.Context) ([]*agentrpc.Held, error) {
 	return held, nil
 }
 
+// Succeed makes every workload, held now or submitted later, report that it
+// succeeded, as Finish does from the start.
+func (f *Fake) Succeed() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.Finish = true
+}
+
 // Workload returns what the workload id was submitted as, or nil when it is
 // not held.
 func (f *Fake) Workload(id string) *agentrpc.Workload {

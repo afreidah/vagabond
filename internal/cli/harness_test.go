@@ -80,7 +80,7 @@ func (s *testServer) join(t *testing.T, name string) {
 		<-done
 	})
 
-	agenttest.Run(t, &agent.Config{Server: listener.Addr().String(), Pool: "homelab", Name: name},
+	agenttest.Run(t, &agent.Config{Servers: []string{listener.Addr().String()}, Pool: "homelab", Name: name},
 		fingerprint.Node{Architecture: "amd64", CPU: 4000, Memory: 8192}, &executortest.Fake{})
 
 	client, err := api.NewClient(s.address, nil, "")

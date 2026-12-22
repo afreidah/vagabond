@@ -187,6 +187,17 @@ func TestAgent_RefusesANegativeImageRetention(t *testing.T) {
 	}
 }
 
+// A -server list with an address that has no port is refused before the agent
+// reads the node.
+func TestAgent_RefusesAServerWithoutAPort(t *testing.T) {
+	var stderr bytes.Buffer
+
+	code := Run([]string{"agent", "-server", "10.0.0.5:4748,10.0.0.6"}, strings.NewReader(""), io.Discard, &stderr)
+	if code != ExitFailure || !strings.Contains(stderr.String(), `Invalid -server address "10.0.0.6"`) {
+		t.Errorf("agent -server with no port = %d, %q; want it refused", code, stderr.String())
+	}
+}
+
 // An executor that cannot be made stops the daemon it was for.
 func TestStartFirecracker_NoContainerd(t *testing.T) {
 	if _, _, _, err := startFirecracker(t.Context(), daemonConfig(t, "serve"), io.Discard, &executor.FirecrackerConfig{}); err == nil {
