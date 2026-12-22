@@ -468,9 +468,14 @@ to finish. The job is not registered. The server makes the same selection
 - A poll the server does not answer, from a refused or dropped connection, a
   name that does not resolve, or a `429`, `502`, `503` or `504`, is retried,
   waiting 1s doubling to 15s, up to 10 more tries: about two minutes, enough
-  for a server to be redeployed. The first retry of a poll prints `Lost
-  contact with the server at <address>, retrying.`; the run itself goes on
-  regardless. A `404`, `400` or `500` is not retried.
+  for a server to be redeployed. The first retry of a poll prints `The server
+  at <address> is not answering or is busy, retrying.`; the run itself goes
+  on regardless. A `404`, `400` or `500` is not retried.
+- The run itself is sent again only when the server refuses it with a `503`
+  and `Retry-After`, as one running `max_dispatches` dispatches does
+  ([Retries](api.md#retries)): every 5 seconds, up to 10 more tries, with
+  the same warning. A run that got no answer at all may have started, so it
+  is not sent again; the command ends with the error and exit 1.
 - A server still unreachable after the retries ends the command with the
   error and exit 1, and says the run may still be going:
   `Dispatch <id> may still be running. Check it with vagabond dispatch status <id>.`
@@ -505,7 +510,7 @@ to finish. The job is not registered. The server makes the same selection
 | `<n> bytes of output were not kept: only the end of long output is kept.` | Output past the server's `max_log_mib`, or past the node's `-max-log-mib` on an agent node, was dropped from the front before it was printed; what follows starts after the gap |
 | `The provider gave only part of the output.` | The provider's output could not all be captured, or arrived cut, as a function's tail does |
 | `Could not read the output of <id>: <error>` | The rest of the stored output could not be fetched after the task finished, three reads in a row; the verdict line still follows |
-| `Lost contact with the server at <address>, retrying.` | A poll got no answer and is being retried |
+| `The server at <address> is not answering or is busy, retrying.` | A poll got no answer, or the run was refused as busy, and is being retried |
 | `Dispatch <id> may still be running. Check it with vagabond dispatch status <id>.` | After `Error: ...`, once the server stayed unreachable past the retries |
 | `Job "<job>" did not run: <error>` | The run ended with no answer; followed by `Run vagabond job plan to see where it can run.`, unless an attempt failed `internal`, such as a template that did not render or a Vault that refused, which no other provider would run differently |
 | `Job "<job>" was interrupted. Its run was stopped.` | Interrupted, and the server took the cancel |
@@ -1595,7 +1600,7 @@ are left to the next server, which resumes them once their leases lapse (see
 | `listening for other servers on <addr>: ...` | `peer_bind` in use or not bindable |
 | `listening for services' requests on <addr>: ...` | The `proxy` block's `bind` in use or not bindable |
 | `could not read quota usage: ...` | The store opened but the quota ledger could not be loaded |
-| `listening on <addr>: ...` | API `bind` address in use or not bindable |
+| `listening for API requests on <addr>: ...` | API `bind` address in use or not bindable |
 | `invalid value "<value>" for flag -log-level: use debug, info, warn or error` | Bad log level |
 | `invalid value "<value>" for flag -trace-sample-rate: use a number from 0 to 1` | Bad sample rate |
 | `-pprof needs -telemetry-bind, the address pprof is served on` | `-pprof` without `-telemetry-bind` |

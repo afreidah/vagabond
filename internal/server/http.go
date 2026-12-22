@@ -36,6 +36,10 @@ import (
 // maxBody bounds a request body. A job file is a few kilobytes.
 const maxBody = 1 << 20
 
+// retryAfter is the Retry-After, in seconds, on a 503 the server refused
+// without acting, which tells a client the request is safe to send again.
+const retryAfter = "5"
+
 // -------------------------------------------------------------------------
 // TYPES
 // -------------------------------------------------------------------------
@@ -93,9 +97,15 @@ func invalidJob(diags hcl.Diagnostics) error {
 }
 
 // fail answers err with its status and body. Anything unrecognised is a 500
-// and is logged, since it is the server's fault rather than the request's.
+// and is logged, since it is the server's fault rather than the request's. A
+// refused 503 carries Retry-After; one from a store outage does not, since the
+// request may have half run.
 func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	if known, ok := errors.AsType[*statusError](err); ok {
+		if known.status == http.StatusServiceUnavailable {
+			w.Header().Set("Retry-After", retryAfter)
+		}
+
 		write(w, known.status, known.body)
 
 		return

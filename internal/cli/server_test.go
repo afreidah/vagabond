@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/afreidah/vagabond/internal/telemetry"
 	"github.com/afreidah/vagabond/internal/testkit"
 )
 
@@ -113,7 +114,7 @@ server {
 }
 `, taken.Addr().String()), "-dev")
 
-	if code != ExitFailure || !strings.Contains(stderr, "listening on") {
+	if code != ExitFailure || !strings.Contains(stderr, "listening for API requests on") {
 		t.Errorf("exit %d, stderr:\n%s", code, stderr)
 	}
 }
@@ -151,7 +152,7 @@ func TestRunServer_StopsWithEitherPart(t *testing.T) {
 				"serving agents": func(ctx context.Context) error { return srv.ServeAgents(ctx, agents) },
 			}
 
-			go func() { done <- runServer(ctx, srv, api, nil, beside) }()
+			go func() { done <- runServer(ctx, srv, telemetry.Discard(), api, nil, beside) }()
 
 			tt.stop(t, agents, api, cancel)
 

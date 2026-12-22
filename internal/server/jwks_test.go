@@ -124,7 +124,7 @@ func TestRequireCertificate_LeavesTheKeysOpen(t *testing.T) {
 
 // The server reads its keys before it serves, so the first request for them
 // is answered.
-func TestServeListener_ReadsTheKeysFirst(t *testing.T) {
+func TestServe_ReadsTheKeysFirst(t *testing.T) {
 	listener := testkit.Loopback(t)
 	keys := keyring(t, false)
 
@@ -133,7 +133,7 @@ func TestServeListener_ReadsTheKeysFirst(t *testing.T) {
 
 	done := make(chan error, 1)
 
-	go func() { done <- srv.ServeListener(t.Context(), listener, nil) }()
+	go func() { done <- srv.Serve(t.Context(), listener, nil) }()
 
 	url := "http://" + listener.Addr().String()
 	testkit.Eventually(t, 5*time.Second, "the server to serve", func() bool {

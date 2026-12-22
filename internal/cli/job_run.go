@@ -94,7 +94,8 @@ func (c *JobRunCommand) Run(args []string) int {
 	ctx, stop := interruptible()
 	defer stop()
 
-	started, err := client.Run(ctx, c.namespace, string(src), c.jobMeta)
+	// Sent again while the server refuses it as busy
+	started, err := c.retrying(client).Run(ctx, c.namespace, string(src), c.jobMeta)
 	if err != nil {
 		return c.apiFailure(err)
 	}

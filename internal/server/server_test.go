@@ -541,6 +541,42 @@ func TestRun_FileRunsWithoutRegistering(t *testing.T) {
 	}
 }
 
+// A server running as many dispatches as it allows refuses another run with
+// a 503 and Retry-After, which no record of it follows, and takes one again
+// once a run ends.
+func TestRun_RefusedAtTheDispatchLimit(t *testing.T) {
+	h := loggedHarness(t, nil, WithMaxDispatches(1))
+	exec := h.startSleepy(t)
+
+	body, _ := json.Marshal(api.RunRequest{Source: sleepyJob})
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, h.url+"/v1/jobs/run", bytes.NewReader(body))
+	if err != nil {
+		t.Fatalf("request: %v", err)
+	}
+
+	resp, err := h.send(req)
+	if err != nil {
+		t.Fatalf("POST: %v", err)
+	}
+
+	_ = resp.Body.Close()
+
+	if resp.StatusCode != http.StatusServiceUnavailable || resp.Header.Get("Retry-After") != retryAfter {
+		t.Errorf("status %d, Retry-After %q; want 503 and %s", resp.StatusCode, resp.Header.Get("Retry-After"), retryAfter)
+	}
+
+	if listed := h.dispatches(t, ""); len(listed) != 1 {
+		t.Errorf("%d dispatches recorded, want only the one running", len(listed))
+	}
+
+	h.succeed(t, &exec)
+
+	testkit.Eventually(t, 10*time.Second, "the limit to take a run again", func() bool {
+		return h.call(t, http.MethodPost, "/v1/jobs/run", api.RunRequest{Source: sleepyJob}, nil) == http.StatusOK
+	})
+}
+
 // A run nothing can take has no executions; its dispatch says it got no
 // answer, and why.
 func TestRun_RefusedRunIsVisible(t *testing.T) {
@@ -1057,7 +1093,7 @@ func TestHealth_Ok(t *testing.T) {
 
 // A dispatch whose owner died mid-execution is claimed at startup, polled to
 // its end, and recorded as finished by this server.
-func TestServeListener_ResumesAnAbandonedDispatch(t *testing.T) {
+func TestServe_ResumesAnAbandonedDispatch(t *testing.T) {
 	ctx := t.Context()
 
 	reg, led := fixtures(t)
@@ -1100,7 +1136,7 @@ func TestServeListener_ResumesAnAbandonedDispatch(t *testing.T) {
 	serveCtx, stop := context.WithCancel(ctx)
 	defer stop()
 
-	go func() { _ = srv.ServeListener(serveCtx, listener, nil) }()
+	go func() { _ = srv.Serve(serveCtx, listener, nil) }()
 
 	var got *execution.Dispatch
 
@@ -1119,7 +1155,7 @@ func TestServeListener_ResumesAnAbandonedDispatch(t *testing.T) {
 
 // The server reads which providers are disabled before serving, and stops
 // cleanly when its context is cancelled.
-func TestServeListener_StopsOnCancel(t *testing.T) {
+func TestServe_StopsOnCancel(t *testing.T) {
 	listener := testkit.Loopback(t)
 
 	reg, led := fixtures(t)
@@ -1139,14 +1175,14 @@ func TestServeListener_StopsOnCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 
-	go func() { done <- srv.ServeListener(ctx, listener, nil) }()
+	go func() { done <- srv.Serve(ctx, listener, nil) }()
 
 	cancel()
 
 	select {
 	case err := <-done:
 		if err != nil {
-			t.Errorf("ServeListener() = %v", err)
+			t.Errorf("Serve() = %v", err)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the server did not stop")

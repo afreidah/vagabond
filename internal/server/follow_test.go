@@ -392,7 +392,7 @@ func TestLogsResponse_StartsAt(t *testing.T) {
 
 // A server stopping with a follow and an event stream open ends both rather
 // than waiting out its shutdown timeout.
-func TestServeListener_ShutdownEndsFollows(t *testing.T) {
+func TestServe_ShutdownEndsFollows(t *testing.T) {
 	listener := testkit.Loopback(t)
 
 	reg, led := fixtures(t)
@@ -401,7 +401,7 @@ func TestServeListener_ShutdownEndsFollows(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 
-	go func() { done <- srv.ServeListener(ctx, listener, nil) }()
+	go func() { done <- srv.Serve(ctx, listener, nil) }()
 
 	box, _ := reg.Provider("box")
 	h := &harness{url: "http://" + listener.Addr().String(), box: box.(*plugin.FakeContainerProvider)}
@@ -415,7 +415,7 @@ func TestServeListener_ShutdownEndsFollows(t *testing.T) {
 	select {
 	case err := <-done:
 		if err != nil {
-			t.Errorf("ServeListener() = %v", err)
+			t.Errorf("Serve() = %v", err)
 		}
 	case <-time.After(shutdownTimeout / 2):
 		t.Fatal("the server waited on an open stream")

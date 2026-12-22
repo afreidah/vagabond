@@ -54,7 +54,7 @@ func serveTLS(t *testing.T, ca, clientCA *tlstest.CA) string {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 
-	go func() { done <- srv.ServeListener(ctx, listener, cfg) }()
+	go func() { done <- srv.Serve(ctx, listener, cfg) }()
 
 	t.Cleanup(func() {
 		cancel()

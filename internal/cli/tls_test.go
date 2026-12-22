@@ -186,7 +186,9 @@ func TestMutualListener(t *testing.T) {
 	ca := tlstest.NewCA(t)
 	certFile, keyFile := ca.Server(t)
 
-	listener, pair, err := mutualListener(t.Context(), "127.0.0.1:0",
+	tel := telemetry.Discard()
+
+	listener, pair, err := mutualListener(t.Context(), tel, "127.0.0.1:0",
 		&config.TLSBlock{Cert: certFile, Key: keyFile, CA: ca.File}, "agent_bind", "agent_tls", "agents")
 	if err != nil || pair.Name() != "server" {
 		t.Fatalf("mutualListener() = %v, %v; want the server's pair", pair, err)
@@ -196,13 +198,13 @@ func TestMutualListener(t *testing.T) {
 
 	missing := filepath.Join(t.TempDir(), "missing.pem")
 
-	if _, _, err := mutualListener(t.Context(), "127.0.0.1:0",
+	if _, _, err := mutualListener(t.Context(), tel, "127.0.0.1:0",
 		&config.TLSBlock{Cert: missing, Key: keyFile, CA: ca.File}, "agent_bind", "agent_tls", "agents",
 	); err == nil || !strings.Contains(err.Error(), "loading the certificate") {
 		t.Errorf("unreadable pair: mutualListener() = %v, want it refused", err)
 	}
 
-	_, _, err = mutualListener(t.Context(), "0.0.0.0:0", nil, "peer_bind", "peer_tls", "other servers")
+	_, _, err = mutualListener(t.Context(), tel, "0.0.0.0:0", nil, "peer_bind", "peer_tls", "other servers")
 	if err == nil || !strings.Contains(err.Error(), "peer_bind 0.0.0.0:0 is reachable beyond this machine: add peer_tls") {
 		t.Errorf("plain TCP beyond loopback: mutualListener() = %v, want it refused", err)
 	}

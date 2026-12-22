@@ -27,7 +27,6 @@ import (
 	"github.com/hashicorp/go-cleanhttp"
 	"github.com/hashicorp/go-retryablehttp"
 
-	"github.com/afreidah/vagabond/internal/backoff"
 	"github.com/afreidah/vagabond/internal/rest"
 )
 
@@ -65,9 +64,10 @@ func (e *ResponseError) Error() string {
 }
 
 // Retries is how a client retries a GET the server did not answer, or
-// answered 429, 502, 503 or 504: up to Attempts more tries, waiting Wait
-// doubling to MaxWait. Retrying, when set, runs before a request's first
-// retry.
+// answered 429, 502, 503 or 504, and any request the server refused with a
+// 503 and Retry-After: up to Attempts more tries, waiting what Retry-After
+// says, or else Wait doubling to MaxWait. Retrying, when set, runs before a
+// request's first retry.
 type Retries struct {
 	Wait     time.Duration
 	MaxWait  time.Duration
@@ -117,9 +117,9 @@ func (c *Client) Address() string {
 	return c.base.String()
 }
 
-// Retrying returns a copy of the client that retries as r says. Only a GET is
-// retried, so nothing is ever submitted twice, and the last answer comes back
-// as any answer would.
+// Retrying returns a copy of the client that retries as r says, as
+// retryPolicy decides, so nothing is ever submitted twice. The last answer
+// comes back as any answer would.
 func (c *Client) Retrying(r Retries) *Client {
 	retrying := retryablehttp.NewClient()
 	retrying.HTTPClient = c.http
@@ -128,19 +128,13 @@ func (c *Client) Retrying(r Retries) *Client {
 	retrying.CheckRetry = retryPolicy
 	retrying.ErrorHandler = retryablehttp.PassthroughErrorHandler
 
-	retrying.Backoff = func(wait, ceiling time.Duration, n int, _ *http.Response) time.Duration {
-		return backoff.Exponential(wait, ceiling, n)
-	}
-
 	retrying.RequestLogHook = func(_ retryablehttp.Logger, _ *http.Request, attempt int) {
 		if attempt == 1 && r.Retrying != nil {
 			r.Retrying()
 		}
 	}
 
-	gets := &getsRetried{retrying: &retryablehttp.RoundTripper{Client: retrying}, plain: c.http.Transport}
-
-	return &Client{base: c.base, http: &http.Client{Transport: gets}}
+	return &Client{base: c.base, http: &http.Client{Transport: &retryablehttp.RoundTripper{Client: retrying}}}
 }
 
 // -------------------------------------------------------------------------
@@ -496,16 +490,25 @@ func Unanswered(err error) bool {
 	return errors.Is(err, rest.ErrUnreachable)
 }
 
-// retryPolicy retries what Unanswered names, never once the caller gave up. A
-// transport error goes to the library's own policy, which declines what no
-// retry changes: a certificate the client does not trust, a bad scheme or
-// header, too many redirects.
+// retryPolicy retries a GET on what Unanswered names, never once the caller
+// gave up. Any other request is retried only on a 503 with Retry-After, the
+// server's word that it did nothing, since one that got no answer may have
+// run. A transport error names its method in its url.Error's Op, as "Get". A
+// GET's goes to the library's own policy, which declines what no retry
+// changes: a certificate the client does not trust, a bad scheme or header,
+// too many redirects.
 func retryPolicy(ctx context.Context, resp *http.Response, err error) (bool, error) {
 	switch {
 	case ctx.Err() != nil:
 		return false, ctx.Err()
 	case err != nil:
+		if failed, ok := errors.AsType[*url.Error](err); !ok || !strings.EqualFold(failed.Op, http.MethodGet) {
+			return false, nil
+		}
+
 		return retryablehttp.DefaultRetryPolicy(ctx, resp, err)
+	case resp.Request.Method != http.MethodGet:
+		return resp.StatusCode == http.StatusServiceUnavailable && resp.Header.Get("Retry-After") != "", nil
 	default:
 		return passing(resp.StatusCode), nil
 	}
@@ -520,22 +523,6 @@ func passing(status int) bool {
 	default:
 		return false
 	}
-}
-
-// getsRetried sends a GET through the retrying transport and anything else
-// through the plain one, so no submission is repeated.
-type getsRetried struct {
-	retrying http.RoundTripper
-	plain    http.RoundTripper
-}
-
-// RoundTrip picks the transport by method.
-func (t *getsRetried) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req.Method == http.MethodGet {
-		return t.retrying.RoundTrip(req)
-	}
-
-	return t.plain.RoundTrip(req)
 }
 
 // withToken sends an API token on every request, retries and output streams

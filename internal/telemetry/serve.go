@@ -12,23 +12,20 @@ package telemetry
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"log/slog"
 	"net"
 	"net/http"
 	"net/http/pprof"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+
+	"github.com/afreidah/vagabond/internal/serving"
 )
 
-// How long a scrape may take to send its request, and how long one under way
-// gets to finish once the process stops.
-const (
-	headerTimeout   = 10 * time.Second
-	shutdownTimeout = 5 * time.Second
-)
+// shutdownTimeout is how long a scrape under way gets to finish once the
+// process stops.
+const shutdownTimeout = 5 * time.Second
 
 // Listen listens on the -telemetry-bind address and serves /metrics there,
 // and pprof under /debug/pprof/ with -pprof, until ctx ends. With no address
@@ -47,23 +44,10 @@ func (t *Telemetry) Listen(ctx context.Context) error {
 	}
 
 	log := t.Named("telemetry")
-	srv := &http.Server{
-		Handler:           t.handler(),
-		ReadHeaderTimeout: headerTimeout,
-		ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelDebug),
-	}
+	srv := serving.Server(t.handler(), nil, log.Logger)
 
 	go func() {
-		<-ctx.Done()
-
-		stop, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownTimeout)
-		defer cancel()
-
-		_ = srv.Shutdown(stop)
-	}()
-
-	go func() {
-		if err := srv.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
+		if err := serving.HTTP(ctx, listener, srv, shutdownTimeout); err != nil {
 			log.ErrorContext(ctx, "serving telemetry failed", "error", err)
 		}
 	}()

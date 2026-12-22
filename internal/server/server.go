@@ -13,9 +13,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
-	"errors"
-	"fmt"
-	"log/slog"
 	"net"
 	"net/http"
 	"sync"
@@ -29,6 +26,7 @@ import (
 	"github.com/afreidah/vagabond/internal/job"
 	"github.com/afreidah/vagabond/internal/jobs"
 	"github.com/afreidah/vagabond/internal/nodes"
+	"github.com/afreidah/vagabond/internal/serving"
 	"github.com/afreidah/vagabond/internal/state"
 	"github.com/afreidah/vagabond/internal/submission"
 	"github.com/afreidah/vagabond/internal/telemetry"
@@ -38,10 +36,9 @@ import (
 // CONSTANTS
 // -------------------------------------------------------------------------
 
-const (
-	shutdownTimeout = 10 * time.Second // in-flight requests get this long to finish
-	headerTimeout   = 10 * time.Second
-)
+// shutdownTimeout is how long requests under way get to finish once the
+// server stops.
+const shutdownTimeout = 10 * time.Second
 
 // -------------------------------------------------------------------------
 // INTERFACE
@@ -162,8 +159,9 @@ type Server struct {
 	now         func() time.Time
 	tiers       job.TierMode // the deployment's tier mode; empty is the default
 
-	maxLogBytes int64               // how much of an execution's output is kept
-	retain      execution.Retention // how long output and records are kept once a run is over
+	maxLogBytes   int64               // how much of an execution's output is kept
+	retain        execution.Retention // how long output and records are kept once a run is over
+	maxDispatches int                 // how many dispatches run at once before submissions are refused; 0 is no limit
 
 	followPoll time.Duration
 	heartbeat  time.Duration // how long an event stream is quiet before it sends an empty line
@@ -225,6 +223,12 @@ func WithTierMode(mode job.TierMode) Option {
 // of it, in place of execution.DefaultMaxLogBytes.
 func WithMaxLogBytes(n int64) Option {
 	return func(s *Server) { s.maxLogBytes = n }
+}
+
+// WithMaxDispatches refuses a submitted run while n dispatches already run in
+// this process. Without it, or with zero, there is no limit.
+func WithMaxDispatches(n int) Option {
+	return func(s *Server) { s.maxDispatches = n }
 }
 
 // WithRetention sets how long output and the records of done dispatches are
@@ -355,26 +359,13 @@ func (s *Server) routes() *http.ServeMux {
 // LIFECYCLE
 // -------------------------------------------------------------------------
 
-// Serve listens on addr until ctx is done, then drains requests and returns. A
-// nil tlsConfig serves plain HTTP.
-func (s *Server) Serve(ctx context.Context, addr string, tlsConfig *tls.Config) error {
-	var lc net.ListenConfig
-
-	listener, err := lc.Listen(ctx, "tcp", addr)
-	if err != nil {
-		return fmt.Errorf("listening on %s: %w", addr, err)
-	}
-
-	return s.ServeListener(ctx, listener, tlsConfig)
-}
-
-// ServeListener serves on an existing listener until ctx is done. Before
-// serving it reads which providers and nodes are disabled and the signing
-// keys, claims dispatches a dead owner left, and reaps stale reservations,
-// then upkeep runs on its timers until the server stops. A tlsConfig with
-// client CAs requires a verified client certificate on every route but health
-// and the signing keys.
-func (s *Server) ServeListener(ctx context.Context, listener net.Listener, tlsConfig *tls.Config) error {
+// Serve serves the API on listener until ctx is done. Before serving it reads
+// which providers and nodes are disabled and the signing keys, claims
+// dispatches a dead owner left, and reaps stale reservations, then upkeep runs
+// on its timers until the server stops. A nil tlsConfig serves plain HTTP, and
+// one with client CAs requires a verified client certificate on every route
+// but health and the signing keys.
+func (s *Server) Serve(ctx context.Context, listener net.Listener, tlsConfig *tls.Config) error {
 	// Disabled providers, nodes and keys first, so the dispatches claimed next already avoid and sign with them.
 	s.tick(ctx, disabledTask, s.refreshDisabled)
 
@@ -401,55 +392,20 @@ func (s *Server) ServeListener(ctx context.Context, listener net.Listener, tlsCo
 }
 
 // serve runs handler on listener until ctx is done, then drains its requests,
-// running onShutdown as draining begins. A nil tlsConfig serves plain HTTP.
+// running onShutdown as draining begins. Running dispatches are left alone:
+// their leases lapse when the process exits, and the next server resumes them.
 func (s *Server) serve(
 	ctx context.Context, listener net.Listener, handler http.Handler, tlsConfig *tls.Config, onShutdown func(),
 ) error {
-	// The server's own errors, mostly failed TLS handshakes, go to the log at debug
-	httpServer := &http.Server{
-		Handler:           handler,
-		ReadHeaderTimeout: headerTimeout,
-		TLSConfig:         tlsConfig,
-		ErrorLog:          slog.NewLogLogger(s.tel.Handler(), slog.LevelDebug),
-	}
-
+	httpServer := serving.Server(handler, tlsConfig, s.tel.Logger)
 	if onShutdown != nil {
 		httpServer.RegisterOnShutdown(onShutdown)
 	}
 
-	errs := make(chan error, 1)
-
-	go func() {
-		if tlsConfig != nil {
-			errs <- httpServer.ServeTLS(listener, "", "")
-		} else {
-			errs <- httpServer.Serve(listener)
-		}
-	}()
-
 	s.tel.InfoContext(ctx, "serving", "listen_addr", listener.Addr().String(), "tls", tlsConfig != nil)
 
-	select {
-	case err := <-errs:
-		return fmt.Errorf("serving: %w", err)
-	case <-ctx.Done():
-	}
-
-	return s.shutdown(ctx, httpServer, errs)
-}
-
-// shutdown drains in-flight requests. Running dispatches are left alone: their
-// leases lapse when the process exits, and the next server resumes them.
-func (s *Server) shutdown(ctx context.Context, httpServer *http.Server, errs <-chan error) error {
-	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownTimeout)
-	defer cancel()
-
-	if err := httpServer.Shutdown(shutdownCtx); err != nil {
-		return fmt.Errorf("shutting down: %w", err)
-	}
-
-	if err := <-errs; err != nil && !errors.Is(err, http.ErrServerClosed) {
-		return fmt.Errorf("serving: %w", err)
+	if err := serving.HTTP(ctx, listener, httpServer, shutdownTimeout); err != nil {
+		return err
 	}
 
 	s.tel.InfoContext(ctx, "stopped")

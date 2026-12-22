@@ -225,12 +225,12 @@ server {
 			want: "Missing agent CA",
 		},
 		"join without peer_bind": {
-			src:  `server { join = ["10.0.0.2:4749"] }`,
+			src:  `server { join = ["10.0.0.2:4752"] }`,
 			want: "Missing peer_bind",
 		},
 		"join entry without a port": {
 			src: `server {
-  peer_bind = "127.0.0.1:4749"
+  peer_bind = "127.0.0.1:4752"
   join      = ["10.0.0.2"]
 }`,
 			want: `Invalid join address`,
@@ -238,7 +238,7 @@ server {
 		"peer_tls without a ca": {
 			src: `
 server {
-  peer_bind = "0.0.0.0:4749"
+  peer_bind = "0.0.0.0:4752"
   peer_tls {
     cert = "server.pem"
     key  = "server-key.pem"
@@ -447,8 +447,32 @@ func TestServerOutput(t *testing.T) {
 	}
 }
 
-// A ceiling that keeps nothing, and a retention that does not parse or keeps
-// nothing, are refused by name.
+// With no setting the dispatch limit is the default, and zero, no limit, is
+// kept as set.
+func TestDispatchLimit(t *testing.T) {
+	t.Parallel()
+
+	var none *ServerBlock
+
+	tests := []struct {
+		block *ServerBlock
+		want  int
+	}{
+		{none, DefaultMaxDispatches},
+		{load(t, `server {}`).Server, DefaultMaxDispatches},
+		{load(t, `server { max_dispatches = 0 }`).Server, 0},
+		{load(t, `server { max_dispatches = 8 }`).Server, 8},
+	}
+
+	for _, tt := range tests {
+		if got := tt.block.DispatchLimit(); got != tt.want {
+			t.Errorf("DispatchLimit() = %d, want %d", got, tt.want)
+		}
+	}
+}
+
+// A negative dispatch limit, a ceiling that keeps nothing, and a retention
+// that does not parse or keeps nothing, are refused by name.
 func TestServerOutputRefusals(t *testing.T) {
 	t.Parallel()
 
@@ -456,6 +480,7 @@ func TestServerOutputRefusals(t *testing.T) {
 		src  string
 		want string
 	}{
+		{src: `server { max_dispatches = -1 }`, want: "Invalid max_dispatches"},
 		{src: `server { max_log_mib = 0 }`, want: "Invalid max_log_mib"},
 		{src: `server { log_retention = "a week" }`, want: "Invalid log_retention"},
 		{src: `server { log_retention = "0s" }`, want: "Invalid log_retention"},
@@ -478,8 +503,8 @@ func TestServerTLS(t *testing.T) {
 
 	file := load(t, `
 server {
-  peer_bind = "0.0.0.0:4749"
-  join      = ["vagabond-peers.service.consul:4749"]
+  peer_bind = "0.0.0.0:4752"
+  join      = ["vagabond-peers.service.consul:4752"]
 
   tls {
     cert = "api.pem"
@@ -501,8 +526,8 @@ server {
 `)
 
 	want := &ServerBlock{
-		PeerBind: new("0.0.0.0:4749"),
-		Join:     []string{"vagabond-peers.service.consul:4749"},
+		PeerBind: new("0.0.0.0:4752"),
+		Join:     []string{"vagabond-peers.service.consul:4752"},
 		TLS:      &TLSBlock{Cert: "api.pem", Key: "api-key.pem"},
 		AgentTLS: &TLSBlock{Cert: "agents.pem", Key: "agents-key.pem", CA: "agents-ca.pem"},
 		PeerTLS:  &TLSBlock{Cert: "peer.pem", Key: "peer-key.pem", CA: "peers-ca.pem"},

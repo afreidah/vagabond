@@ -123,7 +123,7 @@ func (h *harness) serve(opts ...server.Option) *api.Client {
 	srv := server.New(h.registry, led, stores, nil, opts...)
 	done := make(chan error, 1)
 
-	go func() { done <- srv.ServeListener(ctx, listener, nil) }()
+	go func() { done <- srv.Serve(ctx, listener, nil) }()
 
 	if h.agents != nil {
 		go func() { _ = srv.ServeAgents(ctx, h.agents) }()
