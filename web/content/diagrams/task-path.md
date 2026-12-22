@@ -89,7 +89,7 @@ window.vagabondDiagram = {
     REFUSED: {
       title: 'Request Refused',
       badge: 'reject', badgeText: 'rejection',
-      body: '<p>The request fails before the run starts, so nothing is reserved or submitted:</p><p><b>400</b>: diagnostics (<code>the job is not valid</code>, each against its line), refused metadata, or a namespace conflict<br><b>404</b>: no such registered job<br><b>409</b>: the job is stopped; register it again to dispatch it<br><b>503</b>: the store is unreachable, for example when the dispatch record is written (500 for any other store error)</p>'
+      body: '<p>The request fails before the run starts, so nothing is reserved or submitted:</p><p><b>400</b>: diagnostics (<code>the job is not valid</code>, each against its line), refused metadata, or a namespace conflict<br><b>404</b>: no such registered job<br><b>409</b>: the job is stopped; register it again to dispatch it<br><b>503</b>: the store is unreachable, for example when the dispatch record is written (500 for any other store error); or, with <code>Retry-After: 5</code>, the server already runs <code>max_dispatches</code> dispatches, which the CLI sends again</p>'
     },
     BEGIN: {
       title: 'Begin',

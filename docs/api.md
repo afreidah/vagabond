@@ -121,7 +121,7 @@ Every non-2xx response from a route in the table below has this body:
 | 404 | Job not registered in the namespace; no such dispatch or execution; the signing keys of a server with no `vault` block |
 | 409 | Dispatching or planning (by `Name`) a stopped job |
 | 500 | Anything else: a store error other than an unreachable store, an internal error. Logged by the server. A panic in a handler is `{"Error":"internal error"}`, never the panic value, and is logged with its stack; one in an output response already begun cuts the connection instead ([Panics](dispatch.md#panics)) |
-| 503 | The store is unreachable: connection refused, broken or timed out. Nothing was written; the same request can be retried once the store is back. Other store errors are 500. Also the signing keys before the server has read any, and a register, dispatch, run or plan whose [job plugin](job-plugins.md#failures) got no usable answer under `failure_policy = "fail"` |
+| 503 | The store is unreachable: connection refused, broken or timed out. Nothing was written; the same request can be retried once the store is back. Other store errors are 500. Also, with `Retry-After`: the signing keys before the server has read any, a register, dispatch, run or plan whose [job plugin](job-plugins.md#failures) got no usable answer under `failure_policy = "fail"`, and a run or dispatch while the server runs `max_dispatches` dispatches ([Retries](#retries)) |
 
 Error messages carry the identifier, for example
 `job not registered: "build" in namespace "default"`,
@@ -150,8 +150,29 @@ unreachable. Routes that do not touch it keep working:
 | `GET /v1/health` | 503 with `Store: "unreachable"` |
 | `GET /.well-known/jwks.json` | 200, the keys last read |
 
-A server started with `-dev` keeps everything in memory and never answers 503.
+A server started with `-dev` keeps everything in memory and never answers 503
+for its store.
 What happens to dispatches already running: [dispatch](dispatch.md).
+
+### Retries
+
+A `503` with `Retry-After` is a refusal: the server did nothing, so any
+request, a run or dispatch included, can be sent again after that many
+seconds. The server sends `Retry-After: 5`.
+
+```text
+HTTP/1.1 503 Service Unavailable
+Retry-After: 5
+Content-Type: application/json
+
+{"Error":"the server is running as many dispatches as it allows: retry later"}
+```
+
+A `503` without it comes from a store outage. The CLI sends a run or dispatch
+only once, and retries only reads through an outage; the
+[Go client](#go-client) does the same. With several servers behind one
+address, the retry may reach one that is not at its limit
+([Limits](deployment.md#limits)).
 
 ## Routes
 
@@ -541,7 +562,7 @@ Errors:
 | 400 | Empty or malformed body; metadata the job does not permit (`job "build" is not parameterized, so dispatch takes no metadata`, undeclared key, missing required key); job invalid with this metadata, refused by a job plugin, or changed by one into an invalid job (with `Diagnostics`); a kept patch that no longer applies; namespace; a [service](services.md), which has no runs: `job "<job>" is a service, deployed while it is registered; it has no runs to dispatch` |
 | 404 | Job not registered in the namespace |
 | 409 | Job is stopped |
-| 503 | Store unreachable, or a job plugin got no usable answer; no run was started |
+| 503 | Store unreachable, a job plugin got no usable answer, or the server runs `max_dispatches` dispatches already; no run was started. The last two carry `Retry-After` ([Retries](#retries)) |
 
 Quota and capacity refusals are not errors on this route. They happen after the
 response, and the dispatch ends `unanswered` with the reason in `Error`.
@@ -581,8 +602,9 @@ The job with its metadata filled in passes the [job plugins](job-plugins.md),
 mutate and validate, and the run uses the job as they left it.
 
 Errors: 400 (invalid job or metadata, or refused by a job plugin, with
-`Diagnostics`; a periodic job; a service; namespace), 503 (store, or a job
-plugin with no usable answer).
+`Diagnostics`; a periodic job; a service; namespace), 503 (store, a job
+plugin with no usable answer, or the server at `max_dispatches`; the last two
+with `Retry-After`).
 
 ### List dispatches
 
@@ -1779,18 +1801,20 @@ The client does not read environment variables. The CLI passes `-address`,
 
 **Retrying:** `client.Retrying(api.Retries)` returns a copy that retries a GET
 the server did not answer, or answered `429`, `502`, `503` or `504`, through
-`go-retryablehttp`. Every other method is sent once, so nothing is submitted
-twice. `job run`, `job dispatch` and `execution logs -f` retry their polls this
-way.
+`go-retryablehttp`. Any other method is retried only on a `503` with
+`Retry-After`, a [refusal](#retries); one that got no answer may have run, so
+it is not sent again. `job run` and `job dispatch` send their run and poll it
+this way, and `execution logs -f` its reads.
 
 | `Retries` field | Meaning |
 |---|---|
-| `Wait` | First wait, doubling per retry |
-| `MaxWait` | Ceiling on every wait |
+| `Wait` | First wait, doubling per retry; a `429` or `503` with `Retry-After` waits that long instead |
+| `MaxWait` | Ceiling on every doubled wait |
 | `Attempts` | Retries after the first try |
 | `Retrying` | Called before a request's first retry, when set |
 
-`api.DefaultRetries` is 1s doubling to 15s, 10 retries: about two minutes.
+`api.DefaultRetries` is 1s doubling to 15s, 10 retries: about two minutes, or
+50 seconds of `Retry-After: 5`.
 Transport errors a retry cannot change are not retried: an untrusted
 certificate, a bad scheme or header, too many redirects. The last answer comes
 back as any answer would, so a final `503` is still a `*ResponseError`.

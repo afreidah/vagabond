@@ -169,7 +169,7 @@ Details: [database](database.md#in-memory-store--dev).
 |---|---|---|---|---|
 | API, `bind` | `127.0.0.1:4747` | HTTP, JSON | Optional, `server { tls { ... } }` | API token when the configuration declares `token` blocks; client certificate when `tls` names a `ca`; otherwise none |
 | Agents, `agent_bind` | `127.0.0.1:4748` | gRPC over a multiplexed TCP session | Mutual, `server { agent_tls { ... } }`; required beyond loopback | Agent certificate; node name is its common name |
-| Peers, `peer_bind` | Off; `4749` suggested | gRPC over a multiplexed TCP session | Mutual, `server { peer_tls { ... } }`; required beyond loopback | Server certificate signed by `peer_tls`'s CA |
+| Peers, `peer_bind` | Off; `4752` suggested | gRPC over a multiplexed TCP session | Mutual, `server { peer_tls { ... } }`; required beyond loopback | Server certificate signed by `peer_tls`'s CA |
 | Proxy, `proxy { bind }` | `0.0.0.0:4750`, only with a `proxy` block | HTTP, requests to services | Optional, `proxy { tls { ... } }`, or ended at a load balancer in front | Per service: a `token` service needs `X-Vagabond-Token` with read on its namespace; a `public` one needs nothing |
 
 **Without `token` blocks or a `ca` the API has no authentication.** Anyone who
@@ -482,12 +482,44 @@ configured providers, not with registered jobs.
   `log_retention` (7 days) after the execution ends. `events` grows by about
   seven rows per run of one task, and is deleted `event_retention` (7 days)
   after each is written. See [database](database.md#retention).
-- Request bodies are capped at 1 MiB. Request headers must arrive within 10
-  seconds.
+- Request bodies are capped at 1 MiB. Request headers, and on every listener
+  a TLS handshake, must arrive within 10 seconds.
 - A reservation holds room on a node for up to 2 minutes after placing a
   workload, until the agent's report accounts for it.
 
 The full list of periodic loops: [background services](background-services.md).
+
+### Limits
+
+Measured on a server with three agent nodes: about 16 MiB of heap and 75
+goroutines with nothing running, and for each running dispatch about 1 MiB
+more and 9 goroutines.
+
+| Limit | Default | Past it |
+|---|---|---|
+| Dispatches running, `max_dispatches` | 128 per server | A run or dispatch is answered `503` with `Retry-After: 5`, and nothing is recorded |
+| Connections per client IP, on the API, agent and peer listeners | 100 | The connection is closed as it is accepted, before its TLS handshake, and counted in `vagabond_connections_refused_total` |
+| Go memory limit | 90% of the tightest of the host's memory and its cgroups' `memory.max` | The garbage collector runs more often as the heap nears it |
+
+- `job run` and `job dispatch` send a refused run again after the
+  `Retry-After` wait, up to 10 times, warning `The server at <address> is not
+  answering or is busy, retrying.` Another client should do the same: a `503`
+  with `Retry-After` means the server did nothing
+  ([API](api.md#retries)).
+- Periodic launches and dispatches claimed from another server are never
+  refused, since refusing them would lose the run, but they count toward the
+  limit. Each server has its own.
+- The proxy has no connection limit. Every caller behind one load balancer or
+  NAT shares its IP, so put the API behind one only if those callers hold
+  fewer than 100 connections between them.
+- Go does not read a cgroup's memory limit itself. Without a limit set, the
+  collector paces itself by `GOGC` alone and can let garbage grow past what
+  the cgroup allows, until the kernel kills the process. `GOMEMLIMIT` in the
+  environment overrides the limit Vagabond sets. On cgroup v1, or a host
+  whose memory it cannot read, none is set. `go_gc_gomemlimit_bytes` shows it
+  ([Telemetry](telemetry.md#metrics)).
+- At the default, 128 running dispatches need about 150 MiB. A server whose
+  memory is limited below that should lower `max_dispatches` with it.
 
 ## Multiple servers
 
@@ -500,8 +532,8 @@ service request sent to any server can use a node connected to any other.
 server {
   bind       = "0.0.0.0:4747"
   agent_bind = "0.0.0.0:4748"
-  peer_bind  = "0.0.0.0:4749"
-  join       = ["vagabond-peers.service.consul:4749"]
+  peer_bind  = "0.0.0.0:4752"
+  join       = ["vagabond-peers.service.consul:4752"]
 
   agent_tls {
     cert = "/etc/vagabond/tls/agents.pem"

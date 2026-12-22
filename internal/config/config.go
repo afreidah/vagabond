@@ -82,6 +82,11 @@ const (
 	DefaultProxyBind = "0.0.0.0:4750"
 )
 
+// DefaultMaxDispatches is how many dispatches one server runs at once when
+// max_dispatches is unset. At about a MiB of heap each it fits a server
+// limited to 192 MiB with room to spare.
+const DefaultMaxDispatches = 128
+
 // ServerBlock configures vagabond server. Absent means the defaults. TLS
 // covers the API; AgentTLS covers the agent listener at AgentBind. MaxLogMiB
 // is how much of an execution's output is kept, the end of it, LogRetention
@@ -91,12 +96,15 @@ const (
 // secrets log in. Proxy serves services' requests; without it the server
 // serves none. PeerBind is where other servers connect to this one, and Join
 // lists the other servers to connect to, as host:port. PeerTLS covers both
-// directions. Without PeerBind the server works alone.
+// directions. Without PeerBind the server works alone. MaxDispatches is how
+// many dispatches the server runs at once before it refuses new runs; zero
+// is no limit.
 type ServerBlock struct {
 	Bind               *string       `hcl:"bind,optional"`
 	AgentBind          *string       `hcl:"agent_bind,optional"`
 	PeerBind           *string       `hcl:"peer_bind,optional"`
 	Join               []string      `hcl:"join,optional"`
+	MaxDispatches      *int          `hcl:"max_dispatches,optional"`
 	MaxLogMiB          *int          `hcl:"max_log_mib,optional"`
 	LogRetention       *job.Duration `hcl:"log_retention,optional"`
 	ExecutionRetention *job.Duration `hcl:"execution_retention,optional"`
@@ -154,6 +162,16 @@ func (s *ServerBlock) AgentAddress() string {
 	}
 
 	return *s.AgentBind
+}
+
+// DispatchLimit returns how many dispatches the server runs at once, zero for
+// no limit. A nil block or an unset one is DefaultMaxDispatches.
+func (s *ServerBlock) DispatchLimit() int {
+	if s == nil {
+		return DefaultMaxDispatches
+	}
+
+	return ptr.DerefOr(s.MaxDispatches, DefaultMaxDispatches)
 }
 
 // MaxLogBytes returns how much of an execution's output is kept. A nil block or
@@ -434,8 +452,9 @@ func (f *File) validate() hcl.Diagnostics {
 
 // validate reports server settings that cannot be applied: an agent listener
 // that could not verify agents, a proxy told to verify callers it never asks
-// for a certificate, a ceiling that keeps no output, retentions that do not
-// parse or keep nothing, and a vault block it cannot log in with.
+// for a certificate, a negative dispatch limit, a ceiling that keeps no
+// output, retentions that do not parse or keep nothing, and a vault block it
+// cannot log in with.
 func (s *ServerBlock) validate() hcl.Diagnostics {
 	var diags hcl.Diagnostics
 
@@ -454,6 +473,12 @@ func (s *ServerBlock) validate() hcl.Diagnostics {
 	if s.Proxy != nil && s.Proxy.TLS != nil && s.Proxy.TLS.CA != "" {
 		diags = append(diags, hclx.Error("Unused proxy CA", "The proxy's tls block names a ca, but the "+
 			"proxy asks callers for no certificate: a token service checks a token instead. Remove the ca."))
+	}
+
+	if s.MaxDispatches != nil && *s.MaxDispatches < 0 {
+		diags = append(diags, hclx.Error("Invalid max_dispatches", fmt.Sprintf("The server block sets "+
+			"max_dispatches to %d. It is how many dispatches the server runs at once, or 0 for no "+
+			"limit, so it cannot be negative.", *s.MaxDispatches)))
 	}
 
 	if s.MaxLogMiB != nil && *s.MaxLogMiB < 1 {
@@ -489,7 +514,7 @@ func (s *ServerBlock) validatePeers() hcl.Diagnostics {
 	for _, entry := range s.Join {
 		if _, _, err := net.SplitHostPort(entry); err != nil {
 			diags = append(diags, hclx.Error("Invalid join address", fmt.Sprintf("The server block's join "+
-				"lists %q. Each entry is a peer_bind address as host:port, such as \"10.0.0.2:4749\".", entry)))
+				"lists %q. Each entry is a peer_bind address as host:port, such as \"10.0.0.2:4752\".", entry)))
 		}
 	}
 

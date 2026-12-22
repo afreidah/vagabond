@@ -79,7 +79,7 @@ Fake provider behaviour:
 | `No providers are configured, so there is nothing to run on.` | The configuration declares no `provider` block |
 | `The server needs a store block, or -dev to keep everything in memory.` | `-dev` omitted and no `store` block |
 | `listening for agents on 127.0.0.1:4748: ...` | The agent port is taken |
-| `listening on 127.0.0.1:4747: ...` | The API port is taken |
+| `listening for API requests on 127.0.0.1:4747: ...` | The API port is taken |
 
 Run the commands below in a second terminal.
 

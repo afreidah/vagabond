@@ -68,6 +68,11 @@ it is not counted, and one without reads 0, such as
 |---|---|---|---|
 | `vagabond_build_info` | gauge | `version` | Always 1; the running build |
 | `vagabond_panics_recovered_total` | counter | | Panics recovered without ending the process; the log says where ([Logging](logging.md)) |
+| `vagabond_connections_refused_total` | counter | `listener` | Connections closed as accepted because their client IP already held 100 on that listener, by its setting: `bind`, `agent_bind` or `peer_bind` ([Limits](deployment.md#limits)) |
+
+The server sets the Go memory limit from its host's and cgroups' memory, and
+`go_gc_gomemlimit_bytes` reads it; without one it reads the largest 64-bit
+integer.
 
 ### API
 
@@ -152,7 +157,7 @@ The server's view of its connected agents.
 
 | Name | Type | Labels | Meaning |
 |---|---|---|---|
-| `vagabond_nodes_connected` | gauge | `pool` | Nodes connected, by pool |
+| `vagabond_nodes_connected` | gauge | `pool` | Nodes connected to this server, by pool. Its scrape's `instance` names the server, not the nodes |
 | `vagabond_node_cpu_millicores` | gauge | `node`, `pool`, `kind` | A node's CPU: `capacity`, or `free` after its workloads and reservations. A reservation can take `free` below zero |
 | `vagabond_node_memory_bytes` | gauge | `node`, `pool`, `kind` | A node's memory, the same way |
 | `vagabond_node_workloads` | gauge | `node`, `pool` | Workloads the node last reported holding |
@@ -187,6 +192,9 @@ ahead of time, so none goes stale between scrapes.
 | An agent lost its server | `vagabond_agent_connected == 0` |
 | The store is slow | `histogram_quantile(0.95, sum by (le) (rate(vagabond_store_query_seconds_bucket[5m]))) > 0.5` |
 | A panic was recovered | `increase(vagabond_panics_recovered_total[1h]) > 0` |
+| A server is refusing runs at its `max_dispatches` | `increase(vagabond_http_requests_total{route=~"POST /v1/job(s/run\|/.*/dispatch)",code="503"}[15m]) > 0` |
+| One client is holding 100 connections | `increase(vagabond_connections_refused_total[15m]) > 0` |
+| The heap is near the Go memory limit | `go_memstats_heap_inuse_bytes / (go_gc_gomemlimit_bytes < 1e15) > 0.8` |
 
 ## Traces
 
@@ -280,6 +288,7 @@ a Prometheus data source with the UID `prometheus`, with the scrape job
 chosen from `vagabond_build_info`. Every release publishes it to the
 artifact bucket as `vagabond/grafana/<version>/vagabond.json`
 (`make grafana-publish`), where a deployment reads it back at the version it
-runs. Its rows: overview, dispatches,
-providers and quota, nodes and agents, store, upkeep, API, and the Go
-runtime.
+runs. Its rows: overview; capacity, the running dispatches, refused runs and
+connections, memory and file descriptors of each server; dispatches;
+providers and quota; nodes and agents; services; job plugins; store; upkeep;
+API; and the Go runtime.

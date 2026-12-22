@@ -18,12 +18,15 @@ import (
 	"flag"
 	"fmt"
 	"net"
+	"os"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/posener/complete"
 
+	"github.com/afreidah/vagabond/internal/agent/fingerprint"
 	"github.com/afreidah/vagabond/internal/config"
 	"github.com/afreidah/vagabond/internal/identity"
 	"github.com/afreidah/vagabond/internal/ledger"
@@ -31,6 +34,7 @@ import (
 	"github.com/afreidah/vagabond/internal/registry"
 	"github.com/afreidah/vagabond/internal/render"
 	"github.com/afreidah/vagabond/internal/server"
+	"github.com/afreidah/vagabond/internal/serving"
 	"github.com/afreidah/vagabond/internal/state/memory"
 	"github.com/afreidah/vagabond/internal/state/postgres"
 	"github.com/afreidah/vagabond/internal/submission"
@@ -38,6 +42,11 @@ import (
 	"github.com/afreidah/vagabond/internal/tlsconfig"
 	"github.com/afreidah/vagabond/internal/vault"
 )
+
+// maxConnsPerClient is how many connections one client IP may hold open on
+// the API, agent and peer listeners. The proxy has no limit, since every
+// caller there arrives through the load balancer in front of it.
+const maxConnsPerClient = 100
 
 // -------------------------------------------------------------------------
 // COMMAND
@@ -122,6 +131,8 @@ func (c *ServerCommand) Run(args []string) int {
 
 	defer flush()
 
+	limitMemory()
+
 	// The server fills this as agents connect, and pool providers read it
 	conns := nodes.New(tel)
 
@@ -181,7 +192,7 @@ func (c *ServerCommand) Run(args []string) int {
 
 	c.warnOpenAPI(cfg.Server.Address(), tlsConfig, len(cfg.Tokens) > 0)
 
-	beside, besidePairs, err := besideAPI(ctx, srv, cfg.Server)
+	beside, besidePairs, err := besideAPI(ctx, srv, cfg.Server, tel)
 	if err != nil {
 		return c.Errorf("%s", err)
 	}
@@ -190,7 +201,7 @@ func (c *ServerCommand) Run(args []string) int {
 	pairs := slices.Concat([]*tlsconfig.Pair{apiPair}, besidePairs, pluginPairs)
 	onHangup(ctx, func() { srv.ReloadCertificates(ctx, pairs...) }, pairs...)
 
-	if err := runServer(ctx, srv, cfg.Server.Address(), tlsConfig, beside); err != nil {
+	if err := runServer(ctx, srv, tel, cfg.Server.Address(), tlsConfig, beside); err != nil {
 		return c.Errorf("%s", err)
 	}
 
@@ -217,12 +228,13 @@ func (c *ServerCommand) AutocompleteFlags() complete.Flags {
 	return completeFlags(c.flags(), nil)
 }
 
-// runServer serves the API on addr until ctx ends, with what beside serves,
-// the agents and the proxy, each under what its error is named, and returns
-// once all have stopped. Any stopping on its own stops the rest, so the
-// server never answers while no agent can connect.
+// runServer serves the API on addr, its connections limited and counted in
+// tel, until ctx ends, with what beside serves, the agents and the proxy, each
+// under what its error is named, and returns once all have stopped. Any
+// stopping on its own stops the rest, so the server never answers while no
+// agent can connect.
 func runServer(
-	ctx context.Context, srv *server.Server, addr string, tlsConfig *tls.Config,
+	ctx context.Context, srv *server.Server, tel *telemetry.Telemetry, addr string, tlsConfig *tls.Config,
 	beside map[string]func(context.Context) error,
 ) error {
 	ctx, stop := context.WithCancel(ctx)
@@ -243,7 +255,10 @@ func runServer(
 		}()
 	}
 
-	err := srv.Serve(ctx, addr, tlsConfig)
+	api, err := listenLimited(ctx, tel, addr, "bind", "API requests")
+	if err == nil {
+		err = srv.Serve(ctx, api, tlsConfig)
+	}
 
 	stop()
 
@@ -252,6 +267,21 @@ func runServer(
 	}
 
 	return err
+}
+
+// limitMemory sets the Go memory limit to nine tenths of the memory the
+// server may use, the tightest of the host's and its cgroups' limits, so the
+// garbage collector works harder before the kernel would kill the process.
+// GOMEMLIMIT in the environment wins, and a host it cannot read is left alone.
+// go_gc_gomemlimit_bytes shows the limit.
+func limitMemory() {
+	if _, set := os.LookupEnv("GOMEMLIMIT"); set {
+		return
+	}
+
+	if node, err := fingerprint.Take(os.DirFS("/"), fingerprint.Caps{}); err == nil {
+		debug.SetMemoryLimit((node.Memory << 20) * 9 / 10)
+	}
 }
 
 // -------------------------------------------------------------------------
@@ -317,6 +347,7 @@ func serverOptions(
 		server.WithNodes(conns),
 		server.WithTierMode(cfg.Scheduling.TierMode()),
 		server.WithMaxLogBytes(cfg.Server.MaxLogBytes()),
+		server.WithMaxDispatches(cfg.Server.DispatchLimit()),
 		server.WithRetention(cfg.Server.Retention()),
 		server.WithTokens(tokens...),
 	}, vaultClient, nil
@@ -397,11 +428,12 @@ func storeServer(
 // -------------------------------------------------------------------------
 
 // besideAPI opens the agent listener, the proxy's when there is a proxy block,
-// and the peer listener when peer_bind is set. It returns what runServer
-// serves beside the API, by name, and the Pairs that reload their
-// certificates. If one listener fails, the ones already open are closed.
+// and the peer listener when peer_bind is set, counting refused connections in
+// tel. It returns what runServer serves beside the API, by name, and the Pairs
+// that reload their certificates. If one listener fails, the ones already open
+// are closed.
 func besideAPI(
-	ctx context.Context, srv *server.Server, block *config.ServerBlock,
+	ctx context.Context, srv *server.Server, block *config.ServerBlock, tel *telemetry.Telemetry,
 ) (_ map[string]func(context.Context) error, _ []*tlsconfig.Pair, err error) {
 	if block == nil {
 		block = &config.ServerBlock{}
@@ -417,7 +449,7 @@ func besideAPI(
 		}
 	}()
 
-	agents, agentPair, err := mutualListener(ctx, block.AgentAddress(), block.AgentTLS,
+	agents, agentPair, err := mutualListener(ctx, tel, block.AgentAddress(), block.AgentTLS,
 		"agent_bind", "agent_tls", "agents")
 	if err != nil {
 		return nil, nil, err
@@ -446,7 +478,7 @@ func besideAPI(
 		return beside, pairs, nil
 	}
 
-	peers, peerPairs, err := peering(ctx, srv, block, beside)
+	peers, peerPairs, err := peering(ctx, srv, block, beside, tel)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -456,12 +488,13 @@ func besideAPI(
 	return beside, append(pairs, peerPairs...), nil
 }
 
-// peering opens the peer listener at peer_bind and adds to beside both
-// answering other servers there and joining the servers in join. It returns
-// the listener and the Pairs that reload the listener's certificate and the
-// one presented when dialling.
+// peering opens the peer listener at peer_bind, counting refused connections
+// in tel, and adds to beside both answering other servers there and joining
+// the servers in join. It returns the listener and the Pairs that reload the
+// listener's certificate and the one presented when dialling.
 func peering(
 	ctx context.Context, srv *server.Server, block *config.ServerBlock, beside map[string]func(context.Context) error,
+	tel *telemetry.Telemetry,
 ) (net.Listener, []*tlsconfig.Pair, error) {
 	var (
 		dialTLS  *tls.Config
@@ -475,7 +508,7 @@ func peering(
 		}
 	}
 
-	peers, peerPair, err := mutualListener(ctx, *block.PeerBind, block.PeerTLS,
+	peers, peerPair, err := mutualListener(ctx, tel, *block.PeerBind, block.PeerTLS,
 		"peer_bind", "peer_tls", "other servers")
 	if err != nil {
 		return nil, nil, err
@@ -487,13 +520,14 @@ func peering(
 	return peers, []*tlsconfig.Pair{peerPair, dialPair}, nil
 }
 
-// mutualListener listens on addr. With t it uses mutual TLS, so whoever
-// connects must present a certificate signed by t's CA, and returns the Pair
-// that reloads the listener's certificate. Without t it listens in plain TCP,
-// and only on loopback, since anyone who could connect would be trusted.
-// bindKey, tlsKey and who name the settings and the clients in errors.
+// mutualListener listens on addr as listenLimited does. With t it uses mutual
+// TLS, so whoever connects must present a certificate signed by t's CA, and
+// returns the Pair that reloads the listener's certificate. Without t it
+// listens in plain TCP, and only on loopback, since anyone who could connect
+// would be trusted. bindKey, tlsKey and who name the settings and the clients
+// in errors.
 func mutualListener(
-	ctx context.Context, addr string, t *config.TLSBlock, bindKey, tlsKey, who string,
+	ctx context.Context, tel *telemetry.Telemetry, addr string, t *config.TLSBlock, bindKey, tlsKey, who string,
 ) (net.Listener, *tlsconfig.Pair, error) {
 	var (
 		tlsConfig *tls.Config
@@ -510,13 +544,12 @@ func mutualListener(
 			"to the server block so %s must present a certificate, or bind to 127.0.0.1", bindKey, addr, tlsKey, who)
 	}
 
-	var lc net.ListenConfig
-
-	listener, err := lc.Listen(ctx, "tcp", addr)
+	listener, err := listenLimited(ctx, tel, addr, bindKey, who)
 	if err != nil {
-		return nil, nil, fmt.Errorf("listening for %s on %s: %w", who, addr, err)
+		return nil, nil, err
 	}
 
+	// Limited beneath TLS, so a connection is refused before its handshake
 	if tlsConfig != nil {
 		listener = tls.NewListener(listener, tlsConfig)
 	}
@@ -556,6 +589,20 @@ func proxyListener(
 	}
 
 	return listener, tlsConfig, pair, nil
+}
+
+// listenLimited listens for who on addr, closing each connection from a
+// client IP that already holds maxConnsPerClient, counted in tel under key,
+// the setting addr comes from.
+func listenLimited(ctx context.Context, tel *telemetry.Telemetry, addr, key, who string) (net.Listener, error) {
+	var lc net.ListenConfig
+
+	listener, err := lc.Listen(ctx, "tcp", addr)
+	if err != nil {
+		return nil, fmt.Errorf("listening for %s on %s: %w", who, addr, err)
+	}
+
+	return serving.Limit(listener, maxConnsPerClient, tel.Metrics.ConnectionsRefused.WithLabelValues(key).Inc), nil
 }
 
 // apiTLS is the API's TLS from the server block's tls block, with the Pair

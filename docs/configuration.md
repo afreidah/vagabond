@@ -703,9 +703,10 @@ default.
 server {
   bind       = "0.0.0.0:4747"   # HTTP API
   agent_bind = "0.0.0.0:4748"   # agent connections
-  peer_bind  = "0.0.0.0:4749"   # other servers' connections
-  join       = ["vagabond-peers.service.consul:4749"]
+  peer_bind  = "0.0.0.0:4752"   # other servers' connections
+  join       = ["vagabond-peers.service.consul:4752"]
 
+  max_dispatches      = 128     # dispatches run at once before runs are refused
   max_log_mib         = 16      # output kept per execution, the end of it
   log_retention       = "168h"  # how long after an execution ends
   execution_retention = "720h"  # how long after a dispatch is done
@@ -743,8 +744,9 @@ server {
 |---|---|---|---|---|
 | `bind` | string | no | `127.0.0.1:4747` | `host:port` for the HTTP API |
 | `agent_bind` | string | no | `127.0.0.1:4748` | `host:port` [agents](agent.md) dial |
-| `peer_bind` | string | when `join` is set | none: no peer listener | `host:port` other servers dial; `4749` by convention ([Multiple servers](deployment.md#multiple-servers)) |
+| `peer_bind` | string | when `join` is set | none: no peer listener | `host:port` other servers dial; `4752` by convention ([Multiple servers](deployment.md#multiple-servers)) |
 | `join` | list of strings | no | none: joins no server | Every server's `peer_bind` as `host:port`, this one's included. Host names are looked up again every 10 seconds, so one DNS name can stand for every server |
+| `max_dispatches` | number | no | `128` | How many dispatches this server runs at once; `0` is no limit. At the limit a run or dispatch is answered `503` with `Retry-After: 5`, and `job run` and `job dispatch` send it again. Periodic launches and dispatches claimed from another server are never refused, and count toward it ([Limits](deployment.md#limits)) |
 | `max_log_mib` | number | no | `16` | MiB of each execution's output kept, at least 1. Past it the oldest output is dropped, 256 KiB at a time, so the end is kept. An agent node keeps its own `-max-log-mib`, which should be at least this |
 | `log_retention` | duration | no | `"168h"` | How long output is kept after its execution ends, above zero. Only the output is deleted; the records stay until `execution_retention` ([Garbage collection](background-services.md#garbage-collection)) |
 | `execution_retention` | duration | no | `"720h"` | How long a done dispatch, its executions and any output they still have are kept after the dispatch is done, above zero. A dispatch is done once every execution has ended and released its quota; one still running or releasing is never deleted ([Garbage collection](background-services.md#garbage-collection)) |
@@ -1118,7 +1120,8 @@ Other startup errors:
 |---|---|
 | `No providers are configured, so there is nothing to run on.` | Configuration decoded with zero `provider` blocks |
 | `listening for agents on <addr>: ...` | `agent_bind` in use or not bindable |
-| `listening on <addr>: ...` | `bind` in use or not bindable |
+| `listening for API requests on <addr>: ...` | `bind` in use or not bindable |
+| `listening for other servers on <addr>: ...` | `peer_bind` in use or not bindable |
 | `listening for services' requests on <addr>: ...` | The `proxy` block's `bind` in use or not bindable |
 | `invalid value "x" for flag -log-level: use debug, info, warn or error` | Bad `-log-level` |
 | `Cannot read configuration` | A discovered path that cannot be read |

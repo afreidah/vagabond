@@ -142,12 +142,12 @@ func poll[T any](ctx context.Context, read func(ctx context.Context) (T, error),
 	}
 }
 
-// retrying returns client retrying its reads as followRetries says, warning
-// once for each read the server leaves unanswered.
+// retrying returns client retrying as followRetries says, warning once for
+// each request the server leaves unanswered or refuses as busy.
 func (m *Meta) retrying(client *api.Client) *api.Client {
 	r := followRetries
 	r.Retrying = func() {
-		m.Ui.Warn(fmt.Sprintf("Lost contact with the server at %s, retrying.", client.Address()))
+		m.Ui.Warn(fmt.Sprintf("The server at %s is not answering or is busy, retrying.", client.Address()))
 	}
 
 	return client.Retrying(r)

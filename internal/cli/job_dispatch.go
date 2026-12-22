@@ -73,7 +73,8 @@ func (c *JobDispatchCommand) Run(args []string) int {
 	ctx, stop := interruptible()
 	defer stop()
 
-	started, err := client.Dispatch(ctx, c.namespace, names[0], c.jobMeta)
+	// Sent again while the server refuses it as busy
+	started, err := c.retrying(client).Dispatch(ctx, c.namespace, names[0], c.jobMeta)
 	if err != nil {
 		return c.apiFailure(err)
 	}

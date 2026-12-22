@@ -291,7 +291,7 @@ func TestFollow_RidesOutAnOutage(t *testing.T) {
 
 	code := (&Meta{Ui: ui}).follow(t.Context(), client, &api.DispatchResponse{DispatchID: "d-1", Job: "ci"}, true)
 
-	if code != ExitSuccess || !strings.Contains(ui.ErrorWriter.String(), "Lost contact with the server at http://") {
+	if code != ExitSuccess || !strings.Contains(ui.ErrorWriter.String(), "The server at http://") {
 		t.Errorf("exit %d, stderr:\n%s\nwant success after the notice", code, ui.ErrorWriter.String())
 	}
 }

@@ -181,6 +181,47 @@ func TestRetrying_LeavesAlone(t *testing.T) {
 	}
 }
 
+// A submission the server refused with a 503 and Retry-After did nothing, so
+// it is sent again, body and all. One dropped without an answer may have run,
+// so it is not.
+func TestRetrying_ResendsARefusedSubmission(t *testing.T) {
+	tests := map[string]struct {
+		first  func(t *testing.T, w http.ResponseWriter)
+		served int32
+	}{
+		"refused": {func(_ *testing.T, w http.ResponseWriter) {
+			w.Header().Set("Retry-After", "0")
+			reply(w, http.StatusServiceUnavailable, `{"Error":"busy"}`)
+		}, 2},
+		"dropped": {drop, 1},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			client, served := stub(t, func(n int32, w http.ResponseWriter, r *http.Request) {
+				if n == 1 {
+					tt.first(t, w)
+
+					return
+				}
+
+				if body, _ := io.ReadAll(r.Body); !strings.Contains(string(body), "job {}") {
+					t.Errorf("the resent submission carried %q", body)
+				}
+
+				reply(w, http.StatusOK, `{"DispatchID":"d-1"}`)
+			})
+
+			var retried atomic.Int32
+
+			_, err := client.Retrying(quick(&retried)).Run(t.Context(), "", "job {}", nil)
+			if served.Load() != tt.served || (err == nil) != (tt.served == 2) {
+				t.Errorf("Run() = %v after %d requests, want %d", err, served.Load(), tt.served)
+			}
+		})
+	}
+}
+
 // A retrying client stops once its caller gives up, whether it was waiting
 // to retry or waiting on an answer.
 func TestRetrying_StopsWithTheCaller(t *testing.T) {

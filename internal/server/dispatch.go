@@ -12,6 +12,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 
@@ -258,11 +259,20 @@ func loadVersion(v *jobs.Version, meta map[string]string) (*job.Job, error) {
 	return j, nil
 }
 
+// errBusy refuses a submitted run while the server runs as many dispatches as
+// it is allowed.
+var errBusy = errors.New("the server is running as many dispatches as it allows: retry later")
+
 // launchSubmitted launches the job a submission left, answering with the run
-// and what the job plugins warned of.
+// and what the job plugins warned of. A server at its dispatch limit refuses
+// with a 503, which a client retries.
 func (s *Server) launchSubmitted(
 	ctx context.Context, origin dispatch.Origin, res *submission.Result,
 ) (api.DispatchResponse, error) {
+	if s.maxDispatches > 0 && len(s.runningIDs()) >= s.maxDispatches {
+		return api.DispatchResponse{}, refuse(http.StatusServiceUnavailable, errBusy)
+	}
+
 	resp, err := s.launch(ctx, origin, res.Job)
 	resp.Warnings = res.Warnings
 

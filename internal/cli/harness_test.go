@@ -124,7 +124,7 @@ func listen(t *testing.T, srv *server.Server, tlsConfig *tls.Config) (string, fu
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 
-	go func() { done <- srv.ServeListener(ctx, listener, tlsConfig) }()
+	go func() { done <- srv.Serve(ctx, listener, tlsConfig) }()
 
 	stop := sync.OnceFunc(func() {
 		cancel()

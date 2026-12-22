@@ -38,6 +38,8 @@ type Metrics struct {
 	Nodes      nodeMetrics
 	Agent      agentMetrics
 	Panics     prometheus.Counter
+
+	ConnectionsRefused *prometheus.CounterVec
 }
 
 // newMetrics registers every family on reg, with the Go runtime's and the
@@ -60,6 +62,9 @@ func newMetrics(reg *prometheus.Registry) *Metrics {
 		Nodes:      newNodeMetrics(f),
 		Agent:      newAgentMetrics(f),
 		Panics:     f.counter("vagabond_panics_recovered_total", "Panics recovered without ending the process."),
+
+		ConnectionsRefused: f.counterVec("vagabond_connections_refused_total",
+			"Connections closed as accepted because their client IP held too many, by listener setting.", "listener"),
 	}
 }
 
