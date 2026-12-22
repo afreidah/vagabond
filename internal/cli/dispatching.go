@@ -101,9 +101,12 @@ func (m *Meta) follow(ctx context.Context, client *api.Client, started *api.Disp
 	f := m.newFollower(client, noLogs)
 	reads := m.retrying(client)
 
+	changed := watchChanges(ctx, client, started.Namespace, started.Job, started.DispatchID)
+	defer changed.close()
+
 	var last *api.Dispatch
 
-	err := poll(ctx, func(ctx context.Context) (*api.Dispatch, error) {
+	err := poll(ctx, changed, func(ctx context.Context) (*api.Dispatch, error) {
 		return reads.DispatchStatus(ctx, started.DispatchID)
 	}, func(d *api.Dispatch) bool {
 		last = d
@@ -122,10 +125,11 @@ func (m *Meta) follow(ctx context.Context, client *api.Client, started *api.Disp
 	return f.finished(last)
 }
 
-// poll reads a run every pollInterval, handing each read to step until step
-// reports it over. A read that fails, after the client's own retries, ends it
-// with that error; an interrupt ends it with context.Canceled.
-func poll[T any](ctx context.Context, read func(ctx context.Context) (T, error), step func(T) bool) error {
+// poll reads a run and hands each read to step, until step reports the run
+// over. Between reads it waits for changed to say the run may have changed. A
+// read that fails, after the client's own retries, ends it with that error;
+// an interrupt ends it with context.Canceled.
+func poll[T any](ctx context.Context, changed *changes, read func(ctx context.Context) (T, error), step func(T) bool) error {
 	for {
 		got, err := read(ctx)
 		if err != nil {
@@ -136,9 +140,60 @@ func poll[T any](ctx context.Context, read func(ctx context.Context) (T, error),
 			return nil
 		}
 
-		if err := backoff.Sleep(ctx, pollInterval); err != nil {
+		if err := changed.wait(ctx); err != nil {
 			return err
 		}
+	}
+}
+
+// changes tells a follow when the run it follows may have changed, so the
+// follow reads the run again only then. It listens to the event stream of the
+// run's job and picks out the events about the run: those whose key is the
+// run's ID, or whose dispatch is. When the stream can't be opened, or breaks,
+// it falls back to waiting pollInterval between reads.
+type changes struct {
+	stream *api.EventStream
+	id     string
+}
+
+// watchChanges opens the event stream of job in namespace, for a follow of the
+// dispatch or execution id. Once it returns the stream is open, so a read
+// made afterwards misses no change.
+func watchChanges(ctx context.Context, client *api.Client, namespace, job, id string) *changes {
+	stream, err := client.OpenEvents(ctx, namespace, api.EventFilter{Job: job, Index: -1})
+	if err != nil {
+		return &changes{id: id}
+	}
+
+	return &changes{stream: stream, id: id}
+}
+
+// wait returns once an event about the run arrives, or after pollInterval
+// when there is no stream to listen to. It returns ctx's error once ctx ends.
+func (c *changes) wait(ctx context.Context) error {
+	for c.stream != nil {
+		e, err := c.stream.Next()
+
+		// A broken stream, or one the server ended, leaves the rest of the follow on the timer
+		if err != nil {
+			c.close()
+			c.stream = nil
+
+			break
+		}
+
+		if e.Key == c.id || e.DispatchID == c.id {
+			return nil
+		}
+	}
+
+	return backoff.Sleep(ctx, pollInterval)
+}
+
+// close ends the stream, if one is open.
+func (c *changes) close() {
+	if c.stream != nil {
+		_ = c.stream.Close()
 	}
 }
 

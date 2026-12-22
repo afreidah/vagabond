@@ -517,7 +517,7 @@ waiting out a retry's backoff stops too. Both act on the dispatch alike:
 |---|---|---|
 | Terminal | Nothing | The record |
 | Its dispatch is held by this server, started or resumed here | The whole dispatch is cancelled at once | The record as read before cancelling |
-| Otherwise | A cancel is requested on the dispatch (`cancel_requested_at`; the first request's time is kept). The server holding it sees the request at its next lease renewal, within 20s, and cancels the dispatch. A dispatch no server holds is cancelled by the server that claims it, right after the claim | The record as read, unchanged |
+| Otherwise | A cancel is requested on the dispatch (`cancel_requested_at`; the first request's time is kept), and a `stopping` dispatch event is written. The server holding it hears the event, renews its lease at once, finds the request and cancels the dispatch. If that notice was lost, it finds the request at its next lease renewal, within 20s. A dispatch no server holds is cancelled by the server that claims it, right after the claim | The record as read, unchanged |
 
 Only the server holding the dispatch calls the provider. A request that cannot
 be recorded fails: 503 while the store is unreachable.

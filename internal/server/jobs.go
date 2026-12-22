@@ -43,8 +43,6 @@ func (s *Server) registerJob(r *http.Request) (any, error) {
 		return nil, err
 	}
 
-	s.jobsChanged()
-
 	resp := api.RegisterResponse{Namespace: ns, Name: j.Name, Version: version, Changed: changed, Warnings: res.Warnings}
 
 	// The next launch counts from the last launch the store kept for the job
@@ -178,8 +176,6 @@ func (s *Server) stopJob(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-
-	s.jobsChanged()
 
 	return jobOf(j), nil
 }

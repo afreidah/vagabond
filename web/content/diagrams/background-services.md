@@ -28,6 +28,8 @@ window.vagabondDiagram = {
     '    ROUTES[Routes<br>refresh 2s]:::background',
     '    HEALTH[Store<br>health]:::filter',
     '    FOLLOW[Output<br>follow]:::process',
+    '    EVSTREAM[Event<br>stream]:::process',
+    '    BROKER[Event<br>broker]:::process',
     '    CAPTURE[Output<br>capture]:::process',
     '    DISPATCH[Dispatch<br>run]:::process',
     '    LEASE[Lease<br>renewal 20s]:::process',
@@ -39,7 +41,7 @@ window.vagabondDiagram = {
     '    STORE[(Store)]:::storage',
     '    LISTENER[Agent<br>listener]:::process',
     '    PEERL[Peer<br>listener]:::process',
-    '    JOIN[Joining peers:<br>lookup 10s, nodes 1s]:::background',
+    '    JOIN[Joining peers:<br>lookup 10s, one stream each]:::background',
     '    PEERSRV([Joined<br>servers]):::entry',
     '    NODES[(Connected<br>nodes)]:::storage',
     '    AGENT([vagabond<br>agent]):::entry',
@@ -68,11 +70,15 @@ window.vagabondDiagram = {
     '    API --> DISPATCH',
     '    API --> HEALTH',
     '    API --> FOLLOW',
+    '    API --> EVSTREAM',
     '    API -->|cancel, disable, enable| STORE',
     '    CLAIM -->|resume| DISPATCH',
     '    LAUNCH -->|start| DISPATCH',
-    '    API -->|register, stop: wake| LAUNCH',
-    '    API -->|register, stop: wake| DEPLOY',
+    '    STORE -->|"each change this server<br>committed"| BROKER',
+    '    BROKER -->|job events: wake| LAUNCH',
+    '    BROKER -->|job events: wake| DEPLOY',
+    '    BROKER -->|stop events: renew now| LEASE',
+    '    BROKER -->|wake| EVSTREAM',
     '    API -->|system gc| GC',
     '    CALLER --> PROXYL',
     '    PROXYL --> ROUTES',
@@ -101,11 +107,14 @@ window.vagabondDiagram = {
     '    LEASE --> STORE',
     '    HEALTH --> STORE',
     '    FOLLOW --> STORE',
+    '    EVSTREAM --> STORE',
     '    LISTENER --> NODES',
-    '    PEERSRV -->|Nodes, Reserve, relays| PEERL',
+    '    PEERSRV -->|Watch, Reserve, relays| PEERL',
     '    PEERL -->|its own nodes| NODES',
-    '    JOIN -->|dials, pulls| PEERSRV',
+    '    BROKER -->|events saved here| PEERL',
+    '    JOIN -->|dials, watches| PEERSRV',
     '    JOIN -->|their nodes| NODES',
+    '    JOIN -->|their events| BROKER',
     '    POOLRES --> NODES',
     '    DEPLOY -->|deployments| STORE',
     '    DEPLOY -->|Deploy, Undeploy| PROVIDERS',
@@ -141,7 +150,7 @@ window.vagabondDiagram = {
     API: {
       title: 'HTTP API',
       badge: 'entry', badgeText: 'per request',
-      body: '<p>Requests start the per-dispatch and per-request goroutines: <code>POST /v1/jobs/run</code> and <code>POST /v1/job/{name}/dispatch</code> start a dispatch, <code>GET /v1/health</code> pings the store (<code>GET /v1/health/live</code> does not), and <code>GET /v1/execution/{id}/logs?follow=true</code> opens a live output stream.</p><p><code>DELETE /v1/execution/{id}</code> cancels a dispatch this server runs at once. For one held elsewhere it writes <code>cancel_requested_at</code> on the dispatch, keeping the first request&rsquo;s time, and returns the execution as it stands; the owner sees the request at its next lease renewal.</p><p><code>POST /v1/system/gc</code> runs garbage collection at once and answers with what it deleted. A register (<code>POST /v1/jobs</code>) or stop (<code>DELETE /v1/job/{name}</code>) wakes the periodic launches and the deploy pass on this server; a wake already pending covers it.</p><p>On SIGINT or SIGTERM in-flight requests get 10s and every live stream ends at once. Running dispatches are not cancelled.</p><p><a href="../architecture/">Architecture diagram &rarr;</a></p>'
+      body: '<p>Requests start the per-dispatch and per-request goroutines: <code>POST /v1/jobs/run</code> and <code>POST /v1/job/{name}/dispatch</code> start a dispatch, <code>GET /v1/health</code> pings the store (<code>GET /v1/health/live</code> does not), and <code>GET /v1/execution/{id}/logs?follow=true</code> opens a live output stream.</p><p><code>DELETE /v1/execution/{id}</code> cancels a dispatch this server runs at once. For one held elsewhere it writes <code>cancel_requested_at</code> on the dispatch, keeping the first request&rsquo;s time, writes a <code>stopping</code> dispatch event, and returns the execution as it stands; the owner hears the event and renews its lease at once, which reports the request, or finds it at its next renewal if the notice was lost.</p><p><code>POST /v1/system/gc</code> runs garbage collection at once and answers with what it deleted. <code>GET /v1/event/stream</code> opens an event stream. A register (<code>POST /v1/jobs</code>) or stop (<code>DELETE /v1/job/{name}</code>) writes a job event, which wakes the periodic launches and the deploy pass on every joined server through the event broker; a wake already pending covers it.</p><p>On SIGINT or SIGTERM in-flight requests get 10s and every live stream ends at once. Running dispatches are not cancelled.</p><p><a href="../architecture/">Architecture diagram &rarr;</a></p>'
     },
     CAPS: {
       title: 'Capability refresh',
@@ -171,12 +180,12 @@ window.vagabondDiagram = {
     LAUNCH: {
       title: 'Periodic launches',
       badge: 'background', badgeText: 'at each launch, 1 min at most',
-      body: '<p><code>Server.launchPass</code> reads every job with a schedule that is not stopped, through <code>PeriodicJobs</code>, and launches each whose next match after its last launch has come. Several missed matches make one launch.</p><p><b>At startup:</b> at once, without holding up serving. Each pass returns when the next should run: the earliest next launch, a minute away at most, so a job registered through another server is seen within a minute. A register or stop on this server wakes it at once.</p><p>Each launch is claimed with <code>ClaimLaunch</code>, one <code>UPDATE</code> that moves the job&rsquo;s <code>periodic_launches.launched_at</code> from the value read to now while the job is at the version read and not stopped. Only the server whose claim changed the row goes on, so the launch is made once however many servers run the loop. With <code>prohibit_overlap</code> it then asks <code>RunningDispatch</code> and skips the launch, still counted as made, while a dispatch of the job runs. Otherwise it loads the claimed version with no metadata and starts it through <code>Server.launch</code>, as <code>job dispatch</code> does.</p><p>One job failing does not hold up the others, and a failed launch waits for the job&rsquo;s next match.</p><p class="dg-metric">Logs: info <code>periodic launch</code> with <code>dispatch_id</code>; info <code>periodic launch skipped</code>; warn <code>upkeep task failed</code> with <code>task</code> <code>launching periodic jobs</code></p><p><a href="../../docs/background-services/#periodic-launches">Periodic launches &rarr;</a></p>'
+      body: '<p><code>Server.launchPass</code> reads every job with a schedule that is not stopped, through <code>PeriodicJobs</code>, and launches each whose next match after its last launch has come. Several missed matches make one launch.</p><p><b>At startup:</b> at once, without holding up serving. Each pass returns when the next should run: the earliest next launch, a minute away at most, so a job registered through a server this one hasn&rsquo;t joined is seen within a minute. The event broker wakes it at once on a register or stop on this server or a joined one.</p><p>Each launch is claimed with <code>ClaimLaunch</code>, one <code>UPDATE</code> that moves the job&rsquo;s <code>periodic_launches.launched_at</code> from the value read to now while the job is at the version read and not stopped. Only the server whose claim changed the row goes on, so the launch is made once however many servers run the loop. With <code>prohibit_overlap</code> it then asks <code>RunningDispatch</code> and skips the launch, still counted as made, while a dispatch of the job runs. Otherwise it loads the claimed version with no metadata and starts it through <code>Server.launch</code>, as <code>job dispatch</code> does.</p><p>One job failing does not hold up the others, and a failed launch waits for the job&rsquo;s next match.</p><p class="dg-metric">Logs: info <code>periodic launch</code> with <code>dispatch_id</code>; info <code>periodic launch skipped</code>; warn <code>upkeep task failed</code> with <code>task</code> <code>launching periodic jobs</code></p><p><a href="../../docs/background-services/#periodic-launches">Periodic launches &rarr;</a></p>'
     },
     DEPLOY: {
       title: 'Deploy pass',
       badge: 'background', badgeText: 'every 5 s, and on register or stop',
-      body: '<p><code>Server.deployPass</code> (<code>internal/server/deploy.go</code>) reads every service job not stopped, through <code>ServiceJobs</code>, and every deployment, then brings each service&rsquo;s deployments in line with its current version. That version is planned as a run would be, and gets a deployment on each provider in <code>Plan.Deployable</code>: every admitted provider, then those rejected only for reasons that may clear, such as <code>quota-exhausted</code>, <code>provider-disabled</code> or <code>provider-unhealthy</code>.</p><p><b>At startup:</b> at once, beside serving.<br><b>Also:</b> at once after a register or stop on this server.</p><p>Each deployment is moved on a step: <code>deploying</code> asks the provider (<code>Deployment</code>) and deploys when it holds nothing under the ID, then records <code>ready</code> or <code>failed</code>, and <code>failed</code> with the error when the provider refuses the deploy; one not ready within 10 minutes fails with <code>not ready after 10m0s</code>; a failed one is deployed again after 5 minutes. An older version that is ready keeps serving until the current one is ready on the same provider. One no longer wanted is marked <code>removing</code>, undeployed and its record deleted. One on a provider the configuration no longer names is deleted, and what it deployed is left on the platform.</p><p>Creating returns the record another server made first, and every state change is conditional on the state read, so servers running the pass at once never duplicate a deployment. One deployment failing does not hold up the others.</p><p class="dg-metric">Logs: info <code>deploying service</code>; info <code>service deployment ready</code> with <code>endpoint</code>; warn <code>service deployment failed</code> with <code>detail</code>; info <code>removed service deployment</code>; warn <code>deleting a deployment on a provider no longer configured; anything it deployed is left on the platform</code>; warn <code>upkeep task failed</code> with <code>task</code> <code>deploying services</code></p><p><a href="../services/">Services diagram &rarr;</a></p>'
+      body: '<p><code>Server.deployPass</code> (<code>internal/server/deploy.go</code>) reads every service job not stopped, through <code>ServiceJobs</code>, and every deployment, then brings each service&rsquo;s deployments in line with its current version. That version is planned as a run would be, and gets a deployment on each provider in <code>Plan.Deployable</code>: every admitted provider, then those rejected only for reasons that may clear, such as <code>quota-exhausted</code>, <code>provider-disabled</code> or <code>provider-unhealthy</code>.</p><p><b>At startup:</b> at once, beside serving.<br><b>Also:</b> at once when the event broker hears of a register or stop on this server or a joined one. The 5s pass stays, since it also asks providers whether their deployments are ready.</p><p>Each deployment is moved on a step: <code>deploying</code> asks the provider (<code>Deployment</code>) and deploys when it holds nothing under the ID, then records <code>ready</code> or <code>failed</code>, and <code>failed</code> with the error when the provider refuses the deploy; one not ready within 10 minutes fails with <code>not ready after 10m0s</code>; a failed one is deployed again after 5 minutes. An older version that is ready keeps serving until the current one is ready on the same provider. One no longer wanted is marked <code>removing</code>, undeployed and its record deleted. One on a provider the configuration no longer names is deleted, and what it deployed is left on the platform.</p><p>Creating returns the record another server made first, and every state change is conditional on the state read, so servers running the pass at once never duplicate a deployment. One deployment failing does not hold up the others.</p><p class="dg-metric">Logs: info <code>deploying service</code>; info <code>service deployment ready</code> with <code>endpoint</code>; warn <code>service deployment failed</code> with <code>detail</code>; info <code>removed service deployment</code>; warn <code>deleting a deployment on a provider no longer configured; anything it deployed is left on the platform</code>; warn <code>upkeep task failed</code> with <code>task</code> <code>deploying services</code></p><p><a href="../services/">Services diagram &rarr;</a></p>'
     },
     CLAIM: {
       title: 'Dispatch claim',
@@ -186,12 +195,12 @@ window.vagabondDiagram = {
     DISPATCH: {
       title: 'Dispatch run',
       badge: 'process', badgeText: 'per dispatch',
-      body: '<p>One goroutine per dispatch started through <code>POST /v1/jobs/run</code> or <code>POST /v1/job/{name}/dispatch</code>, started by a periodic launch, or resumed by a claim. Runs the job&rsquo;s tasks in order, starting an execution runner for each attempt and waiting for its first answer, and records how the dispatch ended: <code>succeeded</code>, <code>failed</code> or <code>unanswered</code>. It then waits for every runner to finish through release and records the dispatch done (<code>done_at</code>), which ends the lease.</p><p>Runs on a context detached from the request, so the request returns the dispatch ID at once. Cancelled by <code>DELETE /v1/execution/{id}</code> on one of its executions: at once on this server, or through a cancel request seen at the next lease renewal. Shutdown does not stop it; the process exit does, and the dispatch is resumed once its lease lapses.</p><p>Retry submissions wait <code>backoff.initial</code> (default 5s) doubling to <code>backoff.max</code> (default 30s). A resumed dispatch follows only the executions already created: the job file is not stored, so tasks not yet reached are not run.</p><p class="dg-metric">Logs: info <code>dispatch started</code>; once the dispatch is done, info <code>dispatch finished</code> with <code>tasks</code> and <code>succeeded</code>, or warn <code>dispatch finished without an answer</code> with <code>tasks</code> and <code>error</code></p><p>A panic in it ends the dispatch <code>unanswered</code> with the panic as its error, logged as <code>recovered a panic</code> with the stack. A dispatch claimed past 5 resumes is ended without running anything.</p><p><a href="../task-path/">Task path diagram &rarr;</a> &middot; <a href="../execution-states/">Execution states diagram &rarr;</a> &middot; <a href="../../docs/dispatch/#panics">Panics &rarr;</a></p>'
+      body: '<p>One goroutine per dispatch started through <code>POST /v1/jobs/run</code> or <code>POST /v1/job/{name}/dispatch</code>, started by a periodic launch, or resumed by a claim. Runs the job&rsquo;s tasks in order, starting an execution runner for each attempt and waiting for its first answer, and records how the dispatch ended: <code>succeeded</code>, <code>failed</code> or <code>unanswered</code>. It then waits for every runner to finish through release and records the dispatch done (<code>done_at</code>), which ends the lease.</p><p>Runs on a context detached from the request, so the request returns the dispatch ID at once. Cancelled by <code>DELETE /v1/execution/{id}</code> on one of its executions: at once on this server, or through a cancel request its lease renewal reports, at once on the request&rsquo;s <code>stopping</code> event. Shutdown does not stop it; the process exit does, and the dispatch is resumed once its lease lapses.</p><p>Retry submissions wait <code>backoff.initial</code> (default 5s) doubling to <code>backoff.max</code> (default 30s). A resumed dispatch follows only the executions already created: the job file is not stored, so tasks not yet reached are not run.</p><p class="dg-metric">Logs: info <code>dispatch started</code>; once the dispatch is done, info <code>dispatch finished</code> with <code>tasks</code> and <code>succeeded</code>, or warn <code>dispatch finished without an answer</code> with <code>tasks</code> and <code>error</code></p><p>A panic in it ends the dispatch <code>unanswered</code> with the panic as its error, logged as <code>recovered a panic</code> with the stack. A dispatch claimed past 5 resumes is ended without running anything.</p><p><a href="../task-path/">Task path diagram &rarr;</a> &middot; <a href="../execution-states/">Execution states diagram &rarr;</a> &middot; <a href="../../docs/dispatch/#panics">Panics &rarr;</a></p>'
     },
     LEASE: {
       title: 'Lease renewal',
       badge: 'process', badgeText: 'every 20 s per dispatch',
-      body: '<p>One goroutine per held dispatch, started or claimed, extending its lease to 60s from each renewal through <code>RenewDispatch</code>. The first renewal is 20s after the lease is taken, and each write has a 10s timeout. A renewal applies only while the owner and epoch match and the dispatch is not done, and returns any cancel requested for it.</p><p>A cancel request stops every runner under the lease, each cancelling its execution, and the dispatch starts no further task. A refused renewal means another server claimed the dispatch: the lease is lost, every runner stops without cancelling or releasing its execution (<code>ErrLeaseLost</code>), and the dispatch writes no ending. Any other failure waits for the next tick: two renewals can fail before the lease lapses.</p><p>Runs on a context detached from the dispatch, so a cancelled dispatch keeps its lease until its executions are released. Stops once the dispatch is recorded done or the lease is lost. A panic in it loses the lease.</p><p class="dg-metric">Logs: none, but <code>recovered a panic</code> for a panic</p><p><a href="../../docs/dispatch/#leases">Leases &rarr;</a></p>'
+      body: '<p>One goroutine per held dispatch, started or claimed, extending its lease to 60s from each renewal through <code>RenewDispatch</code>. The first renewal is 20s after the lease is taken, and each write has a 10s timeout. A renewal applies only while the owner and epoch match and the dispatch is not done, and returns any cancel requested for it. The dispatch&rsquo;s <code>stopping</code> event, written when someone asks to stop it through any joined server, renews at once, so the cancel is acted on without waiting for the next tick.</p><p>A cancel request stops every runner under the lease, each cancelling its execution, and the dispatch starts no further task. A refused renewal means another server claimed the dispatch: the lease is lost, every runner stops without cancelling or releasing its execution (<code>ErrLeaseLost</code>), and the dispatch writes no ending. Any other failure waits for the next tick: two renewals can fail before the lease lapses.</p><p>Runs on a context detached from the dispatch, so a cancelled dispatch keeps its lease until its executions are released. Stops once the dispatch is recorded done or the lease is lost. A panic in it loses the lease.</p><p class="dg-metric">Logs: none, but <code>recovered a panic</code> for a panic</p><p><a href="../../docs/dispatch/#leases">Leases &rarr;</a></p>'
     },
     RUNNER: {
       title: 'Execution runner',
@@ -232,6 +241,16 @@ window.vagabondDiagram = {
       title: 'Output follow',
       badge: 'process', badgeText: 'per request',
       body: '<p><code>Server.sendLogs</code>, one per open <code>?follow=true</code> request, on whichever server it reaches. Sends the execution&rsquo;s stored output from <code>offset</code>, then reads the record and the store again every 1s and sends what was stored since, flushing every write. It never reaches the provider.</p><p>It ends after a read made once the record was terminal, which the runner writes only after the last of the output; at once when the client goes or shutdown begins. A record that cannot be read is tried again.</p><p class="dg-metric">Logs: warn <code>reading stored output ended early</code> when a read fails after the body began</p><p><a href="../live-output/">Live output diagram &rarr;</a></p>'
+    },
+    EVSTREAM: {
+      title: 'Event stream',
+      badge: 'process', badgeText: 'per request',
+      body: '<p><code>Server.sendEvents</code>, one per open <code>GET /v1/event/stream</code>, on whichever server it reaches. It starts listening to the event broker before its first read of the <code>events</code> table, so nothing written between the two is missed, then reads the table again, up to 1000 events at a time, each time the broker hears of an event it picks. <code>job run</code>, <code>job dispatch</code> and <code>execution logs -f</code> follow a run this way.</p><p>With nothing heard for 10s it reads anyway, in case a notice was lost, and sends <code>{}</code> if it has sent nothing for 10s. A read that fails is tried again at the next notice or 10s later. It ends when the client goes, when shutdown begins, or when the events after its index were collected.</p><p><a href="../../docs/api/#stream-events">Stream events &rarr;</a></p>'
+    },
+    BROKER: {
+      title: 'Event broker',
+      badge: 'process', badgeText: 'in memory',
+      body: '<p><code>events.Broker</code> (<code>internal/events/broker.go</code>), held by the store. Once a write that changes a job, dispatch, execution or deployment commits, the store hands its event to the broker, which wakes every waiter on this server that picked such an event and hands the event to the peer listener for every joined server. Events joined servers send in wake this server&rsquo;s waiters and are not sent on again.</p><p>Waiters: event streams, periodic launches and the deploy pass on job events, and a held lease on its dispatch&rsquo;s <code>stopping</code> event. A waiter re-reads the store when woken, and also reads on its own timer, so a lost or merged wake-up only costs time.</p><p><a href="../../docs/deployment/#joining">Joining &rarr;</a></p>'
     },
     CAPTURE: {
       title: 'Output capture',
@@ -301,12 +320,12 @@ window.vagabondDiagram = {
     PEERL: {
       title: 'Peer listener',
       badge: 'process', badgeText: 'with peer_bind',
-      body: '<p><code>Server.ServePeers</code> runs <code>nodes.Conns.ServePeers</code> (<code>internal/nodes/peers.go</code>), which accepts other servers&rsquo; sessions on <code>peer_bind</code> the way the agent listener accepts agents: mutual TLS with <code>peer_tls</code> beyond loopback, a 10s handshake, yamux, failed accepts retried 5ms doubling to 1s.</p><p>On each session it answers <code>Peer.Nodes</code>, listing this server&rsquo;s nodes with the room free on each, <code>Reserve</code>, holding room under the same lock its own placements take, and <code>Unreserve</code>. A stream naming one of its nodes is joined to a stream on that node&rsquo;s session.</p><p class="dg-metric">Logs: info <code>serving peers</code>; warn <code>peer connection failed</code>; warn <code>accepting peer connections failed, retrying</code></p><p><a href="../../docs/background-services/#peer-listener">Peer listener &rarr;</a></p>'
+      body: '<p><code>Server.ServePeers</code> runs <code>nodes.Conns.ServePeers</code> (<code>internal/nodes/peers.go</code>), which accepts other servers&rsquo; sessions on <code>peer_bind</code> the way the agent listener accepts agents: mutual TLS with <code>peer_tls</code> beyond loopback, a 10s handshake, yamux, failed accepts retried 5ms doubling to 1s.</p><p>On each session it answers <code>Peer.Watch</code>, a stream of this server&rsquo;s nodes with the room free on each, sent again whenever a node connects or leaves or room is reserved or released, and between them each event this server saves; <code>Reserve</code>, holding room under the same lock its own placements take; and <code>Unreserve</code>. A caller 1024 events behind has its stream ended with <code>ResourceExhausted</code>. A stream naming one of its nodes is joined to a stream on that node&rsquo;s session.</p><p class="dg-metric">Logs: info <code>serving peers</code>; warn <code>peer connection failed</code>; warn <code>accepting peer connections failed, retrying</code></p><p><a href="../../docs/background-services/#peer-listener">Peer listener &rarr;</a></p>'
     },
     JOIN: {
       title: 'Joining peers',
-      badge: 'background', badgeText: '10s and 1s',
-      body: '<p><code>Server.Join</code> runs <code>nodes.Conns.Join</code>: every 10s it looks up each <code>join</code> host and dials each address not yet dialled, one goroutine per peer. A peer that answers with this server&rsquo;s own name is never dialled again.</p><p>Each goroutine asks its peer for its nodes every second, with a 5s timeout, and replaces what that peer listed before. A failed call forgets the peer and its nodes; its address is dialled again at the next lookup.</p><p class="dg-metric">Logs: info <code>joined a peer</code> with <code>peer_addr</code> and <code>peer_name</code>; warn <code>looking up a peer failed</code>, <code>connecting to a peer failed</code>, <code>lost a peer</code>, <code>relaying to a peer&rsquo;s node failed</code></p><p><a href="../../docs/background-services/#joining-peers">Joining peers &rarr;</a></p>'
+      badge: 'background', badgeText: 'lookup 10s',
+      body: '<p><code>Server.Join</code> runs <code>nodes.Conns.Join</code>: every 10s it looks up each <code>join</code> host and dials each address not yet dialled, one goroutine per peer. A peer that answers with this server&rsquo;s own name is never dialled again.</p><p>Each goroutine opens its peer&rsquo;s <code>Watch</code> stream. Each node list replaces what that peer listed before, and each event goes to this server&rsquo;s event broker, which wakes its waiters without sending the event on. A broken stream, or a session whose yamux keepalive fails, within about 30s of the peer going away, forgets the peer and its nodes; its address is dialled again at the next lookup.</p><p class="dg-metric">Logs: info <code>joined a peer</code> with <code>peer_addr</code> and <code>peer_name</code>; warn <code>looking up a peer failed</code>, <code>connecting to a peer failed</code>, <code>lost a peer</code>, <code>relaying to a peer&rsquo;s node failed</code></p><p><a href="../../docs/background-services/#joining-peers">Joining peers &rarr;</a></p>'
     },
     PEERSRV: {
       title: 'Joined servers',
@@ -348,21 +367,22 @@ window.vagabondDiagram = {
 | Reservation reaper | Server | 5m | Yes, before serving | `Dispatcher.Reap` |
 | Dispatch claim | Server | 30s | Yes, before serving | `Server.claim` |
 | Garbage collection | Server | 1h, and on `POST /v1/system/gc` | No | `Server.collect` |
-| Periodic launches | Server | At the next launch, 1m at most, and after each register or stop | Yes, beside serving | `Server.launchPass` |
-| Deploy pass | Server | 5s, and after each register or stop | Yes, beside serving | `Server.deployPass` |
+| Periodic launches | Server | At the next launch, 1m at most, and after each register or stop on any joined server | Yes, beside serving | `Server.launchPass` |
+| Deploy pass | Server | 5s, and after each register or stop on any joined server | Yes, beside serving | `Server.deployPass` |
 | Signing key refresh | Server | 10m, with a `vault` block | Yes, before serving | `Keyring.Refresh` |
 | Routes refresh | Server | 2s, with a `proxy` block | Yes, before the proxy serves | `Proxy.Refresh` |
 | Certificate reload | Server | On SIGHUP, with a `tls`, `agent_tls`, `peer_tls` or proxy `tls` block | No | `Server.ReloadCertificates` |
 | Dispatch run | Server | Per dispatch | | `Dispatcher.Run`, `Dispatcher.Resume` |
 | Execution runner | Server | Per execution, `Status` every 2s to 15s | | `runner.run` |
-| Lease renewal | Server | 20s per dispatch, until it is done | | `Dispatcher.hold` |
+| Lease renewal | Server | 20s per dispatch, and at once on its `stopping` event, until it is done | | `Dispatcher.hold` |
 | Agent listener | Server | Long-running | Yes | `Server.ServeAgents`, `Conns.Serve` |
 | Peer listener | Server | Long-running, with `peer_bind` | Yes | `Server.ServePeers`, `Conns.ServePeers` |
-| Joining peers | Server | Lookup every 10s; each peer's nodes every 1s | Yes | `Server.Join`, `Conns.Join` |
+| Joining peers | Server | Lookup every 10s; one `Watch` stream per peer | Yes | `Server.Join`, `Conns.Join` |
 | Proxy listener | Server | Long-running, with a `proxy` block | Yes | `Server.ServeProxy` |
 | Instance start | Server | Per start, checked every 250ms, 2m at most | | `router.startInstance` |
 | Output capture | Server | Per running execution, storing every 1s | For a claimed dispatch's running executions | `capture.run` |
 | Output follow | Server | Per request, record and output read every 1s | | `Server.sendLogs` |
+| Event stream | Server | Per request, read on each event it picks, and every 10s | | `Server.sendEvents` |
 | Server connection | Agent | Backoff 1s to 30s | Yes | `Agent.Run` |
 | Workload report | Agent | 10s, and on every change | On connecting | `Agent.connect` |
 | Idle stop | Agent | Before each workload report, while connected | No | `Agent.stopIdle` |

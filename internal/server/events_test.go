@@ -27,6 +27,7 @@ import (
 	"github.com/afreidah/vagabond/internal/api"
 	"github.com/afreidah/vagabond/internal/events"
 	"github.com/afreidah/vagabond/internal/execution"
+	"github.com/afreidah/vagabond/internal/state/memory"
 )
 
 // -------------------------------------------------------------------------
@@ -68,12 +69,16 @@ func nextEvent(t *testing.T, r *bufio.Reader) api.Event {
 	}
 }
 
-// readEvents is an event store answering each read with a function.
-type readEvents func(f events.Filter) (events.Page, error)
+// readEvents is a memory event log whose reads are answered by read instead.
+type readEvents struct {
+	*memory.EventLog
 
-// Events answers the read with the function.
+	read func(f events.Filter) (events.Page, error)
+}
+
+// Events answers the read with read.
 func (r readEvents) Events(_ context.Context, f events.Filter) (events.Page, error) {
-	return r(f)
+	return r.read(f)
 }
 
 // -------------------------------------------------------------------------
@@ -142,6 +147,42 @@ func TestEventStream_FromTheHead(t *testing.T) {
 	}
 }
 
+// A stream sends an event as soon as it is written, without waiting for its
+// next heartbeat, which here is an hour away.
+func TestEventStream_WokenByAWrite(t *testing.T) {
+	reg, led := fixtures(t)
+
+	s := New(reg, led, memoryStores(), nil)
+	s.heartbeat = time.Hour
+
+	srv := httptest.NewServer(s.Handler())
+	t.Cleanup(srv.Close)
+
+	h := &harness{url: srv.URL}
+	_, r := h.open(t, "/v1/event/stream")
+
+	// With an hour between heartbeats, the first line the stream sends is the event
+	line := make(chan string, 1)
+	go func() {
+		got, _ := r.ReadString('\n')
+		line <- got
+	}()
+
+	if status := h.call(t, http.MethodPost, "/v1/jobs", api.RegisterRequest{Source: helloJob}, nil); status != http.StatusOK {
+		t.Fatalf("register = %d", status)
+	}
+
+	select {
+	case got := <-line:
+		var e api.Event
+		if err := json.Unmarshal([]byte(got), &e); err != nil || e.State != events.Registered {
+			t.Errorf("first line = %q, want the register", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the stream sent nothing after the register")
+	}
+}
+
 // A topic that is none, and an index that is not a count, are refused with
 // 400; an index whose next events were collected, or one past the head, is
 // refused with 410, while one at the head still streams.
@@ -189,11 +230,10 @@ func TestEventStream_Refusals(t *testing.T) {
 func TestSendEvents_RetriesThenEnds(t *testing.T) {
 	reg, led := fixtures(t)
 	s := New(reg, led, memoryStores(), nil)
-	s.followPoll = time.Millisecond
 
 	var afters []int64
 
-	s.events = readEvents(func(f events.Filter) (events.Page, error) {
+	s.events = readEvents{EventLog: &memory.EventLog{}, read: func(f events.Filter) (events.Page, error) {
 		afters = append(afters, f.After)
 
 		switch len(afters) {
@@ -204,11 +244,15 @@ func TestSendEvents_RetriesThenEnds(t *testing.T) {
 		default:
 			return events.Page{Head: 9, First: 8}, nil
 		}
-	})
+	}}
+
+	// A closed channel is always ready, so every pause ends at once
+	woke := make(chan struct{})
+	close(woke)
 
 	w := httptest.NewRecorder()
 	s.sendEvents(t.Context(), &flushing{w: w, rc: http.NewResponseController(w)},
-		events.Filter{After: 5, Limit: eventBatch}, events.Page{Head: 5, First: 1})
+		events.Filter{After: 5, Limit: eventBatch}, events.Page{Head: 5, First: 1}, woke)
 
 	var sent api.Event
 	if err := json.Unmarshal(w.Body.Bytes(), &sent); err != nil || sent.Index != 6 || len(afters) != 3 || afters[1] != 5 {

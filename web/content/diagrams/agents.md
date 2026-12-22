@@ -61,7 +61,7 @@ window.vagabondDiagram = {
     '        NODEEP -->|no| PERMDENIED[PermissionDenied]:::reject',
     '        NODEEP -->|yes| CONNS[(nodes.Conns:<br>nodes and their room)]:::storage',
     '        NODEEP -->|yes, answer| ANSWER["release[]: workloads nothing needs<br>cancel[]: past a drain deadline,<br>instances no deployment wants"]:::process',
-    '        PEERS[Joined servers:<br>their nodes every 1s]:::background -->|their nodes| CONNS',
+    '        PEERS[Joined servers:<br>their nodes on each change]:::background -->|their nodes| CONNS',
     '        CONNS -->|"Reserve, calls and tunnels<br>for their nodes"| PEERS',
     '        CONNS --> NODESTATUS["node status<br>GET /v1/nodes"]:::process',
     '        CONNS --> POOLCAPS[containerd and firecracker<br>providers: a member per node]:::process',
@@ -251,7 +251,7 @@ window.vagabondDiagram = {
     PEERS: {
       title: 'Joined Servers',
       badge: 'background', badgeText: 'peers',
-      body: '<p>With <code>peer_bind</code> and <code>join</code>, each server dials every other and asks each for its nodes every second (<code>internal/nodes/peers.go</code>). The answer names the server and lists its nodes, each with the room free on it after that server&rsquo;s reservations.</p><p>Room on such a node is reserved by calling the server it is connected to, so two servers racing for its last room cannot both get it. Every call to the node, and every tunnel to a service instance on it, is a stream on the session to that server, which joins it to a stream on the node&rsquo;s own session.</p><p>When that session fails, the server and its nodes are forgotten until it is dialled again, at the next lookup within 10 s.</p><p><a href="../../docs/deployment/#multiple-servers">Multiple servers &rarr;</a></p>'
+      body: '<p>With <code>peer_bind</code> and <code>join</code>, each server dials every other and watches it (<code>internal/nodes/peers.go</code>). The watched server sends its name and its nodes, each with the room free on it after that server&rsquo;s reservations, then sends the list again whenever a node connects or leaves or room is reserved or released.</p><p>Room on such a node is reserved by calling the server it is connected to, so two servers racing for its last room cannot both get it. Every call to the node, and every tunnel to a service instance on it, is a stream on the session to that server, which joins it to a stream on the node&rsquo;s own session.</p><p>When that stream breaks, or the session&rsquo;s keepalive fails within about 30 s, the server and its nodes are forgotten until it is dialled again, at the next lookup within 10 s.</p><p><a href="../../docs/deployment/#multiple-servers">Multiple servers &rarr;</a></p>'
     },
     NODESTATUS: {
       title: 'node status / GET /v1/nodes',

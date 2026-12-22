@@ -28,20 +28,20 @@ import (
 func (s *Store) CreateDeployment(ctx context.Context, r *deployment.Record) (*deployment.Record, error) {
 	var created *deployment.Record
 
-	err := s.serializable(ctx, func(q *db.Queries) error {
+	err := s.change(ctx, func(q *db.Queries) (*events.Event, error) {
 		row, err := q.CreateDeployment(ctx, db.CreateDeploymentParams{
 			ID: r.ID.String(), Namespace: r.Namespace, Job: r.Job, Version: r.Version,
 			Provider: r.Provider, State: string(deployment.Deploying), CreatedAt: r.Created,
 		})
 		if err != nil {
-			return fmt.Errorf("create deployment of %s version %d on %s: %w", r.Job, r.Version, r.Provider, err)
+			return nil, fmt.Errorf("create deployment of %s version %d on %s: %w", r.Job, r.Version, r.Provider, err)
 		}
 
 		if created, err = deploymentOf(&row); err != nil || created.ID != r.ID {
-			return err
+			return nil, err
 		}
 
-		return appendEvents(ctx, q, events.OfDeployment(created, string(created.State), ""))
+		return new(events.OfDeployment(created, string(created.State), "")), nil
 	})
 
 	return created, err
@@ -50,26 +50,26 @@ func (s *Store) CreateDeployment(ctx context.Context, r *deployment.Record) (*de
 // ChangeDeployment applies c to deployment id, or returns
 // deployment.ErrStale when it is no longer in c.From.
 func (s *Store) ChangeDeployment(ctx context.Context, id execution.ID, c *deployment.Change) error {
-	return s.serializable(ctx, func(q *db.Queries) error {
+	return s.change(ctx, func(q *db.Queries) (*events.Event, error) {
 		rows, err := q.ChangeDeployment(ctx, db.ChangeDeploymentParams{
 			ID: id.String(), FromState: string(c.From), ToState: string(c.To),
 			Endpoint: c.Endpoint, Detail: c.Detail, UpdatedAt: c.At,
 		})
 		if err != nil {
-			return fmt.Errorf("change deployment %s: %w", id, err)
+			return nil, fmt.Errorf("change deployment %s: %w", id, err)
 		}
 
 		stale := fmt.Sprintf("deployment %s is no longer %s", id, c.From)
 		if err := affected(int64(len(rows)), deployment.ErrStale, stale); err != nil {
-			return err
+			return nil, err
 		}
 
 		// A change that only moves the endpoint or detail along is no event
 		if c.To == c.From {
-			return nil
+			return nil, nil
 		}
 
-		return deploymentEvent(ctx, q, &rows[0], string(c.To), c.Detail)
+		return deploymentEvent(&rows[0], string(c.To), c.Detail)
 	})
 }
 
@@ -87,29 +87,29 @@ func (s *Store) Deployments(ctx context.Context) ([]*deployment.Record, error) {
 // DeleteDeployment deletes deployment id's record. One already deleted is no
 // error.
 func (s *Store) DeleteDeployment(ctx context.Context, id execution.ID) error {
-	return s.serializable(ctx, func(q *db.Queries) error {
+	return s.change(ctx, func(q *db.Queries) (*events.Event, error) {
 		rows, err := q.DeleteDeployment(ctx, id.String())
 		if err != nil {
-			return fmt.Errorf("delete deployment %s: %w", id, err)
+			return nil, fmt.Errorf("delete deployment %s: %w", id, err)
 		}
 
 		if len(rows) == 0 {
-			return nil
+			return nil, nil
 		}
 
-		return deploymentEvent(ctx, q, &rows[0], events.Removed, "")
+		return deploymentEvent(&rows[0], events.Removed, "")
 	})
 }
 
-// deploymentEvent writes the event of the deployment in row reaching state,
+// deploymentEvent builds the event of the deployment in row reaching state,
 // with detail saying why when it failed.
-func deploymentEvent(ctx context.Context, q *db.Queries, row *db.Deployment, state, detail string) error {
+func deploymentEvent(row *db.Deployment, state, detail string) (*events.Event, error) {
 	r, err := deploymentOf(row)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
-	return appendEvents(ctx, q, events.OfDeployment(r, state, detail))
+	return new(events.OfDeployment(r, state, detail)), nil
 }
 
 // deploymentOf maps a deployments row, failing on an ID or state no server

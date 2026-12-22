@@ -222,12 +222,12 @@ file alone adds no version. Declared `${meta.<key>}` references
 are validated as placeholders; values arrive at dispatch. Registering a stopped
 job always creates a new version and un-stops it. A job with a
 [`periodic`](job-specification.md#periodic-block) block launches on its
-schedule from then on, and registering wakes this server's scheduler so a
-launch sooner than its next check is not missed. A [service](services.md) is
+schedule from then on, and registering wakes the scheduler on every server so
+a launch sooner than its next check is not missed. A [service](services.md) is
 deployed to every provider a [plan](#plan-a-job) lists in its `Deploys`, each
 new version replacing the last provider by provider, and registering wakes
-this server's deployer so the deployments start at once rather than within
-5 s. The response does not wait for any deployment; read them with
+the deployer on every server so the deployments start at once rather than
+within 5 s. The response does not wait for any deployment; read them with
 [`GET /v1/job/{name}`](#read-a-job).
 
 Before anything is stored the job passes the server's
@@ -452,7 +452,7 @@ cancelled. Registering the job again revives it, and a periodic one starts from
 the first match after that. Stopping a stopped job succeeds and changes
 `Updated`.
 
-Stopping a [service](services.md) wakes this server's deployer, which removes
+Stopping a [service](services.md) wakes the deployer on every server, which removes
 every deployment of it, and the proxy stops answering at its hostnames once
 its routes are next built, within 2 s. Each deployment shows `removing` in
 `Deployments` until its removal finishes, then leaves the list.
@@ -492,14 +492,17 @@ A dispatch is one run of a job: every task, each with one or more executions
 (attempts). Both dispatch routes return as soon as the run is recorded; the run
 continues in the server after the response.
 
-**Following a run:** poll `GET /v1/dispatch/{id}` until `State` is not
-`running`. Executions appear as each task is reserved and recorded, so a
-multi-task job's later tasks show up as earlier ones finish. Follow an
-execution's output with [`/logs?follow=true`](#read-execution-logs), asking
-again with `offset=<bytes received>` whenever a response ends before the
-execution has; once `Ended` is set, the next response ends with the last of
-the output. The CLI polls the dispatch once a second. There is no blocking
-query.
+**Following a run:** open the [event stream](#stream-events) with `job` set to
+the run's job, then read `GET /v1/dispatch/{id}` once, and again each time an
+event's `Key` or `DispatchID` is the dispatch, until `State` is not `running`.
+Opening the stream first means no change made between the two is missed.
+Executions appear as each task is reserved and recorded, so a multi-task job's
+later tasks show up as earlier ones finish. Follow an execution's output with
+[`/logs?follow=true`](#read-execution-logs), asking again with
+`offset=<bytes received>` whenever a response ends before the execution has;
+once `Ended` is set, the next response ends with the last of the output. The
+CLI follows a run this way, and reads the dispatch once a second instead when
+the stream can't be opened or breaks.
 
 **Ownership:** the server that accepted the request runs the dispatch and holds
 a lease on it until every execution is released, which can be after `State`
@@ -716,7 +719,7 @@ Only the server holding the dispatch calls the provider. `job run` and
 |---|---|
 | Ended | Nothing |
 | Held by this server | Cancels it at once |
-| Otherwise (held by another server, or by none) | Records the request on the dispatch, keeping the first request's time. The holder sees it at its next lease renewal, within 20 s; a dispatch no server holds is cancelled by the server that claims it |
+| Otherwise (held by another server, or by none) | Records the request on the dispatch, keeping the first request's time, and writes a `stopping` dispatch event. The holder hears the event and stops the run at once, or at its next lease renewal, within 20 s, if the notice was lost; a dispatch no server holds is cancelled by the server that claims it |
 
 | Parameter | In | Description |
 |---|---|---|
@@ -1044,7 +1047,7 @@ Cancels the execution's whole dispatch: the run stops its tasks and ends
 |---|---|
 | Terminal (`succeeded`, `failed`, `cancelled`) | Nothing; returns the record |
 | Its dispatch is held by this server | Cancels the dispatch at once. Returns the record as read before cancelling |
-| Otherwise (dispatch held by another server, or by none) | Records the request on the dispatch, keeping the first request's time, and returns the record unchanged. The holder sees it at its next lease renewal, within 20 s; a dispatch no server holds is cancelled by the server that claims it |
+| Otherwise (dispatch held by another server, or by none) | Records the request on the dispatch, keeping the first request's time, writes a `stopping` dispatch event, and returns the record unchanged. The holder hears the event and stops the run at once, or at its next lease renewal, within 20 s, if the notice was lost; a dispatch no server holds is cancelled by the server that claims it |
 
 | Parameter | In | Description |
 |---|---|---|
@@ -1085,7 +1088,7 @@ same transaction as the change itself:
 | Topic | Key | Written when | State |
 |---|---|---|---|
 | `job` | The job's name | A register that makes a new version; a stop; a purge | `registered`, `stopped`, `purged` |
-| `dispatch` | Dispatch ID | A run starts; it ends | `running`; then `succeeded`, `failed` or `unanswered` |
+| `dispatch` | Dispatch ID | A run starts; someone asks to stop it; it ends | `running`; `stopping` once per stop request while it runs; then `succeeded`, `failed` or `unanswered` |
 | `execution` | Execution ID | An execution is created; its state changes | `pending`, then each state it reaches; see [Execution object](#execution-object) |
 | `deployment` | Deployment ID | A deployment is created; its state changes; it is deleted | `deploying`, `ready`, `failed`, `removing`; `removed` once deleted |
 
@@ -1129,12 +1132,17 @@ the indexes of events it does not pick, other namespaces' included.
 
 **Delivery.**
 
-- The server reads the table every second, up to 1000 events at a time. A
-  client behind catches up in reads of 1000, without the wait between them.
-- A stream that has sent nothing for 10 seconds sends `{}`, so a proxy that
-  closes idle connections leaves it open. A client skips a line with no
-  `Index`.
-- A read that fails while the stream is open is tried again a second later.
+- The server reads the table as soon as it hears of an event the stream
+  picks, up to 1000 events at a time. It hears of an event written on itself
+  once it is saved, and of one written on another server when that server
+  sends it on ([Joining peers](background-services.md#joining-peers)). A
+  client behind catches up in reads of 1000, without a wait between them.
+- A stream also reads the table after 10 seconds without hearing anything, in
+  case a notice was lost, and sends `{}` if it has still sent nothing for 10
+  seconds, so a proxy that closes idle connections leaves it open. A client
+  skips a line with no `Index`.
+- A read that fails while the stream is open is tried again at the next
+  notice, or 10 seconds later.
 - To resume after a disconnect, ask again with `index` set to the last `Index`
   received. Nothing still kept is missed.
 
@@ -1803,7 +1811,7 @@ The client does not read environment variables. The CLI passes `-address`,
 the server did not answer, or answered `429`, `502`, `503` or `504`, through
 `go-retryablehttp`. Any other method is retried only on a `503` with
 `Retry-After`, a [refusal](#retries); one that got no answer may have run, so
-it is not sent again. `job run` and `job dispatch` send their run and poll it
+it is not sent again. `job run` and `job dispatch` send their run and read it
 this way, and `execution logs -f` its reads.
 
 | `Retries` field | Meaning |
@@ -1841,7 +1849,7 @@ client retries: a connection failure, or one of those four statuses.
 | `Logs(ctx, id, offset, w)` | `GET /v1/execution/{id}/logs?offset=`, copied to `w`, an `api.LogWriter` told through `StartsAt` where the body begins when that is past `offset` |
 | `FollowLogs(ctx, id, offset, w)` | `GET /v1/execution/{id}/logs?follow=true&offset=`, copied to `w` as `Logs` does until the server ends the response. An error means it broke |
 | `Cancel(ctx, id)` | `DELETE /v1/execution/{id}` |
-| `Events(ctx, namespace, EventFilter, each)` | `GET /v1/event/stream`, each event handed to `each` until the server ends the stream, `ctx` ends, or `each` returns an error. `Index` below 0 sends no `?index=`, starting at the head. Heartbeats are skipped |
+| `OpenEvents(ctx, namespace, EventFilter)` | `GET /v1/event/stream`, returning an `*EventStream` once the server has answered, so every event written after it returns is sent. `Index` below 0 sends no `?index=`, starting at the head. `Next()` returns the next event, skipping heartbeats, and `io.EOF` when the server ends the stream; `Close()` ends it |
 | `Nodes(ctx)` | `GET /v1/nodes` |
 | `DisableNode(ctx, name)` | `POST /v1/node/{name}/disable` |
 | `EnableNode(ctx, name)` | `POST /v1/node/{name}/enable` |

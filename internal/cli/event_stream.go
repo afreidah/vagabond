@@ -17,6 +17,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/posener/complete"
@@ -95,17 +96,7 @@ func (c *EventStreamCommand) Run(args []string) int {
 	ctx, stop := interruptible()
 	defer stop()
 
-	enc := json.NewEncoder(c.Stdout)
-
-	err := client.Events(ctx, c.namespace, c.filter, func(e *api.Event) error {
-		if c.json {
-			return enc.Encode(e)
-		}
-
-		_, err := fmt.Fprintln(c.Stdout, eventLine(e))
-
-		return err
-	})
+	err := c.print(ctx, client)
 
 	switch {
 	case errors.Is(err, context.Canceled):
@@ -115,6 +106,38 @@ func (c *EventStreamCommand) Run(args []string) int {
 	}
 
 	return ExitSuccess
+}
+
+// print opens the event stream and writes each event to stdout, as JSON with
+// -json or else as a line, until the server ends the stream or ctx ends.
+func (c *EventStreamCommand) print(ctx context.Context, client *api.Client) error {
+	stream, err := client.OpenEvents(ctx, c.namespace, c.filter)
+	if err != nil {
+		return err
+	}
+
+	defer func() { _ = stream.Close() }()
+
+	enc := json.NewEncoder(c.Stdout)
+
+	for {
+		e, err := stream.Next()
+
+		switch {
+		case errors.Is(err, io.EOF):
+			return nil
+		case err != nil:
+			return err
+		case c.json:
+			err = enc.Encode(e)
+		default:
+			_, err = fmt.Fprintln(c.Stdout, eventLine(e))
+		}
+
+		if err != nil {
+			return err
+		}
+	}
 }
 
 // eventLine renders an event as its index, time, topic, job and key, then the

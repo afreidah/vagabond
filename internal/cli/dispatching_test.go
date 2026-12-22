@@ -332,8 +332,11 @@ func TestFollow_UnknownDispatchFailsAtOnce(t *testing.T) {
 
 	var served atomic.Int32
 
-	client := stubServer(t, func(w http.ResponseWriter, _ *http.Request) {
-		served.Add(1)
+	client := stubServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/v1/dispatch/") {
+			served.Add(1)
+		}
+
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = io.WriteString(w, `{"Error":"dispatch d-1 not found"}`)

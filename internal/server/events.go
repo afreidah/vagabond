@@ -8,7 +8,9 @@
 // servers send the same events in the same order. Each read starts after the
 // last index sent, or after the head the read before reached, past events the
 // filter skipped, so a client resuming from the last index it saw misses
-// nothing still kept.
+// nothing still kept. The stream reads the store again when the broker says a
+// matching event was written, here or on another server, and otherwise once
+// per heartbeat in case that signal was lost.
 // -------------------------------------------------------------------------------
 
 package server
@@ -29,9 +31,9 @@ import (
 // eventBatch is the most events one read sends, so a client far behind
 // catches up in reads of bounded size. defaultHeartbeat is how long a stream
 // sends nothing before an empty object keeps it open through a proxy that
-// closes idle connections. fromHead is where a stream asked for without an
-// index starts: past every event, so its first read finds none and the next
-// starts at the head.
+// closes idle connections, and the longest it goes without reading the store.
+// fromHead is where a stream asked for without an index starts: past every
+// event, so its first read finds none and the next starts at the head.
 const (
 	eventBatch       = 1000
 	defaultHeartbeat = 10 * time.Second
@@ -48,6 +50,9 @@ func (s *Server) eventStream(w http.ResponseWriter, r *http.Request) {
 
 		return
 	}
+
+	// Listen before the first read, so an event written between the two still wakes the stream
+	woke := s.events.Wake(r.Context(), f.Matches)
 
 	// The first read is made before anything is sent, so a refusal still has its status
 	page, err := s.events.Events(r.Context(), f)
@@ -69,14 +74,15 @@ func (s *Server) eventStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.sendEvents(r.Context(), out, f, page)
+	s.sendEvents(r.Context(), out, f, page, woke)
 }
 
-// sendEvents writes page, then every page read after it, each a pause apart
-// unless the last was full, until the client goes, the server shuts down, or
-// events not yet sent are no longer kept, when it ends so that resuming is
-// refused. A failed read is tried again.
-func (s *Server) sendEvents(ctx context.Context, out *flushing, f events.Filter, page events.Page) {
+// sendEvents writes page, then reads and writes the next page each time woke
+// is signalled or a heartbeat passes, or at once when the last page was full.
+// It ends when the client goes, the server shuts down, or events not yet sent
+// are no longer kept, so that resuming is refused. A failed read is tried
+// again.
+func (s *Server) sendEvents(ctx context.Context, out *flushing, f events.Filter, page events.Page, woke <-chan struct{}) {
 	sent := time.Now()
 
 	for {
@@ -88,7 +94,7 @@ func (s *Server) sendEvents(ctx context.Context, out *flushing, f events.Filter,
 		full := len(page.Events) == f.Limit
 		f.After = page.Next(&f)
 
-		if !full && !s.pause(ctx) {
+		if !full && !s.pause(ctx, woke, s.heartbeat) {
 			return
 		}
 

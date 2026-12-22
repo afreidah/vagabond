@@ -21,6 +21,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 
 	"github.com/afreidah/vagabond/internal/backoff"
+	"github.com/afreidah/vagabond/internal/events"
 	"github.com/afreidah/vagabond/internal/execution"
 	"github.com/afreidah/vagabond/internal/job"
 	"github.com/afreidah/vagabond/internal/ledger"
@@ -81,6 +82,13 @@ type Renderer interface {
 	Render(ctx context.Context, rec *execution.Record, task *job.Task) (job.Rendered, error)
 }
 
+// Waker signals the dispatcher when an event it cares about is written, on
+// this server or another. A held lease uses it to hear that someone asked to
+// stop its run, instead of waiting for its next renewal to find out.
+type Waker interface {
+	Wake(ctx context.Context, pick func(*events.Event) bool) <-chan struct{}
+}
+
 // Origin is what a task runs for: the job, the namespace it runs in, and the
 // dispatch it belongs to. JobVersion is 0 for a job run from a file. Begin
 // mints the dispatch ID when it is zero and holds the dispatch's lease.
@@ -108,6 +116,7 @@ type Dispatcher struct {
 	sleep      func(ctx context.Context, d time.Duration) error
 	tiers      job.TierMode // the deployment's tier mode; empty is the default
 	renderer   Renderer     // renders tasks' templates at submit; nil refuses them
+	waker      Waker        // tells a lease its run was asked to stop; nil leaves that to renewal
 
 	maxLogBytes int64 // how much of an execution's output is kept, the end of it
 }
@@ -168,6 +177,12 @@ func WithTelemetry(tel *telemetry.Telemetry) Option {
 // templates fails as internal.
 func WithRenderer(r Renderer) Option {
 	return func(d *Dispatcher) { d.renderer = r }
+}
+
+// WithWaker lets a held lease hear at once that someone asked to stop its
+// run. Without one, the lease finds out when it next renews.
+func WithWaker(w Waker) Option {
+	return func(d *Dispatcher) { d.waker = w }
 }
 
 // New builds a dispatcher over a registry, charging ledger for what it runs and

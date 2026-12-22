@@ -316,9 +316,10 @@ func (q *Queries) RenewDispatch(ctx context.Context, arg RenewDispatchParams) (*
 	return cancel_requested_at, err
 }
 
-const requestCancel = `-- name: RequestCancel :execrows
+const requestCancel = `-- name: RequestCancel :many
 UPDATE dispatches SET cancel_requested_at = COALESCE(cancel_requested_at, $1)
 WHERE dispatch_id = $2 AND done_at IS NULL
+RETURNING dispatch_id, namespace, job, job_version, state, error, created_at, ended_at, tasks, owner, lease_until, epoch, cancel_requested_at, done_at, meta
 `
 
 type RequestCancelParams struct {
@@ -327,12 +328,41 @@ type RequestCancelParams struct {
 }
 
 // Asks whoever holds the dispatch to cancel it; the first request stands.
-func (q *Queries) RequestCancel(ctx context.Context, arg RequestCancelParams) (int64, error) {
-	result, err := q.db.Exec(ctx, requestCancel, arg.RequestedAt, arg.DispatchID)
+// Returns the dispatch, or no row when it is already done.
+func (q *Queries) RequestCancel(ctx context.Context, arg RequestCancelParams) ([]Dispatch, error) {
+	rows, err := q.db.Query(ctx, requestCancel, arg.RequestedAt, arg.DispatchID)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return result.RowsAffected(), nil
+	defer rows.Close()
+	items := []Dispatch{}
+	for rows.Next() {
+		var i Dispatch
+		if err := rows.Scan(
+			&i.DispatchID,
+			&i.Namespace,
+			&i.Job,
+			&i.JobVersion,
+			&i.State,
+			&i.Error,
+			&i.CreatedAt,
+			&i.EndedAt,
+			&i.Tasks,
+			&i.Owner,
+			&i.LeaseUntil,
+			&i.Epoch,
+			&i.CancelRequestedAt,
+			&i.DoneAt,
+			&i.Meta,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const runningDispatch = `-- name: RunningDispatch :one

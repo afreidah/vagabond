@@ -122,17 +122,24 @@ func (s *Executions) RenewDispatch(
 	return stored.CancelRequested, nil
 }
 
-// RequestCancel asks whoever holds an open dispatch to cancel it. The first
-// request's time stands.
+// RequestCancel asks whoever holds an open dispatch to cancel it, and writes a
+// stopping event so that server hears of it at once. The first request's time
+// stands. A dispatch already done is left alone.
 func (s *Executions) RequestCancel(_ context.Context, id execution.ID, at time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	stored, ok := s.dispatches[id]
-	if ok && stored.Done.IsZero() && stored.CancelRequested.IsZero() {
+	if !ok || !stored.Done.IsZero() {
+		return nil
+	}
+
+	if stored.CancelRequested.IsZero() {
 		stored.CancelRequested = at
 		s.dispatches[id] = stored
 	}
+
+	s.events.append(events.OfStopRequest(&stored))
 
 	return nil
 }

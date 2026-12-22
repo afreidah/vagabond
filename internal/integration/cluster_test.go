@@ -9,7 +9,8 @@
 // agent listener, and a real agent with a fake executor on the first. A run
 // sent to the second server is placed on the first server's node and its
 // output read back. A service registered through the second server answers
-// through its proxy. When the first server stops, the agent moves to the
+// through its proxy. An event written through one server reaches a stream on
+// the other at once. When the first server stops, the agent moves to the
 // second, which takes the run over and records how it ended.
 // -------------------------------------------------------------------------------
 
@@ -22,6 +23,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/afreidah/vagabond/internal/agent"
 	"github.com/afreidah/vagabond/internal/agent/agenttest"
@@ -29,6 +31,7 @@ import (
 	"github.com/afreidah/vagabond/internal/agent/fingerprint"
 	"github.com/afreidah/vagabond/internal/api"
 	"github.com/afreidah/vagabond/internal/cli"
+	"github.com/afreidah/vagabond/internal/events"
 	"github.com/afreidah/vagabond/internal/execution"
 	"github.com/afreidah/vagabond/internal/nodes"
 	"github.com/afreidah/vagabond/internal/registry"
@@ -167,6 +170,48 @@ func TestCluster_ServiceAnswersThroughTheOtherServersProxy(t *testing.T) {
 	testkit.Eventually(t, runTimeout, "the service to answer through server-b", func() bool {
 		return b.request(webHost) == http.StatusOK
 	})
+}
+
+// A job registered through server-b reaches an event stream open on server-a
+// within 5 seconds, well before the stream's own read every 10 seconds,
+// because server-b pushes its events to server-a over the connection between
+// them.
+func TestCluster_EventsReachTheOtherServerAtOnce(t *testing.T) {
+	ctx := context.Background()
+	_, b, clientA, clientB := newCluster(t, nodeProvider)
+
+	// server-a listing a node of server-b's shows server-a is watching server-b
+	b.join("homelab", "box1", &executortest.Fake{})
+
+	testkit.Eventually(t, runTimeout, "server-a to list box1 as server-b's", func() bool {
+		return listedOn(t, clientA, "box1", "server-b")
+	})
+
+	stream, err := clientA.OpenEvents(ctx, "", api.EventFilter{Topics: []string{"job"}, Index: -1})
+	if err != nil {
+		t.Fatalf("OpenEvents() = %v", err)
+	}
+
+	defer func() { _ = stream.Close() }()
+
+	got := make(chan *api.Event, 1)
+	go func() {
+		e, _ := stream.Next()
+		got <- e
+	}()
+
+	if _, err := clientB.Register(ctx, "", poolJob); err != nil {
+		t.Fatalf("Register() = %v", err)
+	}
+
+	select {
+	case e := <-got:
+		if e == nil || e.Key != "built" || e.State != events.Registered {
+			t.Errorf("first event on server-a = %+v, want job built registered", e)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("server-a's stream heard nothing within 5 seconds of the register on server-b")
+	}
 }
 
 // box1's agent knows both servers. When server-a stops mid-run, the agent

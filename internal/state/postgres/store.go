@@ -32,6 +32,7 @@ import (
 	"github.com/pressly/goose/v3/lock"
 
 	"github.com/afreidah/vagabond/internal/backoff"
+	"github.com/afreidah/vagabond/internal/events"
 	"github.com/afreidah/vagabond/internal/state"
 	db "github.com/afreidah/vagabond/internal/state/postgres/sqlc"
 	"github.com/afreidah/vagabond/internal/telemetry"
@@ -58,8 +59,12 @@ const connectTimeout = 5 * time.Second
 // TYPES
 // -------------------------------------------------------------------------
 
-// Store holds the connection pool and the generated queries.
+// Store holds the connection pool and the generated queries. Its broker is
+// given each change's event once the change is saved, so waiters on this
+// server and the other servers hear of it without asking the database.
 type Store struct {
+	events.Broker
+
 	pool    *pgxpool.Pool
 	queries *db.Queries
 	dsn     string
@@ -183,6 +188,34 @@ func (s *Store) serializable(ctx context.Context, fn func(*db.Queries) error) er
 	}
 
 	return fmt.Errorf("gave up after %d serialization failures: %w", serializationAttempts, err)
+}
+
+// change runs fn in a serializable transaction and saves the event fn returns
+// as the transaction's last write. Once the transaction commits, the event is
+// published to the broker. fn returns no event when it changed nothing worth
+// one.
+func (s *Store) change(ctx context.Context, fn func(*db.Queries) (*events.Event, error)) error {
+	var written *events.Event
+
+	err := s.serializable(ctx, func(q *db.Queries) error {
+		// A retry starts over, so only the attempt that commits leaves an event
+		written = nil
+
+		e, err := fn(q)
+		if err != nil || e == nil {
+			return err
+		}
+
+		written = e
+
+		return appendEvent(ctx, q, e)
+	})
+
+	if err == nil && written != nil {
+		s.Publish(*written)
+	}
+
+	return err
 }
 
 // unavailable marks err as state.ErrUnavailable when it is the database not

@@ -345,10 +345,18 @@ func (c *Client) Cancel(ctx context.Context, id string) (*Execution, error) {
 // EVENTS
 // -------------------------------------------------------------------------
 
-// Events hands each event f picks in namespace to each as the server sends
-// it, until the server ends the stream as it shuts down, ctx ends, or each
-// fails. A stream whose next events were collected is refused with 410.
-func (c *Client) Events(ctx context.Context, namespace string, f EventFilter, each func(*Event) error) error {
+// EventStream is an open stream of events from the server. Read it with Next
+// and end it with Close.
+type EventStream struct {
+	body io.Closer
+	dec  *json.Decoder
+}
+
+// OpenEvents opens the stream of the events f picks in namespace. It returns
+// once the server has answered, and every event written after that is sent
+// on the stream, so a read made after OpenEvents returns misses no change.
+// A stream whose next events were already collected is refused with 410.
+func (c *Client) OpenEvents(ctx context.Context, namespace string, f EventFilter) (*EventStream, error) {
 	query := listQuery(namespace, map[string]string{"job": f.Job, "topic": strings.Join(f.Topics, ",")}, 0)
 	if f.Index >= 0 {
 		query.Set("index", strconv.FormatInt(f.Index, 10))
@@ -356,33 +364,37 @@ func (c *Client) Events(ctx context.Context, namespace string, f EventFilter, ea
 
 	const path = "/v1/event/stream"
 
-	resp, err := rest.Open(ctx, c.http, c.request(http.MethodGet, path, query, nil))
+	resp, err := rest.Open(ctx, c.http, c.request(http.MethodGet, path, query, nil)) //nolint:bodyclose // EventStream.Close closes it
 	if err != nil {
-		return c.failure(http.MethodGet, path, err)
+		return nil, c.failure(http.MethodGet, path, err)
 	}
 
-	defer func() { _ = resp.Body.Close() }()
+	return &EventStream{body: resp.Body, dec: json.NewDecoder(resp.Body)}, nil
+}
 
-	dec := json.NewDecoder(resp.Body)
-
+// Next waits for the next event and returns it. It skips the empty objects
+// the server sends to keep a quiet stream open, and returns io.EOF when the
+// server ends the stream as it shuts down.
+func (s *EventStream) Next() (*Event, error) {
 	for {
 		var e Event
 
-		err := dec.Decode(&e)
+		err := s.dec.Decode(&e)
 
 		switch {
 		case errors.Is(err, io.EOF):
-			return nil
+			return nil, io.EOF
 		case err != nil:
-			return fmt.Errorf("reading the event stream: %w", err)
-		case e.Index == 0:
-			continue
-		}
-
-		if err := each(&e); err != nil {
-			return err
+			return nil, fmt.Errorf("reading the event stream: %w", err)
+		case e.Index != 0:
+			return &e, nil
 		}
 	}
+}
+
+// Close ends the stream.
+func (s *EventStream) Close() error {
+	return s.body.Close()
 }
 
 // -------------------------------------------------------------------------

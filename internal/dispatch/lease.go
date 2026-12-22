@@ -20,6 +20,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/afreidah/vagabond/internal/events"
 	"github.com/afreidah/vagabond/internal/execution"
 	"github.com/afreidah/vagabond/internal/panics"
 	"github.com/afreidah/vagabond/internal/telemetry"
@@ -89,6 +90,11 @@ func (d *Dispatcher) hold(ctx context.Context, id execution.ID, key execution.Le
 		id: id, key: key, created: created, stop: cancel, done: make(chan struct{}), cancelled: make(chan struct{}),
 	}
 
+	// A stop asked for through any server renews the lease at once, and the
+	// renewal reports it. Listening starts before hold returns, so a stop asked
+	// for after that is never missed.
+	stop := d.stopAsked(ctx, id)
+
 	go func() {
 		defer close(l.done)
 		defer panics.Catch(ctx, d.tel, "renewing the lease", func(error) { l.lose() })
@@ -101,6 +107,7 @@ func (d *Dispatcher) hold(ctx context.Context, id execution.ID, key execution.Le
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
+			case <-stop:
 			}
 
 			requested, err := d.renew(ctx, l)
@@ -119,6 +126,21 @@ func (d *Dispatcher) hold(ctx context.Context, id execution.ID, key execution.Le
 	}()
 
 	return l
+}
+
+// stopAsked returns a channel signalled when someone asks, through any server,
+// to stop the dispatch id. Without a waker it returns nil, and a nil channel
+// is never signalled, so the lease learns of a stop when it next renews.
+func (d *Dispatcher) stopAsked(ctx context.Context, id execution.ID) <-chan struct{} {
+	if d.waker == nil {
+		return nil
+	}
+
+	key := id.String()
+
+	return d.waker.Wake(ctx, func(e *events.Event) bool {
+		return e.Topic == events.TopicDispatch && e.Key == key && e.State == events.Stopping
+	})
 }
 
 // renew extends the lease once and returns any cancel requested since it was

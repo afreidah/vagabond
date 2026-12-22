@@ -436,7 +436,7 @@ var AgentExecutions_ServiceDesc = grpc.ServiceDesc{
 }
 
 const (
-	Peer_Nodes_FullMethodName     = "/vagabond.agent.v1.Peer/Nodes"
+	Peer_Watch_FullMethodName     = "/vagabond.agent.v1.Peer/Watch"
 	Peer_Reserve_FullMethodName   = "/vagabond.agent.v1.Peer/Reserve"
 	Peer_Unreserve_FullMethodName = "/vagabond.agent.v1.Peer/Unreserve"
 )
@@ -445,8 +445,10 @@ const (
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 type PeerClient interface {
-	// Nodes lists the nodes connected to the server that answers.
-	Nodes(ctx context.Context, in *Empty, opts ...grpc.CallOption) (*PeerNodes, error)
+	// Watch sends the nodes connected to the server that answers, then sends
+	// them again each time they change. It also sends each event that server
+	// writes. The stream lasts until the caller hangs up.
+	Watch(ctx context.Context, in *Empty, opts ...grpc.CallOption) (grpc.ServerStreamingClient[PeerChange], error)
 	// Reserve sets aside room on one of those nodes, or fails with the reason.
 	Reserve(ctx context.Context, in *PeerReservation, opts ...grpc.CallOption) (*Empty, error)
 	// Unreserve releases the room set aside for an execution.
@@ -461,15 +463,24 @@ func NewPeerClient(cc grpc.ClientConnInterface) PeerClient {
 	return &peerClient{cc}
 }
 
-func (c *peerClient) Nodes(ctx context.Context, in *Empty, opts ...grpc.CallOption) (*PeerNodes, error) {
+func (c *peerClient) Watch(ctx context.Context, in *Empty, opts ...grpc.CallOption) (grpc.ServerStreamingClient[PeerChange], error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(PeerNodes)
-	err := c.cc.Invoke(ctx, Peer_Nodes_FullMethodName, in, out, cOpts...)
+	stream, err := c.cc.NewStream(ctx, &Peer_ServiceDesc.Streams[0], Peer_Watch_FullMethodName, cOpts...)
 	if err != nil {
 		return nil, err
 	}
-	return out, nil
+	x := &grpc.GenericClientStream[Empty, PeerChange]{ClientStream: stream}
+	if err := x.ClientStream.SendMsg(in); err != nil {
+		return nil, err
+	}
+	if err := x.ClientStream.CloseSend(); err != nil {
+		return nil, err
+	}
+	return x, nil
 }
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type Peer_WatchClient = grpc.ServerStreamingClient[PeerChange]
 
 func (c *peerClient) Reserve(ctx context.Context, in *PeerReservation, opts ...grpc.CallOption) (*Empty, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
@@ -495,8 +506,10 @@ func (c *peerClient) Unreserve(ctx context.Context, in *PeerReservation, opts ..
 // All implementations must embed UnimplementedPeerServer
 // for forward compatibility.
 type PeerServer interface {
-	// Nodes lists the nodes connected to the server that answers.
-	Nodes(context.Context, *Empty) (*PeerNodes, error)
+	// Watch sends the nodes connected to the server that answers, then sends
+	// them again each time they change. It also sends each event that server
+	// writes. The stream lasts until the caller hangs up.
+	Watch(*Empty, grpc.ServerStreamingServer[PeerChange]) error
 	// Reserve sets aside room on one of those nodes, or fails with the reason.
 	Reserve(context.Context, *PeerReservation) (*Empty, error)
 	// Unreserve releases the room set aside for an execution.
@@ -511,8 +524,8 @@ type PeerServer interface {
 // pointer dereference when methods are called.
 type UnimplementedPeerServer struct{}
 
-func (UnimplementedPeerServer) Nodes(context.Context, *Empty) (*PeerNodes, error) {
-	return nil, status.Error(codes.Unimplemented, "method Nodes not implemented")
+func (UnimplementedPeerServer) Watch(*Empty, grpc.ServerStreamingServer[PeerChange]) error {
+	return status.Error(codes.Unimplemented, "method Watch not implemented")
 }
 func (UnimplementedPeerServer) Reserve(context.Context, *PeerReservation) (*Empty, error) {
 	return nil, status.Error(codes.Unimplemented, "method Reserve not implemented")
@@ -541,23 +554,16 @@ func RegisterPeerServer(s grpc.ServiceRegistrar, srv PeerServer) {
 	s.RegisterService(&Peer_ServiceDesc, srv)
 }
 
-func _Peer_Nodes_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(Empty)
-	if err := dec(in); err != nil {
-		return nil, err
+func _Peer_Watch_Handler(srv interface{}, stream grpc.ServerStream) error {
+	m := new(Empty)
+	if err := stream.RecvMsg(m); err != nil {
+		return err
 	}
-	if interceptor == nil {
-		return srv.(PeerServer).Nodes(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: Peer_Nodes_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(PeerServer).Nodes(ctx, req.(*Empty))
-	}
-	return interceptor(ctx, in, info, handler)
+	return srv.(PeerServer).Watch(m, &grpc.GenericServerStream[Empty, PeerChange]{ServerStream: stream})
 }
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type Peer_WatchServer = grpc.ServerStreamingServer[PeerChange]
 
 func _Peer_Reserve_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(PeerReservation)
@@ -603,10 +609,6 @@ var Peer_ServiceDesc = grpc.ServiceDesc{
 	HandlerType: (*PeerServer)(nil),
 	Methods: []grpc.MethodDesc{
 		{
-			MethodName: "Nodes",
-			Handler:    _Peer_Nodes_Handler,
-		},
-		{
 			MethodName: "Reserve",
 			Handler:    _Peer_Reserve_Handler,
 		},
@@ -615,6 +617,12 @@ var Peer_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _Peer_Unreserve_Handler,
 		},
 	},
-	Streams:  []grpc.StreamDesc{},
+	Streams: []grpc.StreamDesc{
+		{
+			StreamName:    "Watch",
+			Handler:       _Peer_Watch_Handler,
+			ServerStreams: true,
+		},
+	},
 	Metadata: "internal/agentrpc/agent.proto",
 }

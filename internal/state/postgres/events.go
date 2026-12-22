@@ -21,34 +21,27 @@ import (
 	db "github.com/afreidah/vagabond/internal/state/postgres/sqlc"
 )
 
-// appendEvents numbers evs after the head and writes them, in the caller's
-// transaction, so they commit with the change they record or not at all.
-func appendEvents(ctx context.Context, q *db.Queries, evs ...events.Event) error {
-	if len(evs) == 0 {
-		return nil
+// appendEvent gives e the next number and saves it in the caller's
+// transaction, so the event is kept only if the change it describes is. The
+// number is set on e itself.
+func appendEvent(ctx context.Context, q *db.Queries, e *events.Event) error {
+	meta, err := metaJSON(e.Meta)
+	if err != nil {
+		return fmt.Errorf("encode the metadata of %s event of %s: %w", e.Topic, e.Key, err)
 	}
 
-	head, err := q.AdvanceEventHead(ctx, int64(len(evs)))
+	e.Index, err = q.AdvanceEventHead(ctx, 1)
 	if err != nil {
 		return fmt.Errorf("advance the event head: %w", err)
 	}
 
-	for i := range evs {
-		e := &evs[i]
-
-		meta, err := metaJSON(e.Meta)
-		if err != nil {
-			return fmt.Errorf("encode the metadata of %s event of %s: %w", e.Topic, e.Key, err)
-		}
-
-		err = q.InsertEvent(ctx, db.InsertEventParams{
-			Idx: head - int64(len(evs)-1-i), Topic: string(e.Topic), Namespace: e.Namespace, Job: e.Job,
-			JobVersion: e.JobVersion, Key: e.Key, Task: e.Task, Provider: e.Provider, Node: e.Node,
-			DispatchID: e.Dispatch, Meta: meta, State: e.State, Detail: storable(e.Detail),
-		})
-		if err != nil {
-			return fmt.Errorf("write %s event of %s: %w", e.Topic, e.Key, err)
-		}
+	err = q.InsertEvent(ctx, db.InsertEventParams{
+		Idx: e.Index, Topic: string(e.Topic), Namespace: e.Namespace, Job: e.Job,
+		JobVersion: e.JobVersion, Key: e.Key, Task: e.Task, Provider: e.Provider, Node: e.Node,
+		DispatchID: e.Dispatch, Meta: meta, State: e.State, Detail: storable(e.Detail),
+	})
+	if err != nil {
+		return fmt.Errorf("write %s event of %s: %w", e.Topic, e.Key, err)
 	}
 
 	return nil

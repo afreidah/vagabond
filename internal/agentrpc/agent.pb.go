@@ -1074,6 +1074,177 @@ func (*Empty) Descriptor() ([]byte, []int) {
 	return file_internal_agentrpc_agent_proto_rawDescGZIP(), []int{15}
 }
 
+// PeerChange is one message on a Watch stream: either the answering server's
+// whole node list, or one event it wrote.
+type PeerChange struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Types that are valid to be assigned to Change:
+	//
+	//	*PeerChange_Nodes
+	//	*PeerChange_Event
+	Change        isPeerChange_Change `protobuf_oneof:"change"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PeerChange) Reset() {
+	*x = PeerChange{}
+	mi := &file_internal_agentrpc_agent_proto_msgTypes[16]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PeerChange) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PeerChange) ProtoMessage() {}
+
+func (x *PeerChange) ProtoReflect() protoreflect.Message {
+	mi := &file_internal_agentrpc_agent_proto_msgTypes[16]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PeerChange.ProtoReflect.Descriptor instead.
+func (*PeerChange) Descriptor() ([]byte, []int) {
+	return file_internal_agentrpc_agent_proto_rawDescGZIP(), []int{16}
+}
+
+func (x *PeerChange) GetChange() isPeerChange_Change {
+	if x != nil {
+		return x.Change
+	}
+	return nil
+}
+
+func (x *PeerChange) GetNodes() *PeerNodes {
+	if x != nil {
+		if x, ok := x.Change.(*PeerChange_Nodes); ok {
+			return x.Nodes
+		}
+	}
+	return nil
+}
+
+func (x *PeerChange) GetEvent() *PeerEvent {
+	if x != nil {
+		if x, ok := x.Change.(*PeerChange_Event); ok {
+			return x.Event
+		}
+	}
+	return nil
+}
+
+type isPeerChange_Change interface {
+	isPeerChange_Change()
+}
+
+type PeerChange_Nodes struct {
+	Nodes *PeerNodes `protobuf:"bytes,1,opt,name=nodes,proto3,oneof"`
+}
+
+type PeerChange_Event struct {
+	Event *PeerEvent `protobuf:"bytes,2,opt,name=event,proto3,oneof"`
+}
+
+func (*PeerChange_Nodes) isPeerChange_Change() {}
+
+func (*PeerChange_Event) isPeerChange_Change() {}
+
+// PeerEvent is an event the answering server wrote. It carries only what a
+// waiter checks to decide whether the event concerns it; the waiter then reads
+// the rest from the store.
+type PeerEvent struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Index         int64                  `protobuf:"varint,1,opt,name=index,proto3" json:"index,omitempty"`
+	Topic         string                 `protobuf:"bytes,2,opt,name=topic,proto3" json:"topic,omitempty"`
+	Namespace     string                 `protobuf:"bytes,3,opt,name=namespace,proto3" json:"namespace,omitempty"`
+	Job           string                 `protobuf:"bytes,4,opt,name=job,proto3" json:"job,omitempty"`
+	Key           string                 `protobuf:"bytes,5,opt,name=key,proto3" json:"key,omitempty"`
+	State         string                 `protobuf:"bytes,6,opt,name=state,proto3" json:"state,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PeerEvent) Reset() {
+	*x = PeerEvent{}
+	mi := &file_internal_agentrpc_agent_proto_msgTypes[17]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PeerEvent) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PeerEvent) ProtoMessage() {}
+
+func (x *PeerEvent) ProtoReflect() protoreflect.Message {
+	mi := &file_internal_agentrpc_agent_proto_msgTypes[17]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PeerEvent.ProtoReflect.Descriptor instead.
+func (*PeerEvent) Descriptor() ([]byte, []int) {
+	return file_internal_agentrpc_agent_proto_rawDescGZIP(), []int{17}
+}
+
+func (x *PeerEvent) GetIndex() int64 {
+	if x != nil {
+		return x.Index
+	}
+	return 0
+}
+
+func (x *PeerEvent) GetTopic() string {
+	if x != nil {
+		return x.Topic
+	}
+	return ""
+}
+
+func (x *PeerEvent) GetNamespace() string {
+	if x != nil {
+		return x.Namespace
+	}
+	return ""
+}
+
+func (x *PeerEvent) GetJob() string {
+	if x != nil {
+		return x.Job
+	}
+	return ""
+}
+
+func (x *PeerEvent) GetKey() string {
+	if x != nil {
+		return x.Key
+	}
+	return ""
+}
+
+func (x *PeerEvent) GetState() string {
+	if x != nil {
+		return x.State
+	}
+	return ""
+}
+
 // PeerNodes holds the answering server's name and the nodes connected to it.
 type PeerNodes struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -1085,7 +1256,7 @@ type PeerNodes struct {
 
 func (x *PeerNodes) Reset() {
 	*x = PeerNodes{}
-	mi := &file_internal_agentrpc_agent_proto_msgTypes[16]
+	mi := &file_internal_agentrpc_agent_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1097,7 +1268,7 @@ func (x *PeerNodes) String() string {
 func (*PeerNodes) ProtoMessage() {}
 
 func (x *PeerNodes) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_agentrpc_agent_proto_msgTypes[16]
+	mi := &file_internal_agentrpc_agent_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1110,7 +1281,7 @@ func (x *PeerNodes) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PeerNodes.ProtoReflect.Descriptor instead.
 func (*PeerNodes) Descriptor() ([]byte, []int) {
-	return file_internal_agentrpc_agent_proto_rawDescGZIP(), []int{16}
+	return file_internal_agentrpc_agent_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *PeerNodes) GetServer() string {
@@ -1141,7 +1312,7 @@ type PeerNode struct {
 
 func (x *PeerNode) Reset() {
 	*x = PeerNode{}
-	mi := &file_internal_agentrpc_agent_proto_msgTypes[17]
+	mi := &file_internal_agentrpc_agent_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1153,7 +1324,7 @@ func (x *PeerNode) String() string {
 func (*PeerNode) ProtoMessage() {}
 
 func (x *PeerNode) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_agentrpc_agent_proto_msgTypes[17]
+	mi := &file_internal_agentrpc_agent_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1166,7 +1337,7 @@ func (x *PeerNode) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PeerNode.ProtoReflect.Descriptor instead.
 func (*PeerNode) Descriptor() ([]byte, []int) {
-	return file_internal_agentrpc_agent_proto_rawDescGZIP(), []int{17}
+	return file_internal_agentrpc_agent_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *PeerNode) GetNode() *NodeRegisterRequest {
@@ -1210,7 +1381,7 @@ type PeerReservation struct {
 
 func (x *PeerReservation) Reset() {
 	*x = PeerReservation{}
-	mi := &file_internal_agentrpc_agent_proto_msgTypes[18]
+	mi := &file_internal_agentrpc_agent_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1222,7 +1393,7 @@ func (x *PeerReservation) String() string {
 func (*PeerReservation) ProtoMessage() {}
 
 func (x *PeerReservation) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_agentrpc_agent_proto_msgTypes[18]
+	mi := &file_internal_agentrpc_agent_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1235,7 +1406,7 @@ func (x *PeerReservation) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PeerReservation.ProtoReflect.Descriptor instead.
 func (*PeerReservation) Descriptor() ([]byte, []int) {
-	return file_internal_agentrpc_agent_proto_rawDescGZIP(), []int{18}
+	return file_internal_agentrpc_agent_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *PeerReservation) GetNode() string {
@@ -1345,7 +1516,19 @@ const file_internal_agentrpc_agent_proto_rawDesc = "" +
 	"\bLogChunk\x12\x12\n" +
 	"\x04data\x18\x01 \x01(\fR\x04data\x12\x16\n" +
 	"\x06offset\x18\x02 \x01(\x03R\x06offset\"\a\n" +
-	"\x05Empty\"V\n" +
+	"\x05Empty\"\x82\x01\n" +
+	"\n" +
+	"PeerChange\x124\n" +
+	"\x05nodes\x18\x01 \x01(\v2\x1c.vagabond.agent.v1.PeerNodesH\x00R\x05nodes\x124\n" +
+	"\x05event\x18\x02 \x01(\v2\x1c.vagabond.agent.v1.PeerEventH\x00R\x05eventB\b\n" +
+	"\x06change\"\x8f\x01\n" +
+	"\tPeerEvent\x12\x14\n" +
+	"\x05index\x18\x01 \x01(\x03R\x05index\x12\x14\n" +
+	"\x05topic\x18\x02 \x01(\tR\x05topic\x12\x1c\n" +
+	"\tnamespace\x18\x03 \x01(\tR\tnamespace\x12\x10\n" +
+	"\x03job\x18\x04 \x01(\tR\x03job\x12\x10\n" +
+	"\x03key\x18\x05 \x01(\tR\x03key\x12\x14\n" +
+	"\x05state\x18\x06 \x01(\tR\x05state\"V\n" +
 	"\tPeerNodes\x12\x16\n" +
 	"\x06server\x18\x01 \x01(\tR\x06server\x121\n" +
 	"\x05nodes\x18\x02 \x03(\v2\x1b.vagabond.agent.v1.PeerNodeR\x05nodes\"\xcc\x01\n" +
@@ -1367,9 +1550,9 @@ const file_internal_agentrpc_agent_proto_rawDesc = "" +
 	"\x06Cancel\x12#.vagabond.agent.v1.ExecutionRequest\x1a\x18.vagabond.agent.v1.Empty\x12H\n" +
 	"\aRelease\x12#.vagabond.agent.v1.ExecutionRequest\x1a\x18.vagabond.agent.v1.Empty\x12K\n" +
 	"\n" +
-	"StreamLogs\x12\x1e.vagabond.agent.v1.LogsRequest\x1a\x1b.vagabond.agent.v1.LogChunk0\x012\xdb\x01\n" +
-	"\x04Peer\x12?\n" +
-	"\x05Nodes\x12\x18.vagabond.agent.v1.Empty\x1a\x1c.vagabond.agent.v1.PeerNodes\x12G\n" +
+	"StreamLogs\x12\x1e.vagabond.agent.v1.LogsRequest\x1a\x1b.vagabond.agent.v1.LogChunk0\x012\xde\x01\n" +
+	"\x04Peer\x12B\n" +
+	"\x05Watch\x12\x18.vagabond.agent.v1.Empty\x1a\x1d.vagabond.agent.v1.PeerChange0\x01\x12G\n" +
 	"\aReserve\x12\".vagabond.agent.v1.PeerReservation\x1a\x18.vagabond.agent.v1.Empty\x12I\n" +
 	"\tUnreserve\x12\".vagabond.agent.v1.PeerReservation\x1a\x18.vagabond.agent.v1.EmptyB0Z.github.com/afreidah/vagabond/internal/agentrpcb\x06proto3"
 
@@ -1385,7 +1568,7 @@ func file_internal_agentrpc_agent_proto_rawDescGZIP() []byte {
 	return file_internal_agentrpc_agent_proto_rawDescData
 }
 
-var file_internal_agentrpc_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 21)
+var file_internal_agentrpc_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 23)
 var file_internal_agentrpc_agent_proto_goTypes = []any{
 	(*NodeRegisterRequest)(nil),   // 0: vagabond.agent.v1.NodeRegisterRequest
 	(*NodeExecutor)(nil),          // 1: vagabond.agent.v1.NodeExecutor
@@ -1403,61 +1586,65 @@ var file_internal_agentrpc_agent_proto_goTypes = []any{
 	(*LogsRequest)(nil),           // 13: vagabond.agent.v1.LogsRequest
 	(*LogChunk)(nil),              // 14: vagabond.agent.v1.LogChunk
 	(*Empty)(nil),                 // 15: vagabond.agent.v1.Empty
-	(*PeerNodes)(nil),             // 16: vagabond.agent.v1.PeerNodes
-	(*PeerNode)(nil),              // 17: vagabond.agent.v1.PeerNode
-	(*PeerReservation)(nil),       // 18: vagabond.agent.v1.PeerReservation
-	nil,                           // 19: vagabond.agent.v1.NodeRegisterRequest.LabelsEntry
-	nil,                           // 20: vagabond.agent.v1.Workload.EnvEntry
-	(*durationpb.Duration)(nil),   // 21: google.protobuf.Duration
-	(*timestamppb.Timestamp)(nil), // 22: google.protobuf.Timestamp
+	(*PeerChange)(nil),            // 16: vagabond.agent.v1.PeerChange
+	(*PeerEvent)(nil),             // 17: vagabond.agent.v1.PeerEvent
+	(*PeerNodes)(nil),             // 18: vagabond.agent.v1.PeerNodes
+	(*PeerNode)(nil),              // 19: vagabond.agent.v1.PeerNode
+	(*PeerReservation)(nil),       // 20: vagabond.agent.v1.PeerReservation
+	nil,                           // 21: vagabond.agent.v1.NodeRegisterRequest.LabelsEntry
+	nil,                           // 22: vagabond.agent.v1.Workload.EnvEntry
+	(*durationpb.Duration)(nil),   // 23: google.protobuf.Duration
+	(*timestamppb.Timestamp)(nil), // 24: google.protobuf.Timestamp
 }
 var file_internal_agentrpc_agent_proto_depIdxs = []int32{
-	19, // 0: vagabond.agent.v1.NodeRegisterRequest.labels:type_name -> vagabond.agent.v1.NodeRegisterRequest.LabelsEntry
+	21, // 0: vagabond.agent.v1.NodeRegisterRequest.labels:type_name -> vagabond.agent.v1.NodeRegisterRequest.LabelsEntry
 	3,  // 1: vagabond.agent.v1.NodeRegisterRequest.capacity:type_name -> vagabond.agent.v1.Resources
 	2,  // 2: vagabond.agent.v1.NodeRegisterRequest.held:type_name -> vagabond.agent.v1.Held
 	1,  // 3: vagabond.agent.v1.NodeRegisterRequest.executors:type_name -> vagabond.agent.v1.NodeExecutor
 	3,  // 4: vagabond.agent.v1.NodeExecutor.overhead:type_name -> vagabond.agent.v1.Resources
 	3,  // 5: vagabond.agent.v1.Held.resources:type_name -> vagabond.agent.v1.Resources
-	20, // 6: vagabond.agent.v1.Workload.env:type_name -> vagabond.agent.v1.Workload.EnvEntry
+	22, // 6: vagabond.agent.v1.Workload.env:type_name -> vagabond.agent.v1.Workload.EnvEntry
 	3,  // 7: vagabond.agent.v1.Workload.resources:type_name -> vagabond.agent.v1.Resources
-	21, // 8: vagabond.agent.v1.Workload.timeout:type_name -> google.protobuf.Duration
+	23, // 8: vagabond.agent.v1.Workload.timeout:type_name -> google.protobuf.Duration
 	7,  // 9: vagabond.agent.v1.Workload.files:type_name -> vagabond.agent.v1.File
 	6,  // 10: vagabond.agent.v1.Workload.service:type_name -> vagabond.agent.v1.WorkloadService
-	21, // 11: vagabond.agent.v1.WorkloadService.idle:type_name -> google.protobuf.Duration
+	23, // 11: vagabond.agent.v1.WorkloadService.idle:type_name -> google.protobuf.Duration
 	5,  // 12: vagabond.agent.v1.SubmitRequest.workload:type_name -> vagabond.agent.v1.Workload
-	22, // 13: vagabond.agent.v1.ExecutionStatus.started_at:type_name -> google.protobuf.Timestamp
-	22, // 14: vagabond.agent.v1.ExecutionStatus.ended_at:type_name -> google.protobuf.Timestamp
-	21, // 15: vagabond.agent.v1.ExecutionResult.duration:type_name -> google.protobuf.Duration
-	17, // 16: vagabond.agent.v1.PeerNodes.nodes:type_name -> vagabond.agent.v1.PeerNode
-	0,  // 17: vagabond.agent.v1.PeerNode.node:type_name -> vagabond.agent.v1.NodeRegisterRequest
-	22, // 18: vagabond.agent.v1.PeerNode.connected:type_name -> google.protobuf.Timestamp
-	3,  // 19: vagabond.agent.v1.PeerNode.free:type_name -> vagabond.agent.v1.Resources
-	3,  // 20: vagabond.agent.v1.PeerReservation.need:type_name -> vagabond.agent.v1.Resources
-	0,  // 21: vagabond.agent.v1.Node.Register:input_type -> vagabond.agent.v1.NodeRegisterRequest
-	8,  // 22: vagabond.agent.v1.AgentExecutions.Submit:input_type -> vagabond.agent.v1.SubmitRequest
-	10, // 23: vagabond.agent.v1.AgentExecutions.Status:input_type -> vagabond.agent.v1.ExecutionRequest
-	10, // 24: vagabond.agent.v1.AgentExecutions.Result:input_type -> vagabond.agent.v1.ExecutionRequest
-	10, // 25: vagabond.agent.v1.AgentExecutions.Cancel:input_type -> vagabond.agent.v1.ExecutionRequest
-	10, // 26: vagabond.agent.v1.AgentExecutions.Release:input_type -> vagabond.agent.v1.ExecutionRequest
-	13, // 27: vagabond.agent.v1.AgentExecutions.StreamLogs:input_type -> vagabond.agent.v1.LogsRequest
-	15, // 28: vagabond.agent.v1.Peer.Nodes:input_type -> vagabond.agent.v1.Empty
-	18, // 29: vagabond.agent.v1.Peer.Reserve:input_type -> vagabond.agent.v1.PeerReservation
-	18, // 30: vagabond.agent.v1.Peer.Unreserve:input_type -> vagabond.agent.v1.PeerReservation
-	4,  // 31: vagabond.agent.v1.Node.Register:output_type -> vagabond.agent.v1.NodeRegisterResponse
-	9,  // 32: vagabond.agent.v1.AgentExecutions.Submit:output_type -> vagabond.agent.v1.Submission
-	11, // 33: vagabond.agent.v1.AgentExecutions.Status:output_type -> vagabond.agent.v1.ExecutionStatus
-	12, // 34: vagabond.agent.v1.AgentExecutions.Result:output_type -> vagabond.agent.v1.ExecutionResult
-	15, // 35: vagabond.agent.v1.AgentExecutions.Cancel:output_type -> vagabond.agent.v1.Empty
-	15, // 36: vagabond.agent.v1.AgentExecutions.Release:output_type -> vagabond.agent.v1.Empty
-	14, // 37: vagabond.agent.v1.AgentExecutions.StreamLogs:output_type -> vagabond.agent.v1.LogChunk
-	16, // 38: vagabond.agent.v1.Peer.Nodes:output_type -> vagabond.agent.v1.PeerNodes
-	15, // 39: vagabond.agent.v1.Peer.Reserve:output_type -> vagabond.agent.v1.Empty
-	15, // 40: vagabond.agent.v1.Peer.Unreserve:output_type -> vagabond.agent.v1.Empty
-	31, // [31:41] is the sub-list for method output_type
-	21, // [21:31] is the sub-list for method input_type
-	21, // [21:21] is the sub-list for extension type_name
-	21, // [21:21] is the sub-list for extension extendee
-	0,  // [0:21] is the sub-list for field type_name
+	24, // 13: vagabond.agent.v1.ExecutionStatus.started_at:type_name -> google.protobuf.Timestamp
+	24, // 14: vagabond.agent.v1.ExecutionStatus.ended_at:type_name -> google.protobuf.Timestamp
+	23, // 15: vagabond.agent.v1.ExecutionResult.duration:type_name -> google.protobuf.Duration
+	18, // 16: vagabond.agent.v1.PeerChange.nodes:type_name -> vagabond.agent.v1.PeerNodes
+	17, // 17: vagabond.agent.v1.PeerChange.event:type_name -> vagabond.agent.v1.PeerEvent
+	19, // 18: vagabond.agent.v1.PeerNodes.nodes:type_name -> vagabond.agent.v1.PeerNode
+	0,  // 19: vagabond.agent.v1.PeerNode.node:type_name -> vagabond.agent.v1.NodeRegisterRequest
+	24, // 20: vagabond.agent.v1.PeerNode.connected:type_name -> google.protobuf.Timestamp
+	3,  // 21: vagabond.agent.v1.PeerNode.free:type_name -> vagabond.agent.v1.Resources
+	3,  // 22: vagabond.agent.v1.PeerReservation.need:type_name -> vagabond.agent.v1.Resources
+	0,  // 23: vagabond.agent.v1.Node.Register:input_type -> vagabond.agent.v1.NodeRegisterRequest
+	8,  // 24: vagabond.agent.v1.AgentExecutions.Submit:input_type -> vagabond.agent.v1.SubmitRequest
+	10, // 25: vagabond.agent.v1.AgentExecutions.Status:input_type -> vagabond.agent.v1.ExecutionRequest
+	10, // 26: vagabond.agent.v1.AgentExecutions.Result:input_type -> vagabond.agent.v1.ExecutionRequest
+	10, // 27: vagabond.agent.v1.AgentExecutions.Cancel:input_type -> vagabond.agent.v1.ExecutionRequest
+	10, // 28: vagabond.agent.v1.AgentExecutions.Release:input_type -> vagabond.agent.v1.ExecutionRequest
+	13, // 29: vagabond.agent.v1.AgentExecutions.StreamLogs:input_type -> vagabond.agent.v1.LogsRequest
+	15, // 30: vagabond.agent.v1.Peer.Watch:input_type -> vagabond.agent.v1.Empty
+	20, // 31: vagabond.agent.v1.Peer.Reserve:input_type -> vagabond.agent.v1.PeerReservation
+	20, // 32: vagabond.agent.v1.Peer.Unreserve:input_type -> vagabond.agent.v1.PeerReservation
+	4,  // 33: vagabond.agent.v1.Node.Register:output_type -> vagabond.agent.v1.NodeRegisterResponse
+	9,  // 34: vagabond.agent.v1.AgentExecutions.Submit:output_type -> vagabond.agent.v1.Submission
+	11, // 35: vagabond.agent.v1.AgentExecutions.Status:output_type -> vagabond.agent.v1.ExecutionStatus
+	12, // 36: vagabond.agent.v1.AgentExecutions.Result:output_type -> vagabond.agent.v1.ExecutionResult
+	15, // 37: vagabond.agent.v1.AgentExecutions.Cancel:output_type -> vagabond.agent.v1.Empty
+	15, // 38: vagabond.agent.v1.AgentExecutions.Release:output_type -> vagabond.agent.v1.Empty
+	14, // 39: vagabond.agent.v1.AgentExecutions.StreamLogs:output_type -> vagabond.agent.v1.LogChunk
+	16, // 40: vagabond.agent.v1.Peer.Watch:output_type -> vagabond.agent.v1.PeerChange
+	15, // 41: vagabond.agent.v1.Peer.Reserve:output_type -> vagabond.agent.v1.Empty
+	15, // 42: vagabond.agent.v1.Peer.Unreserve:output_type -> vagabond.agent.v1.Empty
+	33, // [33:43] is the sub-list for method output_type
+	23, // [23:33] is the sub-list for method input_type
+	23, // [23:23] is the sub-list for extension type_name
+	23, // [23:23] is the sub-list for extension extendee
+	0,  // [0:23] is the sub-list for field type_name
 }
 
 func init() { file_internal_agentrpc_agent_proto_init() }
@@ -1466,13 +1653,17 @@ func file_internal_agentrpc_agent_proto_init() {
 		return
 	}
 	file_internal_agentrpc_agent_proto_msgTypes[12].OneofWrappers = []any{}
+	file_internal_agentrpc_agent_proto_msgTypes[16].OneofWrappers = []any{
+		(*PeerChange_Nodes)(nil),
+		(*PeerChange_Event)(nil),
+	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_internal_agentrpc_agent_proto_rawDesc), len(file_internal_agentrpc_agent_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   21,
+			NumMessages:   23,
 			NumExtensions: 0,
 			NumServices:   3,
 		},

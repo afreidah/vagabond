@@ -34,18 +34,18 @@ Interactive version, with notes on each loop:
 | [Reservation reaper](#reservation-reaper) | 5m | Yes, before serving | Store: reservations over 1h old and their execution records | Reservation kept, warn |
 | [Dispatch claim](#dispatch-claim) | 30s | Yes, before serving | Store: dispatches not done with a lapsed lease | Warn, retried next tick |
 | [Garbage collection](#garbage-collection) | 1h, and on `POST /v1/system/gc` | No | Store: output of executions that ended over `log_retention` ago; dispatches done over `execution_retention` ago, with their executions; events written over `event_retention` ago | Warn, retried next tick |
-| [Periodic launches](#periodic-launches) | Until the next launch is due, 1m at most | Yes, without holding up serving | Store: periodic jobs and their last launch; one dispatch per launch | Warn, retried within 1m |
-| [Deployer](#deployer) | 5s, and on `job register` or `job stop` | Yes, without holding up serving | Store: service jobs and `deployments`; each provider's `Service` calls | Warn, retried next tick; a failed deployment deployed again after 5m |
+| [Periodic launches](#periodic-launches) | Until the next launch is due, 1m at most, and on a `job register` or `job stop` on any server | Yes, without holding up serving | Store: periodic jobs and their last launch; one dispatch per launch | Warn, retried within 1m |
+| [Deployer](#deployer) | 5s, and on a `job register` or `job stop` on any server | Yes, without holding up serving | Store: service jobs and `deployments`; each provider's `Service` calls | Warn, retried next tick; a failed deployment deployed again after 5m |
 | [Signing key refresh](#signing-key-refresh) | 10m, with a `vault` block | Yes, before serving | Store: `signing_keys` | Last keys kept, warn |
 | [Certificate reload](#certificate-reload) | On `SIGHUP`, with a `tls`, `agent_tls`, `peer_tls` or proxy `tls` block | No | Those blocks' certificate and key files | Pair before kept, warn |
 | [Dispatch runner](#dispatch-runner) | Per dispatch | | Store, ledger | Dispatch ends `unanswered` |
 | [Execution runner](#execution-runner) | Per execution, polling 2s to 15s | | Provider, store, ledger | Write retried, warn; refused write stops it |
-| [Lease renewal](#lease-renewal) | 20s per open dispatch | | Store: the dispatch's lease | Ignored; stale lease stops every runner |
+| [Lease renewal](#lease-renewal) | 20s per open dispatch, and at once on its `stopping` event | | Store: the dispatch's lease | Ignored; stale lease stops every runner |
 | [Output capture](#output-capture) | Per running execution, storing every 1s | | Provider `CaptureLogs`, store: the execution's output | Warn, called again; past the end, output marked truncated |
 | [Output follow](#output-follow) | 1s re-read, per followed request | | Store: one execution and its output | Response ends, warn |
 | [Agent listener](#agent-listener) | Long-running | Yes | Agent connections | Session dropped, node forgotten |
 | [Peer listener](#peer-listener) | Long-running, with `peer_bind` | Yes | Other servers' connections; this server's nodes | Session dropped |
-| [Joining peers](#joining-peers) | Lookup every 10s; each peer's nodes every 1s | Yes | DNS; each peer's `Nodes` call | Peer and its nodes forgotten, dialled again at the next lookup, warn |
+| [Joining peers](#joining-peers) | Lookup every 10s; one `Watch` stream per peer | Yes | DNS; each peer's nodes and events | Peer and its nodes forgotten, dialled again at the next lookup, warn |
 | [Proxy listener](#proxy-listener) | Long-running, with a `proxy` block | Yes | Services' requests, each provider's transport | `502` or `503` to the caller, warn |
 | [Service routes](#service-routes) | 2s, with a `proxy` block | Yes, before the proxy serves | Store: service jobs and `deployments`; ledger: the proxy's quota blocks | Last routes kept, warn |
 | [Store health](#store-health) | Per request | | Store ping | 503 from `GET /v1/health` |
@@ -332,7 +332,7 @@ crons matches.
 |---|---|
 | Interval | Until the earliest next launch of any periodic job, 1m at most |
 | At startup | At once, without holding up serving |
-| Also | Straight after a `job register` or `job stop` on this server |
+| Also | Straight after a `job register` or `job stop` on this server or one it has joined |
 | Selects | Every job, in any namespace, that has a schedule and is not stopped |
 | Touches | Store: `jobs` and `periodic_launches` ([Database](database.md#periodic_launches)); `dispatches`, for a schedule with `prohibit_overlap` |
 
@@ -348,7 +348,8 @@ crons matches.
   `job dispatch` would, on a [dispatch runner](#dispatch-runner).
 - One job failing does not hold up the others. A job whose launch failed
   waits for its next match rather than retrying at once.
-- The 1m limit is how soon a job registered through another server is seen.
+- A job registered through a server this one hasn't joined is seen within
+  the 1m limit.
 
 **Logs:** info `periodic launch` with `namespace`, `job`, `job_version` and
 `dispatch_id`; info `periodic launch skipped` with `reason` when overlap is
@@ -363,9 +364,9 @@ current version and the providers that may host it, through each provider's
 
 | | |
 |---|---|
-| Interval | 5s |
+| Interval | 5s, which stays because each pass also asks providers whether their deployments are ready |
 | At startup | At once, without holding up serving |
-| Also | Straight after a `job register` or `job stop` on this server |
+| Also | Straight after a `job register` or `job stop` on this server or one it has joined |
 | Selects | Every service job, in any namespace, that is not stopped, and every deployment |
 | Touches | Store: `jobs`, `job_versions` and `deployments` ([Database](database.md)); the providers' `Deploy`, `Deployment` and `Undeploy` |
 
@@ -481,7 +482,9 @@ every execution is released ([Leases](dispatch.md#leases)).
   lease lost: every runner under it stops, the dispatch starts no further task
   and does not write its ending.
 - Each renewal returns any cancel requested from another server; one that
-  carries a request cancels the dispatch.
+  carries a request cancels the dispatch. The `stopping` event a request
+  writes, heard from any server, renews at once, so the dispatch stops without
+  waiting for the next tick.
 - Runs on a context detached from the dispatch, so a cancelled dispatch keeps
   its lease until every execution is released.
 
@@ -573,9 +576,14 @@ session. Without `peer_bind` there is no listener and no joining.
 - Each connection is a yamux session, accepted as an agent's is: a TLS
   handshake within 10s on a `peer_tls` listener, keepalives, and failed
   accepts retried 5ms doubling to 1s.
-- On it the server answers three calls: `Nodes`, listing its own nodes with
-  the room free on each; `Reserve`, setting aside room on one of them under
-  the same lock its own placements take; and `Unreserve`.
+- On it the server answers three calls: `Watch`, a stream described below;
+  `Reserve`, setting aside room on one of them under the same lock its own
+  placements take; and `Unreserve`.
+- `Watch` first sends this server's own nodes with the room free on each, and
+  sends that list again each time a node connects or leaves or room is
+  reserved or released. In between, it sends each event this server saves
+  ([Stream events](api.md#stream-events)). A caller that falls 1024 events
+  behind has its stream ended with `ResourceExhausted`, and dials again.
 - A stream the other server opens names one of this server's nodes, and is
   joined to a stream on that node's agent session. Calls to the node and
   requests to its service instances pass this way.
@@ -594,11 +602,14 @@ Dials every server in `join` and keeps a list of each one's nodes
   is dialled, presenting the `peer_tls` certificate.
 - A server that answers with this server's own name is this server; that
   address is never dialled again.
-- Each peer is asked for its nodes every second, with a 5s timeout. Its nodes
-  join this server's own in plans, placements, `GET /v1/nodes` and the
-  service proxy.
-- A failed call drops the peer and its nodes. The address is dialled again at
-  the next lookup.
+- Each peer is watched through its `Watch` stream. Its nodes join this
+  server's own in plans, placements, `GET /v1/nodes` and the service proxy.
+  Its events wake this server's event streams, launch and deploy passes, and
+  the lease of a run someone asked to stop. Every server joins every other,
+  so an event is never passed on a second time.
+- A stream that breaks, or a peer whose yamux keepalive fails, within about
+  30s of it going away, drops the peer and its nodes. The address is dialled
+  again at the next lookup.
 - Room on a peer's node is reserved and released by calling that peer, each
   release with a 5s timeout.
 

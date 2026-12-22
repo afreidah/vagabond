@@ -37,7 +37,8 @@ Usage: vagabond dispatch cancel [options] <id>
   unanswered. A dispatch that already ended is left as it is.
 
   The server holding the run stops it, at once when that is the server asked
-  and otherwise within 20 seconds; dispatch status shows when it has ended.
+  or one it has joined, and otherwise within 20 seconds; dispatch status shows
+  when it has ended.
 `
 
 	return clientHelp(text)
