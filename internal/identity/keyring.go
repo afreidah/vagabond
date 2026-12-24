@@ -33,19 +33,19 @@ import (
 // CONSTANTS
 // -------------------------------------------------------------------------
 
-// How keys and tokens age. A key is replaced after RotateAfter. Every server
-// reads the keys each RefreshEvery, so a key signs only once that old. A token
-// lives TokenTTL, and a replaced key stays published retireAfter, far longer
-// than any token it signed.
+// How keys age. A key is replaced after RotateAfter. Every server reads the
+// keys each RefreshEvery, so a key signs only once that old. A replaced key
+// stays published retireAfter, longer than any token it signed lives, which is
+// job.MaxIdentityTTL at most.
 const (
 	RotateAfter  = 30 * 24 * time.Hour
 	RefreshEvery = 10 * time.Minute
-	TokenTTL     = 15 * time.Minute
 	retireAfter  = 24 * time.Hour
 )
 
-// Audience is who a token is for, which Vault's role must bind.
-const Audience = "vault.io"
+// Algorithm is what every token is signed with, and every published key
+// verifies.
+const Algorithm = jose.RS256
 
 // keyBits is each key's RSA size.
 const keyBits = 2048
@@ -66,9 +66,9 @@ type Store interface {
 	DeleteSigningKey(ctx context.Context, id string) error
 }
 
-// Claims is who a token says a task is: its namespace, job, task and the
-// execution being submitted.
-type Claims struct {
+// Workload is who a token says a task is: its namespace, job, task, and the
+// execution or service instance it runs as.
+type Workload struct {
 	Namespace string `json:"vagabond_namespace"`
 	Job       string `json:"vagabond_job"`
 	Task      string `json:"vagabond_task"`
@@ -82,20 +82,21 @@ type key struct {
 	private *rsa.PrivateKey
 }
 
-// Keyring holds the keys last read from store, newest first. Its methods are
-// safe to call at once.
+// Keyring holds the keys last read from store, newest first, and the issuer
+// its tokens name, empty for none. Its methods are safe to call at once.
 type Keyring struct {
-	store Store
-	now   func() time.Time
+	store  Store
+	issuer string
+	now    func() time.Time
 
 	mu   sync.RWMutex
 	keys []key
 }
 
-// New returns a keyring over store that has read nothing yet, reading the time
-// from now. Refresh fills it.
-func New(store Store, now func() time.Time) *Keyring {
-	return &Keyring{store: store, now: now}
+// New returns a keyring over store that has read nothing yet, its tokens
+// naming issuer, reading the time from now. Refresh fills it.
+func New(store Store, issuer string, now func() time.Time) *Keyring {
+	return &Keyring{store: store, issuer: issuer, now: now}
 }
 
 // -------------------------------------------------------------------------
@@ -173,11 +174,11 @@ func (k *Keyring) rotate(ctx context.Context, now time.Time) ([]state.SigningKey
 // SIGNING AND PUBLISHING
 // -------------------------------------------------------------------------
 
-// Sign returns a token naming the task c describes, for Audience, living
-// TokenTTL. It is signed with the newest key older than RefreshEvery, which
-// every server already publishes, or the oldest key when none is that old,
-// as in a store just made.
-func (k *Keyring) Sign(c Claims) (string, error) {
+// Sign returns a token naming the workload w, for the audiences in aud, living
+// ttl. It is signed with the newest key older than RefreshEvery, which every
+// server already publishes, or the oldest key when none is that old, as in a
+// store just made.
+func (k *Keyring) Sign(w Workload, aud []string, ttl time.Duration) (string, error) {
 	now := k.now()
 
 	k.mu.RLock()
@@ -189,7 +190,7 @@ func (k *Keyring) Sign(c Claims) (string, error) {
 	}
 
 	signer, err := jose.NewSigner(jose.SigningKey{
-		Algorithm: jose.RS256,
+		Algorithm: Algorithm,
 		Key:       jose.JSONWebKey{Key: signing.private, KeyID: signing.id},
 	}, (&jose.SignerOptions{}).WithType("JWT"))
 	if err != nil {
@@ -197,14 +198,15 @@ func (k *Keyring) Sign(c Claims) (string, error) {
 	}
 
 	token, err := jwt.Signed(signer).Claims(jwt.Claims{
-		Subject:   c.Namespace + ":" + c.Job + ":" + c.Task,
-		Audience:  jwt.Audience{Audience},
+		Issuer:    k.issuer,
+		Subject:   w.Namespace + ":" + w.Job + ":" + w.Task,
+		Audience:  jwt.Audience(aud),
 		IssuedAt:  jwt.NewNumericDate(now),
 		NotBefore: jwt.NewNumericDate(now),
-		Expiry:    jwt.NewNumericDate(now.Add(TokenTTL)),
-	}).Claims(c).Serialize()
+		Expiry:    jwt.NewNumericDate(now.Add(ttl)),
+	}).Claims(w).Serialize()
 	if err != nil {
-		return "", fmt.Errorf("signing the identity of %s: %w", c.Execution, err)
+		return "", fmt.Errorf("signing the identity of %s: %w", w.Execution, err)
 	}
 
 	return token, nil
@@ -226,8 +228,8 @@ func (k *Keyring) signing(now time.Time) (key, bool) {
 	return k.keys[len(k.keys)-1], true
 }
 
-// JWKS is the public half of every key read, with its ID, for Vault to verify
-// tokens against. It is ErrNoKey before the first read.
+// JWKS is the public half of every key read, with its ID, for whoever trusts
+// the tokens to verify them against. It is ErrNoKey before the first read.
 func (k *Keyring) JWKS() (jose.JSONWebKeySet, error) {
 	k.mu.RLock()
 	defer k.mu.RUnlock()
@@ -242,7 +244,7 @@ func (k *Keyring) JWKS() (jose.JSONWebKeySet, error) {
 		set.Keys = append(set.Keys, jose.JSONWebKey{
 			Key:       &published.private.PublicKey,
 			KeyID:     published.id,
-			Algorithm: string(jose.RS256),
+			Algorithm: string(Algorithm),
 			Use:       "sig",
 		})
 	}

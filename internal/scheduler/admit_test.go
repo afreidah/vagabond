@@ -351,7 +351,7 @@ func TestAdmitNamesTheFirstMissingFeature(t *testing.T) {
 		{images, ReasonNetworkUnsupported, "The task requires internet egress and this provider offers none."},
 		{internet, ReasonNetworkUnsupported, "The task requires private networking and this provider offers none."},
 		{networks, ReasonVaultUnsupported, "The task reads secrets from Vault, and this provider is not set to take them."},
-		{vault, ReasonFilesUnsupported, "The task's templates write files, and this provider places none."},
+		{vault, ReasonFilesUnsupported, "The task's templates or identities write files, and this provider places none."},
 	} {
 		in := baseInput()
 		in.Capabilities.Features = tc.features

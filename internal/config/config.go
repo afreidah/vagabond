@@ -109,6 +109,7 @@ type ServerBlock struct {
 	LogRetention       *job.Duration `hcl:"log_retention,optional"`
 	ExecutionRetention *job.Duration `hcl:"execution_retention,optional"`
 	EventRetention     *job.Duration `hcl:"event_retention,optional"`
+	OIDCIssuer         *string       `hcl:"oidc_issuer,optional"`
 	TLS                *TLSBlock     `hcl:"tls,block"`
 	AgentTLS           *TLSBlock     `hcl:"agent_tls,block"`
 	PeerTLS            *TLSBlock     `hcl:"peer_tls,block"`
@@ -495,6 +496,7 @@ func (s *ServerBlock) validate() hcl.Diagnostics {
 		"how long a done dispatch and its executions are kept")...)
 	diags = append(diags, positiveDuration(owner, "event_retention", s.EventRetention,
 		"how long an event is kept for a stream to resume from")...)
+	diags = append(diags, s.validateIssuer()...)
 
 	return append(diags, s.Vault.validate()...)
 }

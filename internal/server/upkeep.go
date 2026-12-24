@@ -92,9 +92,7 @@ func (s *Server) startUpkeep(ctx context.Context) *sync.WaitGroup {
 		})
 	})
 
-	if s.keys != nil {
-		wg.Go(func() { s.every(ctx, keysTask, identity.RefreshEvery, s.keys.Refresh) })
-	}
+	wg.Go(func() { s.every(ctx, keysTask, identity.RefreshEvery, s.keys.Refresh) })
 
 	// Periodic jobs and services get their first pass at once, without holding up serving
 	wg.Go(func() { s.repeat(ctx, s.events.Wake(ctx, jobChanged), time.Now(), s.launchPass) })

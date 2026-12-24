@@ -214,7 +214,7 @@ func (p *Proxy) target(ctx context.Context, r *deployment.Record, billing plugin
 
 	// Each instance is rendered as a workload of its own, in the deployment's namespace and job
 	render := func(ctx context.Context, id execution.ID, task *job.Task) (*job.Task, error) {
-		return p.cfg.Render(ctx, identity.Claims{
+		return p.cfg.Render(ctx, identity.Workload{
 			Namespace: r.Namespace, Job: r.Job, Task: task.Name, Execution: id.String(),
 		}, task)
 	}

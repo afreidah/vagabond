@@ -107,22 +107,22 @@ func (d *Dispatcher) submit(
 	return sub, task.Scrub(err)
 }
 
-// errNoRenderer reports a task with templates on a dispatcher given no way to
-// render them.
-var errNoRenderer = errors.New("this dispatcher renders no templates")
+// errNoRenderer reports a task with templates or identities on a dispatcher
+// given no way to render them.
+var errNoRenderer = errors.New("this dispatcher renders no templates or identities")
 
-// render is the copy of task its templates rendered for rec, or task itself
-// when it has none. A dispatcher with no renderer refuses a task with
-// templates.
+// render is the copy of task rendered for rec, or task itself when it renders
+// nothing. A dispatcher with no renderer refuses a task that renders
+// something.
 func (d *Dispatcher) render(ctx context.Context, rec *execution.Record, task *job.Task) (*job.Task, error) {
 	switch {
-	case len(task.Templates) == 0:
+	case !task.Renders():
 		return task, nil
 	case d.renderer == nil:
 		return nil, errNoRenderer
 	}
 
-	return d.renderer.Render(ctx, identity.Claims{
+	return d.renderer.Render(ctx, identity.Workload{
 		Namespace: rec.Namespace, Job: rec.Job, Task: rec.Task, Execution: rec.ID.String(),
 	}, task)
 }

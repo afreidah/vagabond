@@ -72,7 +72,7 @@ type Config struct {
 	Jobs        Jobs
 	Deployments Deployments
 	Spec        func(ctx context.Context, namespace, name string, version int64) (*job.Job, error)
-	Render      func(ctx context.Context, c identity.Claims, task *job.Task) (*job.Task, error)
+	Render      func(ctx context.Context, w identity.Workload, task *job.Task) (*job.Task, error)
 	Providers   Providers
 	Ledger      Ledger
 	Authorize   func(secret, namespace string) int

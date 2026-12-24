@@ -72,6 +72,11 @@ does not use or require Nomad.
   identity token, logs in to Vault's JWT auth method with it at submit, and
   publishes its rotating signing keys at `/.well-known/jwks.json`. Only
   providers with `vault = true` take such tasks.
+- Workload identity: a task's `identity` blocks ask the server for signed
+  tokens naming the task, for the audiences they list, handed over in its
+  environment or as files. With `oidc_issuer` set, the server answers OpenID
+  Connect discovery, so a cloud's workload identity federation can trust the
+  tokens.
 - Periodic jobs: a registered job with a `periodic` block launches whenever
   one of its crons matches, in a time zone of its choosing, once across every
   server sharing the store, optionally skipping a launch while the last one

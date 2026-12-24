@@ -7,9 +7,8 @@ weight: 440
 
 The server keeps its view of providers, quota and dispatches current, its
 stored output and run history within their retention, its periodic jobs
-launching, its services deployed and, with a
-`vault` block, its signing keys rotated, with eight upkeep loops, nine with a
-`vault` block. With a `proxy` block it also serves services' requests and
+launching, its services deployed and its signing keys rotated, with nine
+upkeep loops. With a `proxy` block it also serves services' requests and
 refreshes their routes. It runs each dispatch, execution, lease, agent session and
 followed log stream in its own goroutine. The agent holds one connection to the server and reports its
 workloads on a timer, stops idle service instances, cuts its containers' logs
@@ -36,7 +35,7 @@ Interactive version, with notes on each loop:
 | [Garbage collection](#garbage-collection) | 1h, and on `POST /v1/system/gc` | No | Store: output of executions that ended over `log_retention` ago; dispatches done over `execution_retention` ago, with their executions; events written over `event_retention` ago | Warn, retried next tick |
 | [Periodic launches](#periodic-launches) | Until the next launch is due, 1m at most, and on a `job register` or `job stop` on any server | Yes, without holding up serving | Store: periodic jobs and their last launch; one dispatch per launch | Warn, retried within 1m |
 | [Deployer](#deployer) | 5s, and on a `job register` or `job stop` on any server | Yes, without holding up serving | Store: service jobs and `deployments`; each provider's `Service` calls | Warn, retried next tick; a failed deployment deployed again after 5m |
-| [Signing key refresh](#signing-key-refresh) | 10m, with a `vault` block | Yes, before serving | Store: `signing_keys` | Last keys kept, warn |
+| [Signing key refresh](#signing-key-refresh) | 10m | Yes, before serving | Store: `signing_keys` | Last keys kept, warn |
 | [Certificate reload](#certificate-reload) | On `SIGHUP`, with a `tls`, `agent_tls`, `peer_tls` or proxy `tls` block | No | Those blocks' certificate and key files | Pair before kept, warn |
 | [Dispatch runner](#dispatch-runner) | Per dispatch | | Store, ledger | Dispatch ends `unanswered` |
 | [Execution runner](#execution-runner) | Per execution, polling 2s to 15s | | Provider, store, ledger | Write retried, warn; refused write stops it |
@@ -73,7 +72,7 @@ not swept ([Node reservations](#node-reservations)).
 
 ## Server
 
-The upkeep loops, eight and with a `vault` block nine, start when the server
+The nine upkeep loops start when the server
 begins serving and stop when it shuts down. Each tick runs synchronously; a
 run longer than its interval is followed immediately by the next, and ticks do
 not pile up. The first tick is one interval after startup. Capability
@@ -164,8 +163,10 @@ another server took overran.
 
 Reads the keys the server signs task identities with, makes a new one when
 the newest is due, and deletes those a newer key replaced long enough ago
-([Workload identity](architecture.md#workload-identity)). Runs only on a
-server with a [`vault` block](configuration.md#vault-block).
+([Workload identity](architecture.md#workload-identity)). Runs on every
+server, with or without a [`vault` block](configuration.md#vault-block),
+since an [`identity` block](job-specification.md#identity-block) needs no
+Vault.
 
 | | |
 |---|---|
@@ -177,9 +178,9 @@ server with a [`vault` block](configuration.md#vault-block).
 
 - The keys read replace the set the server signs with and publishes at
   `/.well-known/jwks.json`. A failed read keeps the last set; a server that
-  could not read them at startup signs nothing, failing every login with
-  `no signing key has been read yet`, and answers the key set with 503 until
-  the next tick.
+  could not read them at startup signs nothing, failing every login and
+  identity with `no signing key has been read yet`, and answers the key set
+  with 503 until the next tick.
 - A rotation inserts only while no key younger than 30 days exists, in one
   serializable transaction, so servers rotating together store one key.
 - Under `-dev` the keys are in memory, and a restart makes a new one.

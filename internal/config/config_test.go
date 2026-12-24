@@ -209,6 +209,21 @@ provider "fn" {
     auth_path = "/"`),
 			want: "Empty Vault auth_path",
 		},
+		"default identity ttl past the longest": {
+			src: vaultServer(`address = "https://vault:8200"
+    default_identity {
+      ttl = "13h"
+    }`),
+			want: "Invalid default_identity ttl",
+		},
+		"oidc_issuer with a path": {
+			src:  `server { oidc_issuer = "https://vagabond.example.com/api" }`,
+			want: "Invalid oidc_issuer",
+		},
+		"oidc_issuer not a URL": {
+			src:  `server { oidc_issuer = "vagabond.example.com" }`,
+			want: "Invalid oidc_issuer",
+		},
 		"unknown tier mode": {
 			src:  `scheduling { tiers = "bogus" }`,
 			want: "Unknown tier mode",
@@ -412,6 +427,39 @@ provider "fn" {
     auth_path = "/jwt-ci/"`)).Server.VaultConfig().AuthMount()
 	if mount != "jwt-ci" {
 		t.Errorf("AuthMount() = %q, want jwt-ci", mount)
+	}
+}
+
+// The Vault login's identity is vault_default for vault.io and the default ttl
+// with no default_identity, and takes what default_identity sets.
+func TestServerVaultIdentity(t *testing.T) {
+	t.Parallel()
+
+	plain := load(t, vaultServer(`address = "https://vault:8200"`)).Server.VaultConfig().Identity()
+	if ttl, ok := plain.Lifetime(); plain.Name != job.VaultIdentity || len(plain.Aud) != 1 || plain.Aud[0] != DefaultVaultAudience || ttl != job.DefaultIdentityTTL || !ok {
+		t.Errorf("Identity() = %+v, want vault_default for %s living %s", plain, DefaultVaultAudience, job.DefaultIdentityTTL)
+	}
+
+	set := load(t, vaultServer(`address = "https://vault:8200"
+    default_identity {
+      aud = ["vault.example.com"]
+      ttl = "5m"
+    }`)).Server.VaultConfig().Identity()
+	if ttl, _ := set.Lifetime(); len(set.Aud) != 1 || set.Aud[0] != "vault.example.com" || ttl != 5*time.Minute {
+		t.Errorf("Identity() = %+v, want default_identity's audience and ttl", set)
+	}
+}
+
+// No oidc_issuer names no issuer, and one ending in a slash names it without.
+func TestServerIssuer(t *testing.T) {
+	t.Parallel()
+
+	if got := load(t, `provider "p" { type = "fake-container" }`).Server.Issuer(); got != "" {
+		t.Errorf("no server block: Issuer() = %q, want none", got)
+	}
+
+	if got := load(t, `server { oidc_issuer = "https://vagabond.example.com/" }`).Server.Issuer(); got != "https://vagabond.example.com" {
+		t.Errorf("Issuer() = %q, want it without the slash", got)
 	}
 }
 

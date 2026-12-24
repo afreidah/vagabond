@@ -160,12 +160,12 @@ func devFixture(t *testing.T, cfg string, extra ...server.Option) (*server.Serve
 		t.Fatalf("Refresh() = %v", err)
 	}
 
-	opts, vaultClient, err := serverOptions(ctx, file, conns, nil)
+	opts, err := serverOptions(ctx, file, conns, nil)
 	if err != nil {
 		t.Fatalf("serverOptions() = %v", err)
 	}
 
-	srv, err := devServer(ctx, reg, vaultClient, nil, append(opts, extra...)...)
+	srv, err := devServer(ctx, reg, nil, append(opts, extra...)...)
 	if err != nil {
 		t.Fatalf("devServer() = %v", err)
 	}

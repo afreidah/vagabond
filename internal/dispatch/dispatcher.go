@@ -76,11 +76,11 @@ type Executions interface {
 	ReadLog(ctx context.Context, id execution.ID, fromSeq int64, each func(seq int64, data []byte) error) error
 }
 
-// Renderer renders a task's templates for the workload c names, returning the
-// copy of the task one submission runs: the variables its environment gains
-// and the files it is given.
+// Renderer renders a task's templates and signs its identities for the
+// workload w, returning the copy of the task one submission runs: the
+// variables its environment gains and the files it is given.
 type Renderer interface {
-	Render(ctx context.Context, c identity.Claims, task *job.Task) (*job.Task, error)
+	Render(ctx context.Context, w identity.Workload, task *job.Task) (*job.Task, error)
 }
 
 // Waker signals the dispatcher when an event it cares about is written, on

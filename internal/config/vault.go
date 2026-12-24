@@ -26,12 +26,14 @@ const DefaultVaultAuthPath = "jwt-vagabond"
 
 // VaultBlock is where the server logs in to Vault. CA, when set, is the only
 // CA Vault's certificate is verified against. An empty Role logs in as the
-// auth method's own default role.
+// auth method's own default role. DefaultIdentity is the token logged in with
+// for a task that declares no vault_default identity.
 type VaultBlock struct {
-	Address  string  `hcl:"address"`
-	CA       string  `hcl:"ca,optional"`
-	AuthPath *string `hcl:"auth_path,optional"`
-	Role     string  `hcl:"role,optional"`
+	Address         string         `hcl:"address"`
+	CA              string         `hcl:"ca,optional"`
+	AuthPath        *string        `hcl:"auth_path,optional"`
+	Role            string         `hcl:"role,optional"`
+	DefaultIdentity *IdentityBlock `hcl:"default_identity,block"`
 }
 
 // VaultConfig returns where the server logs in to Vault, nil when it has no
@@ -51,8 +53,8 @@ func (v *VaultBlock) AuthMount() string {
 }
 
 // validate reports a vault block the server could not log in with: an address
-// that is not an http or https URL, a CA with nothing to verify, and an empty
-// auth mount.
+// that is not an http or https URL, a CA with nothing to verify, an empty auth
+// mount, and a default identity whose token could not be signed.
 func (v *VaultBlock) validate() hcl.Diagnostics {
 	if v == nil {
 		return nil
@@ -76,5 +78,5 @@ func (v *VaultBlock) validate() hcl.Diagnostics {
 			"nothing. Name the JWT auth method's mount, or leave auth_path out for "+DefaultVaultAuthPath+"."))
 	}
 
-	return diags
+	return append(diags, v.validateIdentity()...)
 }

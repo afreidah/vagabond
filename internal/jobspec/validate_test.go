@@ -916,3 +916,120 @@ func TestParse_RefusesNomadOnlyTemplateFields(t *testing.T) {
 		t.Errorf("Parse() = %v, want change_mode refused with its line", diags)
 	}
 }
+
+// -------------------------------------------------------------------------
+// IDENTITIES
+// -------------------------------------------------------------------------
+
+// An identity needs a name that makes a variable, no other with it, an
+// audience, a ttl within the most a token lives, somewhere to go, and a file
+// no template writes. vault_default needs nowhere to go beside a vault block.
+func TestValidate_Identities(t *testing.T) {
+	tests := map[string]struct {
+		body string
+		want []string
+	}{
+		"handed over": {
+			body: `identity {
+      name = "aws"
+      aud  = ["sts.amazonaws.com"]
+      ttl  = "1h"
+      env  = true
+      file = true
+    }`,
+		},
+		"vault_default for the login": {
+			body: `vault {}
+    identity {
+      name = "vault_default"
+      aud  = ["vault.io"]
+    }`,
+		},
+		"vault_default without a vault block": {
+			body: `identity {
+      name = "vault_default"
+      aud  = ["vault.io"]
+    }`,
+			want: []string{"Identity handed over nowhere", `"vault_default"`},
+		},
+		"handed over nowhere": {
+			body: `identity {
+      name = "aws"
+      aud  = ["sts.amazonaws.com"]
+    }`,
+			want: []string{"Identity handed over nowhere", "env = true nor file = true"},
+		},
+		"name that makes no variable": {
+			body: `identity {
+      name = "my-cloud"
+      aud  = ["x"]
+      env  = true
+    }`,
+			want: []string{"Invalid identity name", `"my-cloud"`},
+		},
+		"two with one name": {
+			body: `identity {
+      name = "aws"
+      aud  = ["x"]
+      env  = true
+    }
+    identity {
+      name = "aws"
+      aud  = ["y"]
+      file = true
+    }`,
+			want: []string{"Duplicate identity name", `"aws"`},
+		},
+		"no audience": {
+			body: `identity {
+      name = "aws"
+      aud  = []
+      env  = true
+    }`,
+			want: []string{"Identity without an audience", `"aws"`},
+		},
+		"zero ttl": {
+			body: `identity {
+      name = "aws"
+      aud  = ["x"]
+      ttl  = "0s"
+      env  = true
+    }`,
+			want: []string{"Invalid identity ttl", "at most 12h0m0s"},
+		},
+		"ttl past the longest": {
+			body: `identity {
+      name = "aws"
+      aud  = ["x"]
+      ttl  = "13h"
+      env  = true
+    }`,
+			want: []string{"Invalid identity ttl", `"13h"`},
+		},
+		"template writes the token's file": {
+			body: `template {
+      destination = "secrets/vagabond_aws.jwt"
+      data        = "x"
+    }
+    identity {
+      name = "aws"
+      aud  = ["x"]
+      file = true
+    }`,
+			want: []string{"Template writes an identity's file", "Template 1 writes secrets/vagabond_aws.jwt"},
+		},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			messages := validate(t, withTask(tt.body), nil)
+
+			switch {
+			case tt.want == nil && len(messages) > 0:
+				t.Errorf("validate() = %v, want nothing", messages)
+			case tt.want != nil && !mentions(messages, tt.want...):
+				t.Errorf("validate() = %v, want one mentioning %q", messages, tt.want)
+			}
+		})
+	}
+}

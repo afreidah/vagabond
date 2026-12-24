@@ -258,7 +258,7 @@ window.vagabondDiagram = {
     signing_keys: {
       title: 'signing_keys',
       badge: 'identity', badgeText: 'workload identity',
-      body: '<p>The RSA keys every server signs task identity tokens with, for a server with a <code>vault</code> block. A handful of rows: the key in use, and for a day after a rotation the one it replaced. A server without a <code>vault</code> block never reads it.</p>' +
+      body: '<p>The RSA keys every server signs task identity tokens with, for Vault logins and for tasks&rsquo; <code>identity</code> blocks. A handful of rows: the key in use, and for a day after a rotation the one it replaced.</p>' +
         '<table class="dg-cols"><tr><th>Column</th><th>Type</th><th>Notes</th></tr>' +
         '<tr><td class="pk">id</td><td>TEXT</td><td>PRIMARY KEY; the public key&rsquo;s RFC 7638 thumbprint, the <code>kid</code> each token and the key set carry</td></tr>' +
         '<tr><td>created_at</td><td>TIMESTAMPTZ</td><td>When a server made the key</td></tr>' +

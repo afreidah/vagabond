@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/afreidah/vagabond/internal/api"
@@ -32,11 +33,13 @@ import (
 
 // The routes a client may ask without a certificate or a token: the two health
 // checks, which load balancers and supervisors probe, and the public signing
-// keys, which Vault fetches presenting neither.
+// keys and discovery, which whoever trusts the tokens fetches presenting
+// neither.
 const (
-	healthPath = "/v1/health"
-	livePath   = "/v1/health/live"
-	jwksPath   = "/.well-known/jwks.json"
+	healthPath    = "/v1/health"
+	livePath      = "/v1/health/live"
+	jwksPath      = "/.well-known/jwks.json"
+	discoveryPath = "/.well-known/openid-configuration"
 )
 
 // Access is what a route needs. Authenticated takes any token; Read and Write
@@ -196,12 +199,12 @@ func caller(r *http.Request) string {
 // -------------------------------------------------------------------------
 
 // requireCertificate answers 401 to a request that presented no verified
-// client certificate, health checks and the signing keys aside. The listener
-// verifies a certificate only when one is given, so those can still connect
-// without one.
+// client certificate, health checks, the signing keys and discovery aside. The
+// listener verifies a certificate only when one is given, so those can still
+// connect without one.
 func requireCertificate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		open := r.URL.Path == healthPath || r.URL.Path == livePath || r.URL.Path == jwksPath
+		open := slices.Contains([]string{healthPath, livePath, jwksPath, discoveryPath}, r.URL.Path)
 
 		if !open && (r.TLS == nil || len(r.TLS.VerifiedChains) == 0) {
 			write(w, http.StatusUnauthorized, api.Error{Error: "this server requires a client certificate"})

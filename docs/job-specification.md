@@ -2,7 +2,7 @@
 title: "Job Specification"
 linkTitle: "Job specification"
 seoTitle: "Job Specification: Job File Reference"
-description: "Every block and attribute a job file accepts: job types, routing, constraints, tasks, drivers, environment, Vault templates, resources, retry, services, parameters and schedules, with defaults and validation."
+description: "Every block and attribute a job file accepts: job types, routing, constraints, tasks, drivers, environment, Vault templates, workload identities, resources, retry, services, parameters and schedules, with defaults and validation."
 weight: 210
 ---
 
@@ -723,6 +723,7 @@ task "test" {
 | `env` | block | no | - | Environment variables |
 | `vault` | block | no | - | Vault login at submit; see [`vault` block](#vault-block) |
 | `template` | block, repeatable | no | - | Text rendered into the environment at submit; see [`template` block](#template-block) |
+| `identity` | block, repeatable | no | - | A token the server signs for the task; see [`identity` block](#identity-block) |
 | `source` | block | no | - | Source repository reference |
 | `resources` | block | no | - | CPU and memory required |
 | `network` | block | no | - | Connectivity required |
@@ -928,8 +929,12 @@ vault {
   ([Configuration: Vault secrets](configuration.md#vault-secrets)).
 - What Vault sees: an RS256 token whose `sub` is `<namespace>:<job>:<task>`,
   with `vagabond_namespace`, `vagabond_job`, `vagabond_task` and
-  `vagabond_execution` claims, for the audience `vault.io`
-  ([Architecture: Workload identity](architecture.md#workload-identity)).
+  `vagabond_execution` claims
+  ([Architecture: Workload identity](architecture.md#workload-identity)). Its
+  audience and lifetime are the task's `vault_default`
+  [identity](#identity-block) when it declares one, else the server's
+  `default_identity`, else `vault.io` and 15 minutes
+  ([Configuration: `vault` block](configuration.md#vault-block)).
 - `role = ""` fails validation: `Empty Vault role in "<job>" task "<task>"`.
   Omit it to log in as the default.
 - Any other attribute, such as Nomad's `policies`, `change_mode` or `env`, is
@@ -1067,6 +1072,72 @@ renders `GREETING=hello ${USER}` and the supplied `version`. Go's `{{` and
 Validation reads the job file alone. Paths, policies and what a secret holds
 are known only at submit, where a failure fails the run without rerouting it
 ([Dispatch: Render failures](dispatch.md#render-failures)).
+
+### `identity` block
+
+A token the server signs for the task at each submission, and at each start
+of a service's instance, handed to it in its environment, as a file, or both.
+Whoever trusts the server's signing keys can check the token, such as a
+cloud's workload identity federation. Repeatable, one block per name.
+
+```hcl
+# In the environment as VAGABOND_TOKEN_aws, and at /secrets/vagabond_aws.jwt
+identity {
+  name = "aws"
+  aud  = ["sts.amazonaws.com"]
+  ttl  = "1h"
+  env  = true
+  file = true
+}
+
+# The token the server logs in to Vault with, in place of its default
+vault {}
+
+identity {
+  name = "vault_default"
+  aud  = ["vault.example.com"]
+}
+```
+
+| Name | Type | Required | Default | Description |
+|---|---|---|---|---|
+| `name` | string | yes | - | Letters, digits and underscores; unique within the task |
+| `aud` | list of strings | yes | - | Who the token is for, its `aud` claim |
+| `ttl` | duration | no | `15m` | How long the token lives, at most `12h` |
+| `env` | bool | no | `false` | Hand it over as `VAGABOND_TOKEN_<name>` |
+| `file` | bool | no | `false` | Hand it over as `secrets/vagabond_<name>.jwt`, which the task reads at `/secrets/vagabond_<name>.jwt` |
+
+- The token carries the same claims as the Vault login's, with the issuer
+  the server names in `oidc_issuer`
+  ([Architecture: Identity token](architecture.md#identity-token)). Each
+  submission and each instance gets its own, naming its execution.
+- `vault_default` is the identity the server logs in to Vault with. Declared
+  in a task with a `vault` block, it replaces the server's `default_identity`
+  for that task; with `env` or `file`, the task is handed the same audience
+  and lifetime too.
+- A token is signed once, at submit or instance start, and never renewed: a
+  service instance running longer than `ttl` holds an expired token.
+- `VAGABOND_TOKEN_<name>` is set after the templates render, so it wins over a
+  template setting the same variable.
+- `file = true` places a file, so admission sends the task only to the
+  `containerd` and `firecracker` pools, as for a file template. The file is
+  `0644` and belongs to root inside the task.
+- The token is kept out of every record and scrubbed from errors, as a
+  rendered template is. A task that prints it puts it in its output.
+- Any other attribute, such as Nomad's `change_mode`, is `Unsupported
+  argument`, at its line.
+
+**Validation:**
+
+| Diagnostic | Cause |
+|---|---|
+| `Invalid identity name in "<job>" task "<task>"` | A name with anything but letters, digits and underscores |
+| `Duplicate identity name in "<job>" task "<task>"` | Two identities with one name |
+| `Identity without an audience in "<job>" task "<task>"` | `aud = []` |
+| `Invalid identity ttl in "<job>" task "<task>"` | A `ttl` that is not a duration, is zero, or is longer than `12h` |
+| `Identity handed over nowhere in "<job>" task "<task>"` | Neither `env` nor `file`, except `vault_default` in a task with a `vault` block |
+| `Template writes an identity's file in "<job>" task "<task>"` | A template whose `destination` is `secrets/vagabond_<name>.jwt` of an identity with `file = true` |
+| `Missing required argument` | No `name` or no `aud` |
 
 ### `source` block
 

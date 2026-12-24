@@ -96,9 +96,10 @@ What startup does, in order:
    quota usage ([database](database.md#startup)).
 6. Loads the `tls` certificate and CA, warns when the API is reachable beyond
    loopback without a `ca`, then listens for agents on `agent_bind`.
-7. Binds `bind`, reads which providers are disabled, reads the signing keys
-   when there is a `vault` block, claims dispatches whose lease lapsed, reaps
-   stale quota reservations, starts the upkeep loops, then serves the API.
+7. Binds `bind`, reads which providers are disabled, reads the signing keys,
+   making the first when the store has none, claims dispatches whose lease
+   lapsed, reaps stale quota reservations, starts the upkeep loops, then
+   serves the API.
    The first pass of periodic launches starts at once, beside serving.
 
 On `SIGINT` or `SIGTERM` the server stops accepting requests and gives
@@ -178,16 +179,19 @@ spend every configured provider's quota. The server warns at startup when
 `bind` is beyond loopback with neither.
 
 - With [`token` blocks](configuration.md#token-block), every route but
-  `/v1/health`, `/v1/health/live` and `/.well-known/jwks.json` needs a token,
-  and each token reads or writes only the namespaces it names; a management
-  token does everything. Over plain HTTP the token crosses the network as
-  written, so beyond loopback serve TLS as well.
-- With a `ca`, every route but `/v1/health`, `/v1/health/live` and
-  `/.well-known/jwks.json` needs a certificate that chains to it. Without
+  `/v1/health`, `/v1/health/live` and the `/.well-known` routes needs a
+  token, and each token reads or writes only the namespaces it names; a
+  management token does everything. Over plain HTTP the token crosses the
+  network as written, so beyond loopback serve TLS as well.
+- With a `ca`, every route but `/v1/health`, `/v1/health/live` and the
+  `/.well-known` routes needs a certificate that chains to it. Without
   tokens, a valid certificate can use every route.
-- `/.well-known/jwks.json` serves public keys only, so Vault can read it
-  presenting no token or certificate
-  ([Reading secrets from Vault](#reading-secrets-from-vault)).
+- `/.well-known/jwks.json` serves public keys only, and
+  `/.well-known/openid-configuration` where they are, so Vault and clouds can
+  read them presenting no token or certificate
+  ([Reading secrets from Vault](#reading-secrets-from-vault)). A cloud that
+  fetches them itself, as AWS does, needs them reachable from the internet;
+  put only those two paths in front of it.
 
 The proxy listens beyond loopback by default, since a service's callers are
 not on the server's host. A `public` service answers anyone who reaches it, so
@@ -259,8 +263,10 @@ through its [templates](job-specification.md#template-block). At each
 submission the server:
 
 1. Signs the execution an RS256 token: `sub` `<namespace>:<job>:<task>`,
-   audience `vault.io`, `vagabond_namespace`, `vagabond_job`, `vagabond_task`
-   and `vagabond_execution` claims, 15 minutes to live
+   `vagabond_namespace`, `vagabond_job`, `vagabond_task` and
+   `vagabond_execution` claims, audience `vault.io` and 15 minutes to live
+   unless the `vault` block's `default_identity` or the task's
+   `vault_default` identity says otherwise
    ([Workload identity](architecture.md#workload-identity)).
 2. Logs in with it at `auth/<auth_path>/login`. Vault verifies the token
    against the key set it fetches from the server's
@@ -465,8 +471,8 @@ configured providers, not with registered jobs.
 | Output capture | Running execution | One provider capture, and at most one transaction a second while output arrives, each writing the chunk filling, up to 256 KiB. On Cloud Run and Cloud Build, one open `entries:tail` and one `entries:list` scan, a request per page, each time a tail opens and once at the end, against quotas of 10 open tails and 60 list requests a minute per project |
 | Settle and release | Ended execution | A reservation lookup and a settle; one provider `Release`, retried from 250ms doubling to 10s while it fails |
 | Garbage collection | Server | One transaction every hour: a `DELETE` of output past `log_retention`, one of dispatches done past `execution_retention` with their executions and output, and one of events past `event_retention` |
-| Signing key read | Server with a `vault` block | One read of `signing_keys` every 10 minutes; an insert every 30 days, a delete a day after |
-| Template rendering | Submission of a task with templates | With a `vault` block: an RSA signature, then a Vault login, one read per `secret` call and a revoke, each with a 30s timeout |
+| Signing key read | Server | One read of `signing_keys` every 10 minutes; an insert every 30 days, a delete a day after |
+| Template rendering | Submission of a task with templates or identities | One RSA signature per identity handed over. With a `vault` block: one more, then a Vault login, one read per `secret` call and a revoke, each with a 30s timeout |
 | Output follow | Followed request | One execution read and one output read per second, from the store |
 | Event stream | Open `event stream` | One transaction reading `event_head` and up to 1000 `events` rows each time an event it picks is saved on any joined server, and every 10 seconds otherwise |
 | Event writes | Each change of a job, dispatch, execution or deployment | An update of the one `event_head` row and an `INSERT` per event, in the change's transaction. Every such transaction updates that row, so they commit one at a time; contention shows as waits and `40001` retries |
@@ -656,6 +662,8 @@ Not safe, or not shared:
   ([database](database.md#migrations)).
 - `-dev` servers share nothing, signing keys included: Vault's `jwks_url`
   must name the one server that signs.
+- Every server sharing a store sets the same `oidc_issuer`: a token names the
+  issuer of the server that signed it, and a cloud trusts one issuer.
 
 ## Upgrading
 

@@ -30,16 +30,16 @@ import (
 // stubRenderer renders values, or fails with err, counting its calls and
 // keeping the workload it last rendered for.
 type stubRenderer struct {
-	values job.Rendered
-	err    error
-	calls  int
-	claims identity.Claims
+	values   job.Rendered
+	err      error
+	calls    int
+	workload identity.Workload
 }
 
 // Render returns the task holding the stub's values, or its error.
-func (r *stubRenderer) Render(_ context.Context, c identity.Claims, task *job.Task) (*job.Task, error) {
+func (r *stubRenderer) Render(_ context.Context, w identity.Workload, task *job.Task) (*job.Task, error) {
 	r.calls++
-	r.claims = c
+	r.workload = w
 
 	if r.err != nil {
 		return nil, r.err
@@ -87,9 +87,9 @@ func TestSubmit_RendersIntoThatSubmissionOnly(t *testing.T) {
 		t.Fatalf("RunTask() = %v", err)
 	}
 
-	want := identity.Claims{Namespace: origin.Namespace, Job: origin.Job, Task: task.Name, Execution: outcome.ID.String()}
-	if renderer.claims != want {
-		t.Errorf("rendered for %+v, want %+v", renderer.claims, want)
+	want := identity.Workload{Namespace: origin.Namespace, Job: origin.Job, Task: task.Name, Execution: outcome.ID.String()}
+	if renderer.workload != want {
+		t.Errorf("rendered for %+v, want %+v", renderer.workload, want)
 	}
 
 	if env, _ := p.submitted.Environment(); env["TOKEN"] != "s3cret" || len(p.submitted.Files()) != 1 {
@@ -98,6 +98,38 @@ func TestSubmit_RendersIntoThatSubmissionOnly(t *testing.T) {
 
 	if env, _ := task.Environment(); env["TOKEN"] != "" || len(task.Files()) != 0 {
 		t.Error("the shared task kept the rendered values")
+	}
+}
+
+// A task handed an identity and no templates is rendered too, and one whose
+// only identity reaches nothing is not.
+func TestSubmit_RendersAnIdentityWithoutTemplates(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name  string
+		id    job.Identity
+		calls int
+	}{
+		{"handed over", job.Identity{Name: "aws", Aud: []string{"sts.amazonaws.com"}, Env: true}, 1},
+		{"for vault only", job.Identity{Name: job.VaultIdentity, Aud: []string{"vault.io"}}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			p := &scriptedProvider{name: "a", pollsToFinish: 1, finalState: execution.StateSucceeded}
+			renderer := &stubRenderer{values: token}
+			task := containerTask(t, reroutingRetry(1))
+			task.Identities = []job.Identity{tc.id}
+
+			if _, err := over(newRegistry(p), WithSleeper(noWait), WithRenderer(renderer)).runTaskIn(t, task, nil); err != nil {
+				t.Fatalf("RunTask() = %v", err)
+			}
+
+			if renderer.calls != tc.calls {
+				t.Errorf("rendered %d times, want %d", renderer.calls, tc.calls)
+			}
+		})
 	}
 }
 
