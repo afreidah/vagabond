@@ -5,12 +5,14 @@
 //
 // Where a template's file may go is the one rule the server and the agent
 // share, so the cases are the paths that try to leave the task directory or
-// name no file. Perms and the order values are scrubbed in follow.
+// name no file. Perms, and which values a submission scrubs from an error and
+// how, follow.
 // -------------------------------------------------------------------------------
 
 package job
 
 import (
+	"errors"
 	"io/fs"
 	"slices"
 	"testing"
@@ -93,12 +95,42 @@ func TestTask_Secrets(t *testing.T) {
 	})
 
 	want := []string{"BEGIN s3cret END", "tok-123456", "s3cret", "s3"}
-	if got := rendered.Secrets(); !slices.Equal(got, want) {
-		t.Errorf("Secrets() = %q, want %q", got, want)
+	if got := rendered.secrets(); !slices.Equal(got, want) {
+		t.Errorf("secrets() = %q, want %q", got, want)
 	}
 
-	if got := task.Secrets(); !slices.Equal(got, []string{"tok-123456"}) {
-		t.Errorf("Secrets() before rendering = %q, want the secret metadata alone", got)
+	if got := task.secrets(); !slices.Equal(got, []string{"tok-123456"}) {
+		t.Errorf("secrets() before rendering = %q, want the secret metadata alone", got)
+	}
+}
+
+// An error quoting a file's contents and a variable has each replaced whole
+// and still matches the original; a value too short to replace is left, and
+// an error quoting nothing comes back as it was.
+func TestTask_Scrub(t *testing.T) {
+	task := (&Task{}).WithRendered(Rendered{
+		Env:   map[string]string{"TOKEN": "s3cret", "N": "1"},
+		Files: []RenderedFile{{Path: "secrets/token", Content: "BEGIN s3cret END"}},
+	})
+
+	refused := errors.New(`400: file "BEGIN s3cret END" and env TOKEN="s3cret" on run 1`)
+
+	got := task.Scrub(refused)
+	if want := `400: file "[redacted]" and env TOKEN="[redacted]" on run 1`; got.Error() != want {
+		t.Errorf("Scrub() = %q, want %q", got, want)
+	}
+
+	if !errors.Is(got, refused) {
+		t.Error("the scrubbed error no longer matches the original")
+	}
+
+	untouched := errors.New("status 400")
+	if got := task.Scrub(untouched); !errors.Is(got, untouched) || got.Error() != untouched.Error() {
+		t.Errorf("Scrub() = %v, want the error as it was", got)
+	}
+
+	if got := task.Scrub(nil); got != nil {
+		t.Errorf("Scrub(nil) = %v", got)
 	}
 }
 

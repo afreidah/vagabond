@@ -22,6 +22,7 @@ import (
 
 	"github.com/afreidah/vagabond/internal/deployment"
 	"github.com/afreidah/vagabond/internal/execution"
+	"github.com/afreidah/vagabond/internal/identity"
 	"github.com/afreidah/vagabond/internal/job"
 	"github.com/afreidah/vagabond/internal/jobs"
 	"github.com/afreidah/vagabond/internal/plugin"
@@ -211,7 +212,14 @@ func (p *Proxy) target(ctx context.Context, r *deployment.Record, billing plugin
 	d := plugin.Deployment{ID: r.ID, State: r.State, Endpoint: r.Endpoint, Detail: r.Detail}
 	m := newMeter(p.cfg.Ledger, r.Namespace, r.Provider, spec, billing)
 
-	t := &target{provider: r.Provider, meter: m, proxy: p.reverseProxy(r.ID, host.Transport(d, spec), m, r.Provider)}
+	// Each instance is rendered as a workload of its own, in the deployment's namespace and job
+	render := func(ctx context.Context, id execution.ID, task *job.Task) (*job.Task, error) {
+		return p.cfg.Render(ctx, identity.Claims{
+			Namespace: r.Namespace, Job: r.Job, Task: task.Name, Execution: id.String(),
+		}, task)
+	}
+
+	t := &target{provider: r.Provider, meter: m, proxy: p.reverseProxy(r.ID, host.Transport(d, spec, render), m, r.Provider)}
 	p.targets[r.ID] = t
 
 	return t, nil

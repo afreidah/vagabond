@@ -903,10 +903,12 @@ Where each platform keeps them afterwards:
 
 ### `vault` block
 
-Asks for a Vault login for the task. At each submission the server signs the
-task an identity token, logs in at Vault's JWT auth method with it, renders the
-task's [templates](#template-block) as that login, and revokes the Vault token
-([Dispatch: Templates and Vault](dispatch.md#templates-and-vault)).
+Asks for a Vault login for the task. At each submission, and at each start of
+a service's instance, the server signs the task an identity token, logs in at
+Vault's JWT auth method with it, renders the task's
+[templates](#template-block) as that login, and revokes the Vault token
+([Dispatch: Templates and Vault](dispatch.md#templates-and-vault),
+[Services: Secrets](services.md#secrets)).
 
 ```hcl
 vault {
@@ -930,15 +932,14 @@ vault {
   ([Architecture: Workload identity](architecture.md#workload-identity)).
 - `role = ""` fails validation: `Empty Vault role in "<job>" task "<task>"`.
   Omit it to log in as the default.
-- A service's task cannot have one: `Templates on a service in "<job>" task
-  "<task>"`. Pass its settings in `env`.
 - Any other attribute, such as Nomad's `policies`, `change_mode` or `env`, is
   `Unsupported argument`, at its line.
 
 ### `template` block
 
-Text rendered at each submission, either into the task's environment as
-`KEY=value` lines or into a file under the task directory. Repeatable;
+Text rendered at each submission, or at each start of a service's instance,
+either into the task's environment as `KEY=value` lines or into a file under
+the task directory. Repeatable;
 templates are numbered from 1 in declaration order, the number errors name
 them by.
 
@@ -987,10 +988,10 @@ template {
 - A key the secret lacks fails the render. Go's default would write
   `<no value>` into the environment; templates render with
   `missingkey=error`.
-- `secret` reads with the task's login, so in a task with no `vault` block
-  the render fails: `template 1, line 1: the task has no vault block, so its
-  templates cannot read Vault`. A template that calls nothing from Vault
-  renders on any provider.
+- `secret` reads with the task's login, so a template calling it in a task
+  with no `vault` block fails validation: `Template reads Vault without a
+  vault block in "<job>" task "<task>"`. A template that calls nothing from
+  Vault renders on any provider.
 - `env` never reads the server's own environment, and sees nothing a
   template rendered, an earlier one included.
 - `env` picks a secret by dispatch, still only within what the task's Vault
@@ -1059,9 +1060,9 @@ renders `GREETING=hello ${USER}` and the supplied `version`. Go's `{{` and
 | `Duplicate template destination in "<job>" task "<task>"` | Two templates writing the same file, once cleaned |
 | `Invalid template perms in "<job>" task "<task>"` | `perms` not octal, or past `0777` |
 | `Invalid template in "<job>" task "<task>"` | `data` does not parse, or calls a function other than `secret`, `env` and Go's own: `Template 1 does not parse: template: 1:1: function "key" not defined.`, the second number the line within `data` |
+| `Template reads Vault without a vault block in "<job>" task "<task>"` | A template calling `secret` in a task with no `vault` block: `Template 1 calls secret, which reads Vault, but the task has no vault block to log in with.` |
 | `Missing required argument` | No `data` |
 | `Unsupported argument` | Any other attribute, such as Nomad's `change_mode`, `splay`, `uid` or `gid`, at its line |
-| `Templates on a service in "<job>" task "<task>"` | A `template` block in a service's task, which renders none |
 
 Validation reads the job file alone. Paths, policies and what a secret holds
 are known only at submit, where a failure fails the run without rerouting it
@@ -1402,7 +1403,6 @@ deployed to, and takes requests once its pools have room
 | `Unsupported service driver in "<job>" task "<task>"` | A driver other than `container` |
 | `Timeout on a service in "<job>" task "<task>"` | `timeout` set |
 | `Retry on a service in "<job>" task "<task>"` | A `retry` block |
-| `Templates on a service in "<job>" task "<task>"` | A `vault` or `template` block |
 | `Missing required argument` | No `port`, or a `check` block without `path` |
 | `Invalid service port in "<job>" task "<task>"` | `port` outside 1 to 65535 |
 | `Invalid service concurrency in "<job>" task "<task>"` | `concurrency` zero or negative |

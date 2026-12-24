@@ -110,13 +110,6 @@ func validateServiceTask(jobName string, task *job.Task) hcl.Diagnostics {
 				"goes to the next provider on its own. Remove the retry block."))
 	}
 
-	// Templates render per submission, with an identity bound to an execution
-	if task.Vault != nil || len(task.Templates) > 0 {
-		diags = append(diags, taskError(jobName, task, "Templates on a service",
-			"A service's task cannot read from Vault or render templates. Pass its settings "+
-				"in env, and remove the vault and template blocks."))
-	}
-
 	if task.Service == nil {
 		return append(diags, taskError(jobName, task, "Missing service block",
 			"A service job's task says how it answers requests: at least the port its image listens on."))

@@ -297,15 +297,26 @@ func validateTask(jobName string, task *job.Task) hcl.Diagnostics {
 	return diags
 }
 
-// stubFuncs names every function a template may call, each rendering nothing,
-// so validation parses a template exactly as rendering will.
-var stubFuncs = template.FuncMap{
-	job.SecretFunc: func(string) (any, error) { return nil, nil },
-	job.EnvFunc:    func(string) string { return "" },
+// stub stands in for every template function, since parsing checks only that
+// a function called is named, not how it is called.
+func stub(...any) any { return nil }
+
+// stubs names the functions task's templates may call, as rendering gives
+// them: env always, and secret only when the task has a vault block to read
+// Vault with. A template calling one it lacks fails to parse.
+func stubs(task *job.Task) template.FuncMap {
+	funcs := template.FuncMap{job.EnvFunc: stub}
+
+	if task.Vault != nil {
+		funcs[job.SecretFunc] = stub
+	}
+
+	return funcs
 }
 
-// validateTemplates checks that each template parses and has one output. A
-// vault block naming an empty role is refused too.
+// validateTemplates checks that each template parses with the functions its
+// task allows and has one output. A vault block naming an empty role is
+// refused too.
 func validateTemplates(jobName string, task *job.Task) hcl.Diagnostics {
 	var diags hcl.Diagnostics
 
@@ -321,15 +332,32 @@ func validateTemplates(jobName string, task *job.Task) hcl.Diagnostics {
 	for i := range task.Templates {
 		n := i + 1
 
-		if _, err := task.Templates[i].Parse(n, stubFuncs); err != nil {
-			diags = append(diags, taskError(jobName, task, "Invalid template",
-				fmt.Sprintf("Template %d does not parse: %s.", n, err)))
-		}
-
+		diags = append(diags, validateParse(jobName, task, n)...)
 		diags = append(diags, validateOutput(jobName, task, n, written)...)
 	}
 
 	return diags
+}
+
+// validateParse checks that template n parses with the functions its task
+// allows. One that parses only once secret is allowed calls it without a vault
+// block, which is said plainly rather than as a parse error.
+func validateParse(jobName string, task *job.Task, n int) hcl.Diagnostics {
+	tmpl := &task.Templates[n-1]
+
+	_, err := tmpl.Parse(n, stubs(task))
+	if err == nil {
+		return nil
+	}
+
+	if _, withVault := tmpl.Parse(n, stubs(&job.Task{Vault: &job.Vault{}})); withVault == nil {
+		return hcl.Diagnostics{taskError(jobName, task, "Template reads Vault without a vault block",
+			fmt.Sprintf("Template %d calls %s, which reads Vault, but the task has no vault block to "+
+				"log in with. Add a vault block, or remove the call.", n, job.SecretFunc))}
+	}
+
+	return hcl.Diagnostics{taskError(jobName, task, "Invalid template",
+		fmt.Sprintf("Template %d does not parse: %s.", n, err))}
 }
 
 // validateOutput checks where template n renders: into the environment, or

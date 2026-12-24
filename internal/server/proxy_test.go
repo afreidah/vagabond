@@ -257,6 +257,89 @@ job "%s" {
 }
 `
 
+// renderedService is a public service on the homelab pool listening on a port
+// to fill in, whose templates render a variable and a file from its env block.
+const renderedService = `
+job "web" {
+  type = "service"
+
+  routing {
+    providers = ["homelab"]
+  }
+
+  task "web" {
+    driver = "container"
+
+    config {
+      image = "busybox:1.36"
+    }
+
+    env {
+      NAME = "web"
+    }
+
+    template {
+      data = "GREETING=hello {{ env \"NAME\" }}"
+      env  = true
+    }
+
+    template {
+      data        = "token for {{ env \"NAME\" }}"
+      destination = "secrets/token"
+    }
+
+    service {
+      port   = %d
+      access = "public"
+    }
+  }
+}
+`
+
+// A service with templates is registered and deployed, and the instance a
+// request starts runs with the variable and the file rendered for it.
+func TestProxy_RendersEachInstance(t *testing.T) {
+	conns := nodes.New(nil)
+
+	reg, led := configured(t, `provider "homelab" { type = "containerd" }`, registry.WithNodes(conns))
+	srv := New(reg, led, memoryStores(), nil, WithNodes(conns))
+
+	agents := serveOn(t, srv, testkit.Loopback(t))
+	exec := &executortest.Fake{Host: "127.0.0.1"}
+	agents.connect(t, "box1", exec)
+	agents.node(t, "box1")
+
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "answered")
+	}))
+	t.Cleanup(backend.Close)
+
+	source := fmt.Sprintf(renderedService, backend.Listener.Addr().(*net.TCPAddr).Port)
+	h := &harness{url: agents.api}
+
+	if status := h.call(t, http.MethodPost, "/v1/jobs", api.RegisterRequest{Source: source}, nil); status != http.StatusOK {
+		t.Fatalf("register status = %d", status)
+	}
+
+	if err := srv.deploy(t.Context()); err != nil {
+		t.Fatalf("deploy() = %v", err)
+	}
+
+	if status, body := testkit.Through(t, serveProxy(t, srv), "web.default.svc.test", nil, ""); status != http.StatusOK {
+		t.Fatalf("POST = %d %q, want 200", status, body)
+	}
+
+	held, err := exec.Held(t.Context())
+	if err != nil || len(held) != 1 {
+		t.Fatalf("Held() = %v, %v; want the one instance", held, err)
+	}
+
+	w := exec.Workload(held[0].GetExecutionId())
+	if files := w.GetFiles(); w.GetEnv()["GREETING"] != "hello web" || len(files) != 1 || string(files[0].GetContent()) != "token for web" {
+		t.Errorf("the instance was sent env %v and files %v, want what its templates rendered", w.GetEnv(), files)
+	}
+}
+
 // A service on two pools is planned and deployed to both, and a request the
 // first fails to start an instance for goes to the next. With no next
 // provider, a request without a body is answered 503, and one whose body went

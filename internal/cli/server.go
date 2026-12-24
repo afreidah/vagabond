@@ -32,7 +32,6 @@ import (
 	"github.com/afreidah/vagabond/internal/ledger"
 	"github.com/afreidah/vagabond/internal/nodes"
 	"github.com/afreidah/vagabond/internal/registry"
-	"github.com/afreidah/vagabond/internal/render"
 	"github.com/afreidah/vagabond/internal/server"
 	"github.com/afreidah/vagabond/internal/serving"
 	"github.com/afreidah/vagabond/internal/state/memory"
@@ -353,16 +352,14 @@ func serverOptions(
 	}, vaultClient, nil
 }
 
-// secretOptions render tasks' templates, and with a Vault client sign the
-// identities they log in with, using the keys kept in keys.
-func secretOptions(vaultClient *vault.Client, keys identity.Store, tel *telemetry.Telemetry) []server.Option {
+// vaultOption has tasks log in to vaultClient, when there is one, with
+// identities signed by the keys kept in keys.
+func vaultOption(vaultClient *vault.Client, keys identity.Store) server.Option {
 	if vaultClient == nil {
-		return []server.Option{server.WithRenderer(render.New(nil, nil, tel))}
+		return server.WithVault(nil, nil)
 	}
 
-	keyring := identity.New(keys, time.Now)
-
-	return []server.Option{server.WithKeyring(keyring), server.WithRenderer(render.New(vaultClient, keyring, tel))}
+	return server.WithVault(vaultClient, identity.New(keys, time.Now))
 }
 
 // devServer builds a server over memory stores, empty at every start, with
@@ -376,7 +373,7 @@ func devServer(
 		return nil, err
 	}
 
-	opts = append(opts, secretOptions(vaultClient, memory.NewSigningKeys(), tel)...)
+	opts = append(opts, vaultOption(vaultClient, memory.NewSigningKeys()))
 
 	mem := memory.NewStores()
 	stores := &server.Stores{
@@ -416,7 +413,7 @@ func storeServer(
 		return nil, nil, fmt.Errorf("could not read quota usage: %w", err)
 	}
 
-	opts = append(opts, secretOptions(vaultClient, db, tel)...)
+	opts = append(opts, vaultOption(vaultClient, db))
 
 	stores := &server.Stores{Executions: db, Jobs: db, Disabled: db, Deployments: db, Events: db}
 

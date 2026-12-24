@@ -56,10 +56,11 @@ job "thumbnailer" {
 
 A service job has exactly one task, with the `container` driver and a
 `service` block. `routing`, `resources`, `env`, `network` and `execution` work
-as they do for a batch job. A service runs until it is stopped, so `periodic`,
-`parameterized`, `timeout` and `retry` are refused, and so are `vault` and
-`template`, which render per run. Every attribute, default and diagnostic is in
-the [job specification](job-specification.md#service-block).
+as they do for a batch job, and `vault` and `template` render for each
+instance ([Secrets](#secrets)). A service runs until it is stopped, so
+`periodic`, `parameterized`, `timeout` and `retry` are refused. Every
+attribute, default and diagnostic is in the
+[job specification](job-specification.md#service-block).
 
 | Attribute | Default | Meaning |
 |---|---|---|
@@ -289,7 +290,8 @@ An agent pool runs nothing for a service until a request arrives. Then:
 
 1. A request goes to a running instance with fewer than `concurrency`
    requests in flight.
-2. With none, and fewer than `max_instances` running, the pool starts one.
+2. With none, and fewer than `max_instances` running, the pool starts one,
+   its templates rendered for it first ([Secrets](#secrets)).
    The node is chosen as dispatch chooses one for a task: admission and
    ranking over the pool's nodes, so room, disabled and drained nodes, and
    pack or spread apply. Requests arriving meanwhile wait for the same
@@ -334,6 +336,58 @@ Instances are not executions: they have no execution record and do not show in
 `execution status`. `job status` counts them per deployment. Each holds its
 task's `resources` on its node while it runs, so batch work placed on the same
 node sees that much less room.
+
+### Secrets
+
+A service's [`vault`](job-specification.md#vault-block) and
+[`template`](job-specification.md#template-block) blocks work as a batch
+task's, rendered once per instance instead of once per run:
+
+```hcl
+task "web" {
+  driver = "container"
+
+  config {
+    image = "registry.example.com/thumbnailer:v3"
+  }
+
+  vault {}
+
+  template {
+    data = <<-EOT
+      {{ with secret "secret/data/vagabond-jobs/default/thumbnailer/s3" }}
+      S3_KEY={{ .Data.data.key }}
+      {{ end }}
+    EOT
+    env  = true
+  }
+
+  service {
+    port = 8080
+  }
+}
+```
+
+1. Before an instance starts, the server signs it an identity token whose
+   `vagabond_execution` is the instance's ID
+   ([Workload identity](architecture.md#workload-identity)), and logs in to
+   Vault with it.
+2. The templates render, and the Vault token is revoked.
+3. The instance starts with the rendered variables and files, as a batch
+   task's submission does
+   ([Dispatch: Templates and Vault](dispatch.md#templates-and-vault)).
+
+- Each instance renders again, so a secret changed in Vault reaches the next
+  instance, not the ones running.
+- A render that fails fails that start before anything is reserved on a node,
+  and the request goes to the next provider. The server logs
+  `a provider failed to answer for a service` with the render's error, which
+  names the template and Vault's answer and never a value.
+- A node's refusal of an instance is scrubbed of the rendered values before it
+  is logged.
+- Admission applies as for a batch task: a provider without `vault = true` is
+  rejected with `vault-unsupported`, and one that places no files, for a
+  `destination` template, with `files-unsupported`.
 
 ## Metering
 
@@ -394,6 +448,7 @@ Each request is one span, `proxy <service>.<namespace>`. See
 | Plan shows `service-unsupported` for every provider | No provider hosts services: only agent pools do today, and a `containerd` node with `-host-network` does not | Add an agent pool, or run its agents without `-host-network` |
 | Deployment `failed` | The provider refused the task, or it was not ready within 10 minutes | Read `DETAIL` in `job status`; it is deployed again after 5 minutes |
 | `503` on every request | Every provider failed to start an instance, or every provider's pools refused a block | Server log `a provider failed to answer for a service`; `vagabond provider status` for the pools |
+| `503` with a `vault` block | Every start failed to render: Vault refused the login or a read | The same log line names the template, the path and Vault's answer; check the Vault role and policy |
 | First request slow | No instance was running, and the request waited for one to start and pass its check | Raise the pool's `idle` to keep instances longer |
 | `401` with a token | The token is not one the server knows | Use a token from the server's configuration |
 | `403` with a token | The token has no read on the service's namespace | Grant read on the namespace, or make the service `public` |

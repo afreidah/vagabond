@@ -72,7 +72,7 @@ func fetchKeys(t *testing.T, url string) (int, jose.JSONWebKeySet) {
 // A server with a keyring serves its public keys without a token, even when
 // every other route needs one.
 func TestJWKS_ServesTheKeys(t *testing.T) {
-	h := loggedHarness(t, nil, WithKeyring(keyring(t, true)),
+	h := loggedHarness(t, nil, WithVault(nil, keyring(t, true)),
 		WithTokens(Token{Name: "ci", Secret: "0123456789abcdef", Management: true}))
 
 	status, set := fetchKeys(t, h.url)
@@ -88,7 +88,7 @@ func TestJWKS_NoKeys(t *testing.T) {
 		t.Errorf("without a keyring: %d, want 404", status)
 	}
 
-	if status, _ := fetchKeys(t, loggedHarness(t, nil, WithKeyring(keyring(t, false))).url); status != http.StatusServiceUnavailable {
+	if status, _ := fetchKeys(t, loggedHarness(t, nil, WithVault(nil, keyring(t, false))).url); status != http.StatusServiceUnavailable {
 		t.Errorf("before the first read: %d, want 503", status)
 	}
 }
@@ -97,7 +97,7 @@ func TestJWKS_NoKeys(t *testing.T) {
 // health is, and every other route still refuses.
 func TestRequireCertificate_LeavesTheKeysOpen(t *testing.T) {
 	reg, led := fixtures(t)
-	s := New(reg, led, memoryStores(), nil, WithKeyring(keyring(t, true)))
+	s := New(reg, led, memoryStores(), nil, WithVault(nil, keyring(t, true)))
 
 	srv := httptest.NewServer(requireCertificate(s.routes()))
 	t.Cleanup(srv.Close)
@@ -129,7 +129,7 @@ func TestServe_ReadsTheKeysFirst(t *testing.T) {
 	keys := keyring(t, false)
 
 	reg, led := fixtures(t)
-	srv := New(reg, led, memoryStores(), nil, WithKeyring(keys))
+	srv := New(reg, led, memoryStores(), nil, WithVault(nil, keys))
 
 	done := make(chan error, 1)
 

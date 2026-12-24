@@ -764,8 +764,8 @@ func withTask(body string) string {
 }
 
 // A template must parse and render into the environment or one file under
-// local/ or secrets/, no two the same, with octal perms. No template needs a
-// vault block: one calling secret without it fails at render.
+// local/ or secrets/, no two the same, with octal perms. One calling secret
+// needs a vault block to read Vault with, and is told so plainly.
 func TestValidate_Templates(t *testing.T) {
 	tests := map[string]struct {
 		body string
@@ -783,6 +783,15 @@ func TestValidate_Templates(t *testing.T) {
       env  = true
       data = "{{ with secret \"secret/data/x\" }}A={{ .Data.data.a }}{{ end }}"
     }`,
+			want: []string{"Template reads Vault without a vault block", "Template 1 calls secret", "Add a vault block"},
+		},
+		"unknown function": {
+			body: `vault {}
+    template {
+      env  = true
+      data = "A={{ dict }}"
+    }`,
+			want: []string{"Invalid template", `Template 1 does not parse`, `function "dict" not defined`},
 		},
 		"files reading env": {
 			body: `template {

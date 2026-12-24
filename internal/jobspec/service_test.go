@@ -46,7 +46,8 @@ func serviceWith(body string) string {
 // TESTS
 // -------------------------------------------------------------------------
 
-// A service job with every attribute set, and one with only a port, validate.
+// A service job with every attribute set, one with only a port, and one
+// reading Vault through its templates, validate.
 func TestValidate_ServiceIsClean(t *testing.T) {
 	full := serviceWith(`service {
       port          = 8080
@@ -60,7 +61,16 @@ func TestValidate_ServiceIsClean(t *testing.T) {
       }
     }`)
 
-	for name, src := range map[string]string{"minimal": minimalService, "full": full} {
+	secrets := strings.Replace(minimalService, `driver = "container"`, `driver = "container"
+
+    vault {}
+
+    template {
+      data        = "{{ with secret \"kv/data/web\" }}{{ .Data.data.key }}{{ end }}"
+      destination = "secrets/key"
+    }`, 1)
+
+	for name, src := range map[string]string{"minimal": minimalService, "full": full, "secrets": secrets} {
 		if found := validate(t, src, nil); len(found) > 0 {
 			t.Errorf("%s: a valid service job was refused: %v", name, found)
 		}
@@ -90,9 +100,6 @@ func TestValidate_ServiceRules(t *testing.T) {
 		{"retry", strings.Replace(minimalService, `driver = "container"`,
 			"driver = \"container\"\n\n    retry {\n      attempts = 2\n    }", 1),
 			[]string{"Retry on a service"}},
-		{"template", strings.Replace(minimalService, `driver = "container"`,
-			"driver = \"container\"\n\n    template {\n      data = \"x\"\n      destination = \"local/x\"\n    }", 1),
-			[]string{"Templates on a service", "env"}},
 		{"function driver", strings.Replace(minimalService, `driver = "container"`, `driver = "function"`, 1),
 			[]string{"Unsupported service driver", `"container"`}},
 		{"no service block", serviceWith(""), []string{"Missing service block", "port"}},

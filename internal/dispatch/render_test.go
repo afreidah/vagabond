@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/afreidah/vagabond/internal/execution"
+	"github.com/afreidah/vagabond/internal/identity"
 	"github.com/afreidah/vagabond/internal/job"
 	"github.com/afreidah/vagabond/internal/plugin"
 )
@@ -26,18 +27,25 @@ import (
 // FIXTURES
 // -------------------------------------------------------------------------
 
-// stubRenderer renders values, or fails with err, counting its calls.
+// stubRenderer renders values, or fails with err, counting its calls and
+// keeping the workload it last rendered for.
 type stubRenderer struct {
 	values job.Rendered
 	err    error
 	calls  int
+	claims identity.Claims
 }
 
-// Render returns the stub's values or its error.
-func (r *stubRenderer) Render(context.Context, *execution.Record, *job.Task) (job.Rendered, error) {
+// Render returns the task holding the stub's values, or its error.
+func (r *stubRenderer) Render(_ context.Context, c identity.Claims, task *job.Task) (*job.Task, error) {
 	r.calls++
+	r.claims = c
 
-	return r.values, r.err
+	if r.err != nil {
+		return nil, r.err
+	}
+
+	return task.WithRendered(r.values), nil
 }
 
 // token is a render of one secret variable and a file holding it.
@@ -61,19 +69,27 @@ func templated(t *testing.T) *job.Task {
 // RENDERING
 // -------------------------------------------------------------------------
 
-// The provider gets the rendered values in the task's environment, and the
-// task every attempt shares never holds them.
+// The provider gets the rendered values in the task's environment, rendered
+// for the execution submitted, and the task every attempt shares never holds
+// them.
 func TestSubmit_RendersIntoThatSubmissionOnly(t *testing.T) {
 	t.Parallel()
 
 	p := &scriptedProvider{name: "a", pollsToFinish: 1, finalState: execution.StateSucceeded}
 	reg := newRegistry(p)
 	task := templated(t)
+	renderer := &stubRenderer{values: token}
 
-	d := over(reg, WithSleeper(noWait), WithRenderer(&stubRenderer{values: token}))
+	d := over(reg, WithSleeper(noWait), WithRenderer(renderer))
 
-	if _, err := d.runTaskIn(t, task, nil); err != nil {
+	outcome, err := d.runTaskIn(t, task, nil)
+	if err != nil {
 		t.Fatalf("RunTask() = %v", err)
+	}
+
+	want := identity.Claims{Namespace: origin.Namespace, Job: origin.Job, Task: task.Name, Execution: outcome.ID.String()}
+	if renderer.claims != want {
+		t.Errorf("rendered for %+v, want %+v", renderer.claims, want)
 	}
 
 	if env, _ := p.submitted.Environment(); env["TOKEN"] != "s3cret" || len(p.submitted.Files()) != 1 {
@@ -179,21 +195,5 @@ func TestSubmit_ScrubsSecretMetadataFromAProviderError(t *testing.T) {
 	_, err := over(newRegistry(p), WithSleeper(noWait)).runTaskIn(t, task, nil)
 	if err == nil || strings.Contains(err.Error(), "tok-123456") || !strings.Contains(err.Error(), "afreidah/vagabond") {
 		t.Fatalf("RunTask() = %v, want the token replaced and the repo kept", err)
-	}
-}
-
-// A value too short to scrub without garbling the message is left, and an
-// error quoting no value is returned as it was.
-func TestScrub(t *testing.T) {
-	t.Parallel()
-
-	original := errors.New("status 400 on run 1")
-
-	if got := scrub(original, []string{"s3cret", "1"}); !errors.Is(got, original) || got.Error() != original.Error() {
-		t.Errorf("scrub() = %v, want the error untouched", got)
-	}
-
-	if got := scrub(nil, []string{"s3cret"}); got != nil {
-		t.Errorf("scrub(nil) = %v", got)
 	}
 }

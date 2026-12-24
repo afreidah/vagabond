@@ -15,11 +15,11 @@ package dispatch
 import (
 	"context"
 	"errors"
-	"strings"
 	"time"
 
 	"github.com/afreidah/vagabond/internal/backoff"
 	"github.com/afreidah/vagabond/internal/execution"
+	"github.com/afreidah/vagabond/internal/identity"
 	"github.com/afreidah/vagabond/internal/job"
 	"github.com/afreidah/vagabond/internal/plugin"
 )
@@ -95,74 +95,34 @@ func boundedErr(ctx context.Context, call func(ctx context.Context) error) error
 func (d *Dispatcher) submit(
 	ctx context.Context, provider plugin.Provider, rec *execution.Record, task *job.Task,
 ) (plugin.Submission, error) {
-	rendered, err := d.render(ctx, rec, task)
+	task, err := d.render(ctx, rec, task)
 	if err != nil {
 		return plugin.Submission{}, plugin.Internal(err)
 	}
-
-	task = task.WithRendered(rendered)
 
 	sub, err := authorized(ctx, d, provider, "submit", func(ctx context.Context) (plugin.Submission, error) {
 		return provider.Submit(ctx, rec.ID, task)
 	})
 
-	return sub, scrub(err, task.Secrets())
+	return sub, task.Scrub(err)
 }
-
-// minScrubbed is the shortest secret value scrubbed from a provider's error.
-const minScrubbed = 4
 
 // errNoRenderer reports a task with templates on a dispatcher given no way to
 // render them.
 var errNoRenderer = errors.New("this dispatcher renders no templates")
 
-// render is what the task's templates render for rec, nothing when it has
-// none. A dispatcher with no renderer refuses a task with templates.
-func (d *Dispatcher) render(ctx context.Context, rec *execution.Record, task *job.Task) (job.Rendered, error) {
+// render is the copy of task its templates rendered for rec, or task itself
+// when it has none. A dispatcher with no renderer refuses a task with
+// templates.
+func (d *Dispatcher) render(ctx context.Context, rec *execution.Record, task *job.Task) (*job.Task, error) {
 	switch {
 	case len(task.Templates) == 0:
-		return job.Rendered{}, nil
+		return task, nil
 	case d.renderer == nil:
-		return job.Rendered{}, errNoRenderer
+		return nil, errNoRenderer
 	}
 
-	return d.renderer.Render(ctx, rec, task)
-}
-
-// scrubbed is an error whose text has the secret values replaced, still
-// matching everything it wraps.
-type scrubbed struct {
-	text string
-	err  error
-}
-
-// Error is the text with the values replaced.
-func (s *scrubbed) Error() string { return s.text }
-
-// Unwrap reaches the provider's own error, so its class and sentinels match.
-func (s *scrubbed) Unwrap() error { return s.err }
-
-// scrub replaces each secret value of at least minScrubbed characters in
-// err's text with job.Redacted, in the order given, since a platform may quote
-// a request it refused, values and all. Shorter values would garble any
-// message they happen to appear in.
-func scrub(err error, secrets []string) error {
-	if err == nil || len(secrets) == 0 {
-		return err
-	}
-
-	text := err.Error()
-	clean := text
-
-	for _, value := range secrets {
-		if len(value) >= minScrubbed {
-			clean = strings.ReplaceAll(clean, value, job.Redacted)
-		}
-	}
-
-	if clean == text {
-		return err
-	}
-
-	return &scrubbed{text: clean, err: err}
+	return d.renderer.Render(ctx, identity.Claims{
+		Namespace: rec.Namespace, Job: rec.Job, Task: rec.Task, Execution: rec.ID.String(),
+	}, task)
 }

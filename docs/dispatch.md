@@ -145,7 +145,8 @@ the execution through five steps, each leaving a mark on the record:
 
 A task's [`template` blocks](job-specification.md#template-block) are rendered
 by the server, in the runner's submit step, before the provider's `Submit`.
-No provider, agent or platform talks to Vault.
+No provider, agent or platform talks to Vault. A service's instances render
+the same way, once per instance ([Services: Secrets](services.md#secrets)).
 
 For each submission of a task with templates:
 
@@ -174,9 +175,9 @@ For each submission of a task with templates:
   errors and log lines never do; a provider's `Submit` error is scrubbed of
   them ([Provider errors](#provider-errors)). What the task prints is its
   [output](#output), stored and shown as any other.
-- A task with templates and no `vault` block renders without a login, and a
-  `secret` call in it fails the render. A task without templates renders
-  nothing.
+- A task with templates and no `vault` block renders without a login; a
+  `secret` call in it is refused when the job is validated. A task without
+  templates renders nothing.
 - `job plan` renders nothing, and a [restored](#resuming) runner never submits
   again, so it renders nothing either.
 
@@ -197,7 +198,6 @@ status, and never a rendered value. `n` is the template's number, from 1:
 | Login answered without a token | `logging in at auth/jwt-vagabond/login: Vault issued no token` |
 | Read refused | `template <n>, line <l>: reading secret/data/x: Vault answered 403: <Vault's messages>` |
 | Nothing at the path | `template <n>, line <l>: reading secret/data/x: Vault holds nothing there` |
-| `secret` in a task with no `vault` block | `template <n>, line <l>: the task has no vault block, so its templates cannot read Vault` |
 | Vault unreachable, or 30s gone by | The login or read error above with the connection's error in place of Vault's answer |
 | A key the secret lacks, or another execution error | `template <n>, line <l> could not be rendered` |
 | Output that is not `KEY=value` lines | `template <n> renders line <l>, which is not KEY=value` |
