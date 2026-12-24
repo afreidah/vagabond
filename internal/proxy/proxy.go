@@ -29,6 +29,7 @@ import (
 	"github.com/afreidah/vagabond/internal/api"
 	"github.com/afreidah/vagabond/internal/deployment"
 	"github.com/afreidah/vagabond/internal/execution"
+	"github.com/afreidah/vagabond/internal/identity"
 	"github.com/afreidah/vagabond/internal/job"
 	"github.com/afreidah/vagabond/internal/jobs"
 	"github.com/afreidah/vagabond/internal/plugin"
@@ -62,14 +63,16 @@ type Providers interface {
 //
 // Domain names every service as <job>.<namespace>.<domain>; without one, a
 // service answers only at the hostnames it declares. Spec loads a registered
-// version of a service. Authorize answers whether a token's secret has read
-// on a namespace: http.StatusOK, or the status to refuse with.
+// version of a service. Render renders the task an instance runs for the
+// workload c names. Authorize answers whether a token's secret has read on a
+// namespace: http.StatusOK, or the status to refuse with.
 type Config struct {
 	Domain      string
 	Tiers       job.TierMode
 	Jobs        Jobs
 	Deployments Deployments
 	Spec        func(ctx context.Context, namespace, name string, version int64) (*job.Job, error)
+	Render      func(ctx context.Context, c identity.Claims, task *job.Task) (*job.Task, error)
 	Providers   Providers
 	Ledger      Ledger
 	Authorize   func(secret, namespace string) int

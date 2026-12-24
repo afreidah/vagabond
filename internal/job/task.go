@@ -101,30 +101,6 @@ func (t *Task) Files() []RenderedFile {
 	return t.rendered.Files
 }
 
-// Secrets is every value of this submission that no record or message may
-// show: the secret metadata, then what the templates rendered, the files'
-// contents included. Longest first, so replacing them in turn never leaves
-// part of a longer one behind.
-func (t *Task) Secrets() []string {
-	values := make([]string, 0, len(t.SecretMeta)+len(t.rendered.Env)+len(t.rendered.Files))
-
-	for _, key := range t.SecretMeta {
-		if value, ok := t.Meta[key]; ok {
-			values = append(values, value)
-		}
-	}
-
-	values = slices.AppendSeq(values, maps.Values(t.rendered.Env))
-
-	for _, file := range t.rendered.Files {
-		values = append(values, file.Content)
-	}
-
-	slices.SortFunc(values, func(a, b string) int { return cmp.Compare(len(b), len(a)) })
-
-	return values
-}
-
 // WritesFiles reports whether any of the task's templates writes a file, which
 // only a provider that places files can run.
 func (t *Task) WritesFiles() bool {
@@ -244,6 +220,74 @@ func (t *Task) configValue(name string, want cty.Type) (cty.Value, bool) {
 	}
 
 	return converted, true
+}
+
+// -------------------------------------------------------------------------
+// SCRUBBING
+// -------------------------------------------------------------------------
+
+// minScrubbed is the shortest secret value Scrub replaces, since shorter ones
+// would garble any message they happen to appear in.
+const minScrubbed = 4
+
+// scrubbed is an error whose text has the secret values replaced, still
+// matching everything it wraps.
+type scrubbed struct {
+	text string
+	err  error
+}
+
+// Error is the text with the values replaced.
+func (s *scrubbed) Error() string { return s.text }
+
+// Unwrap reaches the original error, so its class and sentinels still match.
+func (s *scrubbed) Unwrap() error { return s.err }
+
+// Scrub is err with each of the task's secret values of at least minScrubbed
+// characters replaced by Redacted, since a platform may quote a request it
+// refused, values and all. Errors without any value come back unchanged.
+func (t *Task) Scrub(err error) error {
+	if err == nil {
+		return nil
+	}
+
+	text := err.Error()
+	clean := text
+
+	for _, value := range t.secrets() {
+		if len(value) >= minScrubbed {
+			clean = strings.ReplaceAll(clean, value, Redacted)
+		}
+	}
+
+	if clean == text {
+		return err
+	}
+
+	return &scrubbed{text: clean, err: err}
+}
+
+// secrets is every value no record or message may show: the secret metadata,
+// then what the templates rendered, the files' contents included. Longest
+// first, so replacing them in turn never leaves part of a longer one behind.
+func (t *Task) secrets() []string {
+	values := make([]string, 0, len(t.SecretMeta)+len(t.rendered.Env)+len(t.rendered.Files))
+
+	for _, key := range t.SecretMeta {
+		if value, ok := t.Meta[key]; ok {
+			values = append(values, value)
+		}
+	}
+
+	values = slices.AppendSeq(values, maps.Values(t.rendered.Env))
+
+	for _, file := range t.rendered.Files {
+		values = append(values, file.Content)
+	}
+
+	slices.SortFunc(values, func(a, b string) int { return cmp.Compare(len(b), len(a)) })
+
+	return values
 }
 
 // -------------------------------------------------------------------------

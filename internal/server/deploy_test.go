@@ -102,7 +102,7 @@ func (p *platform) Undeploy(_ context.Context, id execution.ID) error {
 }
 
 // Transport is never called by the deployer.
-func (p *platform) Transport(plugin.Deployment, *job.Job) http.RoundTripper {
+func (p *platform) Transport(plugin.Deployment, *job.Job, plugin.Render) http.RoundTripper {
 	return nil
 }
 

@@ -75,10 +75,10 @@ func (p *Provider) Undeploy(context.Context, execution.ID) error {
 }
 
 // Transport carries the deployment's requests to its instances, starting them
-// as requests need.
-func (p *Provider) Transport(d plugin.Deployment, service *job.Job) http.RoundTripper {
+// as requests need, each on the task render gives it.
+func (p *Provider) Transport(d plugin.Deployment, service *job.Job, render plugin.Render) http.RoundTripper {
 	return &router{
-		p: p, deployment: d.ID.String(), service: service,
+		p: p, deployment: d.ID.String(), service: service, render: render,
 		inflight: make(map[execution.ID]int),
 		clients:  make(map[execution.ID]*http.Transport),
 		started:  make(map[execution.ID]string),
@@ -89,15 +89,16 @@ func (p *Provider) Transport(d plugin.Deployment, service *job.Job) http.RoundTr
 // ROUTING
 // -------------------------------------------------------------------------
 
-// router carries one deployment's requests. inflight counts the requests each
-// instance is answering through this router, and clients holds a connection
-// pool per running instance. started holds the node of each instance this
-// router started that no report has shown yet; starting is the start under
-// way, if any.
+// router carries one deployment's requests, rendering each instance's task
+// with render. inflight counts the requests each instance is answering
+// through this router, and clients holds a connection pool per running
+// instance. started holds the node of each instance this router started that
+// no report has shown yet; starting is the start under way, if any.
 type router struct {
 	p          *Provider
 	deployment string
 	service    *job.Job
+	render     plugin.Render
 
 	mu       sync.Mutex
 	inflight map[execution.ID]int
@@ -342,19 +343,24 @@ func (r *router) startInstance(ctx context.Context, pending *start) {
 	close(pending.done)
 }
 
-// submit starts an instance on the first node, in rank order, with room for
-// it. A node that refuses it has failed rather than run out of room, so the
-// start ends there.
+// submit renders the task for a new instance, then starts it on the first
+// node, in rank order, with room for it. A node that refuses it has failed
+// rather than run out of room, so the start ends there, its error scrubbed of
+// what was rendered.
 func (r *router) submit(ctx context.Context) (instance, error) {
-	task := &r.service.Tasks[0]
-	service := &agentrpc.WorkloadService{
-		DeploymentId: r.deployment, Idle: durationpb.New(r.p.idle),
-		Port: int32(task.Service.Port), //nolint:gosec // validated to 1-65535
-	}
-
 	id, err := execution.NewID()
 	if err != nil {
 		return instance{}, err
+	}
+
+	task, err := r.render(ctx, id, &r.service.Tasks[0])
+	if err != nil {
+		return instance{}, fmt.Errorf("rendering instance %s: %w", id, err)
+	}
+
+	service := &agentrpc.WorkloadService{
+		DeploymentId: r.deployment, Idle: durationpb.New(r.p.idle),
+		Port: int32(task.Service.Port), //nolint:gosec // validated to 1-65535
 	}
 
 	var refusals []error
@@ -369,7 +375,7 @@ func (r *router) submit(ctx context.Context) (instance, error) {
 		}
 
 		if _, err := on.submit(ctx, id, task, service); err != nil {
-			return instance{}, err
+			return instance{}, task.Scrub(err)
 		}
 
 		return instance{id: id, node: node}, nil

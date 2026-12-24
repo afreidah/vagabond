@@ -180,13 +180,13 @@ func TestRender_ReadsVault(t *testing.T) {
 		Destination: new("secrets/token"),
 	})
 
-	got, err := r.Render(t.Context(), rec, task)
+	got, err := r.Render(t.Context(), workload, task)
 	if err != nil {
 		t.Fatalf("Render() = %v", err)
 	}
 
-	if got.Env["REGISTRY_TOKEN"] != "s3cret" || len(got.Files) != 1 || got.Files[0].Content != "s3cret" {
-		t.Errorf("Render() = %v, want the secret in the environment and the file", got)
+	if files := got.Files(); environment(t, got)["REGISTRY_TOKEN"] != "s3cret" || len(files) != 1 || files[0].Content != "s3cret" {
+		t.Errorf("Render() = %v and %v, want the secret in the environment and the file", environment(t, got), files)
 	}
 
 	if after := tokens(t, root); after != before {
@@ -200,7 +200,7 @@ func TestRender_RefusedRead(t *testing.T) {
 	r, root := configured(t)
 	before := tokens(t, root)
 
-	_, err := r.Render(t.Context(), rec, taskWith(true,
+	_, err := r.Render(t.Context(), workload, taskWith(true,
 		`{{ with secret "secret/data/other" }}TOKEN={{ .Data.data.token }}{{ end }}`))
 	if err == nil || !strings.Contains(err.Error(), "reading secret/data/other: Vault answered 403") || strings.Contains(err.Error(), "s3cret") {
 		t.Fatalf("Render() = %v, want the refused path and Vault's status, quoting nothing", err)
@@ -216,7 +216,7 @@ func TestRender_RefusedRead(t *testing.T) {
 func TestRender_MissingKeyFails(t *testing.T) {
 	r, _ := configured(t)
 
-	_, err := r.Render(t.Context(), rec, taskWith(true,
+	_, err := r.Render(t.Context(), workload, taskWith(true,
 		`{{ with secret "`+registry+`" }}TOKEN={{ .Data.data.password }}{{ end }}`))
 	if err == nil || !strings.Contains(err.Error(), "template 1, line 1 could not be rendered") {
 		t.Errorf("Render() = %v, want the render refused at the line", err)
@@ -235,7 +235,7 @@ func TestRender_UntrustedIdentity(t *testing.T) {
 
 	r.keys = stranger
 
-	if _, err := r.Render(t.Context(), rec, taskWith(true, "A=1")); err == nil || !strings.Contains(err.Error(), "logging in at auth/") {
+	if _, err := r.Render(t.Context(), workload, taskWith(true, "A=1")); err == nil || !strings.Contains(err.Error(), "logging in at auth/") {
 		t.Errorf("Render() = %v, want the login refused", err)
 	}
 }

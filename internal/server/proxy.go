@@ -37,7 +37,7 @@ var routesTask = upkeepTask{"routes", "refreshing service routes"}
 func (s *Server) ServeProxy(ctx context.Context, listener net.Listener, domain string, tlsConfig *tls.Config) error {
 	p := proxy.New(&proxy.Config{
 		Domain: domain, Tiers: s.tiers, Jobs: s.jobs, Deployments: s.deployments, Spec: s.serviceSpec,
-		Providers: s.registry, Ledger: s.ledger, Authorize: s.authorizeService,
+		Render: s.renderer.Render, Providers: s.registry, Ledger: s.ledger, Authorize: s.authorizeService,
 	}, s.rootTel)
 
 	s.tick(ctx, routesTask, p.Refresh)

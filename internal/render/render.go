@@ -24,7 +24,6 @@ import (
 	"github.com/hashicorp/go-envparse"
 	"github.com/hashicorp/vault/api"
 
-	"github.com/afreidah/vagabond/internal/execution"
 	"github.com/afreidah/vagabond/internal/identity"
 	"github.com/afreidah/vagabond/internal/job"
 	"github.com/afreidah/vagabond/internal/ptr"
@@ -43,10 +42,6 @@ const revokeTimeout = 10 * time.Second
 // ErrNoVault reports a task with a vault block on a server with none, which
 // configuration validation makes rare: no provider takes such a task.
 var ErrNoVault = errors.New("the server has no vault block, so nothing can log in to Vault")
-
-// ErrNoVaultBlock reports a template reading Vault in a task with no vault
-// block, which has no login to read with.
-var ErrNoVaultBlock = errors.New("the task has no vault block, so its templates cannot read Vault")
 
 // location finds a template error's line, which Go's template engine writes
 // before anything that could quote a value.
@@ -77,46 +72,43 @@ func New(v *vault.Client, keys *identity.Keyring, tel *telemetry.Telemetry) *Ren
 // RENDERING
 // -------------------------------------------------------------------------
 
-// Render returns what task's templates render for the execution rec records,
-// nothing when it has none. A task with a vault block reads Vault as a login
-// made with an identity signed for rec, revoked before Render returns. env
-// reads the task's environment as it stands before any template renders.
-func (r *Renderer) Render(ctx context.Context, rec *execution.Record, task *job.Task) (job.Rendered, error) {
+// Render is the copy of task holding what its templates render for the
+// workload c names, or task itself when it has none. A task with a vault block
+// reads Vault as a login made with an identity signed for c, revoked before
+// Render returns. env reads the task's environment as it stands before any
+// template renders.
+func (r *Renderer) Render(ctx context.Context, c identity.Claims, task *job.Task) (*job.Task, error) {
 	if len(task.Templates) == 0 {
-		return job.Rendered{}, nil
+		return task, nil
 	}
 
 	environ, diags := task.Environment()
 	if diags.HasErrors() {
-		return job.Rendered{}, diags
-	}
-
-	read := func(context.Context, string) (*api.Secret, error) { return nil, ErrNoVaultBlock }
-
-	if task.Vault != nil {
-		session, err := r.login(ctx, rec, task.Vault)
-		if err != nil {
-			return job.Rendered{}, err
-		}
-
-		defer r.revoke(ctx, session)
-
-		read = session.Read
+		return nil, diags
 	}
 
 	// What a failed read was asked, said without anything Vault answered
 	var failed error
 
-	funcs := template.FuncMap{
-		job.SecretFunc: func(path string) (*api.Secret, error) {
-			secret, err := read(ctx, path)
+	funcs := template.FuncMap{job.EnvFunc: func(name string) string { return environ[name] }}
+
+	// Registration refused a template calling secret in a task with no vault block
+	if task.Vault != nil {
+		session, err := r.login(ctx, c, task.Vault)
+		if err != nil {
+			return nil, err
+		}
+
+		defer r.revoke(ctx, session)
+
+		funcs[job.SecretFunc] = func(path string) (*api.Secret, error) {
+			secret, err := session.Read(ctx, path)
 			if err != nil {
 				failed = err
 			}
 
 			return secret, err
-		},
-		job.EnvFunc: func(name string) string { return environ[name] },
+		}
 	}
 
 	rendered := job.Rendered{Env: make(map[string]string)}
@@ -126,7 +118,7 @@ func (r *Renderer) Render(ctx context.Context, rec *execution.Record, task *job.
 
 		text, err := execute(tmpl, n, funcs, &failed)
 		if err != nil {
-			return job.Rendered{}, err
+			return nil, err
 		}
 
 		// A file template's path and mode were checked when the job was read
@@ -140,25 +132,23 @@ func (r *Renderer) Render(ctx context.Context, rec *execution.Record, task *job.
 
 		vars, err := parseEnv(text, n)
 		if err != nil {
-			return job.Rendered{}, err
+			return nil, err
 		}
 
 		maps.Copy(rendered.Env, vars)
 	}
 
-	return rendered, nil
+	return task.WithRendered(rendered), nil
 }
 
-// login signs an identity for rec and logs it in to Vault, as the role the
-// task's vault block names or the server's default.
-func (r *Renderer) login(ctx context.Context, rec *execution.Record, v *job.Vault) (*vault.Session, error) {
+// login signs an identity for the workload c names and logs it in to Vault,
+// as the role the task's vault block names or the server's default.
+func (r *Renderer) login(ctx context.Context, c identity.Claims, v *job.Vault) (*vault.Session, error) {
 	if r.vault == nil || r.keys == nil {
 		return nil, ErrNoVault
 	}
 
-	token, err := r.keys.Sign(identity.Claims{
-		Namespace: rec.Namespace, Job: rec.Job, Task: rec.Task, Execution: rec.ID.String(),
-	})
+	token, err := r.keys.Sign(c)
 	if err != nil {
 		return nil, err
 	}

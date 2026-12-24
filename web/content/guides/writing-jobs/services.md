@@ -102,8 +102,9 @@ A service job's task says how it answers requests: at least the port its image
 listens on.
 ```
 
-`retry`, `periodic` and `parameterized` are refused the same way, and so are
-`vault` and `template`, which render once per run.
+`retry`, `periodic` and `parameterized` are refused the same way. `vault` and
+`template` blocks are allowed, and render for each instance
+([Services: Secrets](../../docs/services.md#secrets)).
 
 ## Step 3: Plan and Register It
 

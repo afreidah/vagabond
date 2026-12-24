@@ -38,13 +38,19 @@ import (
 // Undeploy removes it, and one already gone is no error. Transport carries a
 // request to the deployment and its response back; it is built from what
 // Deploy returned, so any server can build it, and it must not call the
-// platform until a request arrives.
+// platform until a request arrives. A transport that starts instances runs
+// each on the task render returns for it.
 type Service interface {
 	Deploy(ctx context.Context, id execution.ID, service *job.Job) (Deployment, error)
 	Deployment(ctx context.Context, id execution.ID) (Deployment, error)
 	Undeploy(ctx context.Context, id execution.ID) error
-	Transport(d Deployment, service *job.Job) http.RoundTripper
+	Transport(d Deployment, service *job.Job, render Render) http.RoundTripper
 }
+
+// Render is the copy of a service's task that the instance starting as id
+// runs: its templates rendered, reading Vault as an identity signed for that
+// instance. Its errors never quote a rendered value.
+type Render func(ctx context.Context, id execution.ID, task *job.Task) (*job.Task, error)
 
 // BodyDone wraps a response's body so done runs once when it is closed, which
 // a transport holds a place for the length of a response with. An upgraded

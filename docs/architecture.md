@@ -363,7 +363,9 @@ published for a day after that, far longer than any token it signed lives.
 ### Identity token
 
 Signed at each submission of a task with a `vault` block, retries and
-reroutes included, since each is a new execution.
+reroutes included, since each is a new execution, and at each start of a
+service's instance, which is a workload of its own
+([Services: Secrets](services.md#secrets)).
 
 | Part | Value |
 |---|---|
@@ -373,7 +375,7 @@ reroutes included, since each is a new execution.
 | `iat`, `nbf` | When it was signed |
 | `exp` | 15 minutes after |
 | `vagabond_namespace`, `vagabond_job`, `vagabond_task` | The task's namespace, job and name |
-| `vagabond_execution` | The execution ID being submitted |
+| `vagabond_execution` | The execution ID being submitted, or the ID of the service's instance being started |
 
 There is no `iss` claim, so the auth method sets no `bound_issuer`. The token
 is sent to Vault once, in the login, and is neither stored nor logged.

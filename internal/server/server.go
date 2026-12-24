@@ -26,10 +26,12 @@ import (
 	"github.com/afreidah/vagabond/internal/job"
 	"github.com/afreidah/vagabond/internal/jobs"
 	"github.com/afreidah/vagabond/internal/nodes"
+	"github.com/afreidah/vagabond/internal/render"
 	"github.com/afreidah/vagabond/internal/serving"
 	"github.com/afreidah/vagabond/internal/state"
 	"github.com/afreidah/vagabond/internal/submission"
 	"github.com/afreidah/vagabond/internal/telemetry"
+	"github.com/afreidah/vagabond/internal/vault"
 )
 
 // -------------------------------------------------------------------------
@@ -179,8 +181,9 @@ type Server struct {
 
 	tokens []token // the API tokens a request must carry one of; none leaves the API open
 
+	vault    *vault.Client     // where tasks log in to read secrets, nil on a server without Vault
 	keys     *identity.Keyring // the identity signing keys, nil on a server without Vault
-	renderer dispatch.Renderer // renders tasks' templates at submit
+	renderer *render.Renderer  // renders tasks' templates at submit and at each service instance's start
 
 	plugins *submission.Plugins // the job plugins a submitted job passes through; nil for none
 }
@@ -246,16 +249,12 @@ func WithTokens(tokens ...Token) Option {
 	}
 }
 
-// WithKeyring has the server read and rotate keys on a timer, after a first
-// read before it serves, and publish them at /.well-known/jwks.json.
-func WithKeyring(keys *identity.Keyring) Option {
-	return func(s *Server) { s.keys = keys }
-}
-
-// WithRenderer has the dispatcher render tasks' templates with r at submit.
-// Without it, a task with templates fails.
-func WithRenderer(r dispatch.Renderer) Option {
-	return func(s *Server) { s.renderer = r }
+// WithVault has tasks log in to client with identities keys signs. The server
+// reads and rotates keys on a timer, after a first read before it serves, and
+// publishes them at /.well-known/jwks.json. Without it, templates render
+// without reading Vault, and no keys are published.
+func WithVault(client *vault.Client, keys *identity.Keyring) Option {
+	return func(s *Server) { s.vault, s.keys = client, keys }
 }
 
 // WithPlugins passes every job registered, dispatched, run or planned through
@@ -300,6 +299,8 @@ func New(reg serverRegistry, ledger serverLedger, stores *Stores, tel *telemetry
 	if s.nodeConns == nil {
 		s.nodeConns = nodes.New(tel)
 	}
+
+	s.renderer = render.New(s.vault, s.keys, tel)
 
 	// The streams to other servers carry this server's events out and theirs in
 	if stores.Events != nil {

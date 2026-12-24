@@ -23,6 +23,7 @@ import (
 	"github.com/afreidah/vagabond/internal/backoff"
 	"github.com/afreidah/vagabond/internal/events"
 	"github.com/afreidah/vagabond/internal/execution"
+	"github.com/afreidah/vagabond/internal/identity"
 	"github.com/afreidah/vagabond/internal/job"
 	"github.com/afreidah/vagabond/internal/ledger"
 	"github.com/afreidah/vagabond/internal/panics"
@@ -75,11 +76,11 @@ type Executions interface {
 	ReadLog(ctx context.Context, id execution.ID, fromSeq int64, each func(seq int64, data []byte) error) error
 }
 
-// Renderer renders a task's templates for the execution rec records: the
-// variables its environment gains and the files it is given, for that
-// submission only.
+// Renderer renders a task's templates for the workload c names, returning the
+// copy of the task one submission runs: the variables its environment gains
+// and the files it is given.
 type Renderer interface {
-	Render(ctx context.Context, rec *execution.Record, task *job.Task) (job.Rendered, error)
+	Render(ctx context.Context, c identity.Claims, task *job.Task) (*job.Task, error)
 }
 
 // Waker signals the dispatcher when an event it cares about is written, on

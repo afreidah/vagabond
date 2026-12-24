@@ -361,8 +361,10 @@ type Service interface {
     Deploy(ctx context.Context, id execution.ID, service *job.Job) (Deployment, error)
     Deployment(ctx context.Context, id execution.ID) (Deployment, error)
     Undeploy(ctx context.Context, id execution.ID) error
-    Transport(d Deployment, service *job.Job) http.RoundTripper
+    Transport(d Deployment, service *job.Job, render Render) http.RoundTripper
 }
+
+type Render func(ctx context.Context, id execution.ID, task *job.Task) (*job.Task, error)
 ```
 
 A provider that hosts [services](services.md) implements it beside
@@ -474,6 +476,13 @@ Carries one request to the deployment and its response back.
   given back before returning, since there is no body to close.
 - The proxy meters every request on its own, from the deployment's
   `Billing`; a transport counts nothing for the ledger.
+- A transport that starts instances itself, as the pool's does, gives each a
+  fresh `execution.ID` and calls `render` with it and `service.Tasks[0]`
+  before starting it. What `render` returns is the copy the instance runs:
+  its templates rendered, read from Vault as an identity signed for that ID
+  ([Services: Secrets](services.md#secrets)). A render error fails the
+  start. An error from starting it goes through `task.Scrub(err)` on the
+  returned copy, which replaces every rendered value in its text.
 
 ### The pool as reference
 
