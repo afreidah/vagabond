@@ -43,12 +43,14 @@ var topics = []Topic{TopicJob, TopicDispatch, TopicExecution, TopicDeployment}
 // ErrUnknownTopic is the sentinel behind every unrecognized topic name.
 var ErrUnknownTopic = errors.New("unknown topic")
 
-// The states a job and a deployment reach that no record of theirs holds.
+// The states a job and a deployment reach that no record of theirs holds, and
+// the state a dispatch event shows when someone asks to stop the run.
 const (
 	Registered = "registered"
 	Stopped    = "stopped"
 	Purged     = "purged"
 	Removed    = "removed"
+	Stopping   = "stopping"
 )
 
 // Event is one change. Key is the dispatch, execution or deployment ID, or a
@@ -153,6 +155,15 @@ func OfDispatch(d *execution.Dispatch) Event {
 	if d.State == execution.DispatchRunning {
 		e.Meta = d.Meta
 	}
+
+	return e
+}
+
+// OfStopRequest returns the event written when someone asks to stop the run d.
+// The server running d hears this event and stops the run.
+func OfStopRequest(d *execution.Dispatch) Event {
+	e := OfDispatch(d)
+	e.State, e.Meta = Stopping, nil
 
 	return e
 }

@@ -48,22 +48,25 @@ func NewStores() *Stores {
 // LOG
 // -------------------------------------------------------------------------
 
-// EventLog holds events oldest first, their indexes without gaps. A nil log
+// EventLog holds events oldest first, their indexes without gaps. Its broker
+// is given each event as it is kept, so waiters hear of the change. A nil log
 // keeps none, which is what a store built alone writes to.
 type EventLog struct {
+	events.Broker
+
 	mu   sync.Mutex
 	head int64
 	kept []events.Event
 }
 
-// append numbers each of evs after the head and keeps it, timed now.
+// append numbers each of evs after the head, keeps it timed now, and then
+// publishes it.
 func (l *EventLog) append(evs ...events.Event) {
 	if l == nil {
 		return
 	}
 
 	l.mu.Lock()
-	defer l.mu.Unlock()
 
 	now := time.Now()
 
@@ -73,6 +76,9 @@ func (l *EventLog) append(evs ...events.Event) {
 	}
 
 	l.kept = append(l.kept, evs...)
+	l.mu.Unlock()
+
+	l.Publish(evs...)
 }
 
 // Events returns the events f picks after f.After, oldest first and at most

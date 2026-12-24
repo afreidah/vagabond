@@ -39,7 +39,7 @@ func (s *Store) CreateDispatch(ctx context.Context, d *execution.Dispatch) error
 		return fmt.Errorf("encode the metadata of dispatch %s: %w", d.ID, err)
 	}
 
-	return s.serializable(ctx, func(q *db.Queries) error {
+	return s.change(ctx, func(q *db.Queries) (*events.Event, error) {
 		err := q.CreateDispatch(ctx, db.CreateDispatchParams{
 			DispatchID: d.ID.String(),
 			Namespace:  d.Namespace,
@@ -54,17 +54,17 @@ func (s *Store) CreateDispatch(ctx context.Context, d *execution.Dispatch) error
 			Meta:       meta,
 		})
 		if err != nil {
-			return fmt.Errorf("create dispatch %s: %w", d.ID, err)
+			return nil, fmt.Errorf("create dispatch %s: %w", d.ID, err)
 		}
 
-		return appendEvents(ctx, q, events.OfDispatch(d))
+		return new(events.OfDispatch(d)), nil
 	})
 }
 
 // FinishDispatch records how a run ended, only while it is still running and
 // still held under d's lease.
 func (s *Store) FinishDispatch(ctx context.Context, d *execution.Dispatch) error {
-	return s.serializable(ctx, func(q *db.Queries) error {
+	return s.change(ctx, func(q *db.Queries) (*events.Event, error) {
 		finished, err := q.FinishDispatch(ctx, db.FinishDispatchParams{
 			State:      string(d.State),
 			Error:      storable(d.Error),
@@ -74,14 +74,14 @@ func (s *Store) FinishDispatch(ctx context.Context, d *execution.Dispatch) error
 			Epoch:      d.Epoch,
 		})
 		if err != nil {
-			return fmt.Errorf("finish dispatch %s: %w", d.ID, err)
+			return nil, fmt.Errorf("finish dispatch %s: %w", d.ID, err)
 		}
 
 		if err := affected(finished, execution.ErrStale, dispatchNamed(d.ID)); err != nil {
-			return err
+			return nil, err
 		}
 
-		return appendEvents(ctx, q, events.OfDispatch(d))
+		return new(events.OfDispatch(d)), nil
 	})
 }
 
@@ -133,15 +133,27 @@ func (s *Store) RenewDispatch(
 	return requested, err
 }
 
-// RequestCancel asks whoever holds an open dispatch to cancel it. The first
-// request's time stands.
+// RequestCancel asks whoever holds an open dispatch to cancel it, and writes a
+// stopping event so that server hears of it at once. The first request's time
+// stands. A dispatch already done is left alone.
 func (s *Store) RequestCancel(ctx context.Context, id execution.ID, at time.Time) error {
-	return s.serializable(ctx, func(q *db.Queries) error {
-		if _, err := q.RequestCancel(ctx, db.RequestCancelParams{RequestedAt: &at, DispatchID: id.String()}); err != nil {
-			return fmt.Errorf("request cancel of dispatch %s: %w", id, err)
+	return s.change(ctx, func(q *db.Queries) (*events.Event, error) {
+		rows, err := q.RequestCancel(ctx, db.RequestCancelParams{RequestedAt: &at, DispatchID: id.String()})
+		if err != nil {
+			return nil, fmt.Errorf("request cancel of dispatch %s: %w", id, err)
 		}
 
-		return nil
+		// A dispatch already done has nothing to stop
+		if len(rows) == 0 {
+			return nil, nil
+		}
+
+		d, err := dispatchOf(&rows[0])
+		if err != nil {
+			return nil, err
+		}
+
+		return new(events.OfStopRequest(d)), nil
 	})
 }
 

@@ -43,6 +43,8 @@ type EventStore interface {
 	Purge(ctx context.Context, namespace, name string) error
 	CreateDispatch(ctx context.Context, d *execution.Dispatch) error
 	FinishDispatch(ctx context.Context, d *execution.Dispatch) error
+	CloseDispatch(ctx context.Context, id execution.ID, lease execution.Lease, at time.Time) error
+	RequestCancel(ctx context.Context, id execution.ID, at time.Time) error
 	Create(ctx context.Context, r *execution.Record, lease execution.Lease) error
 	Save(ctx context.Context, r *execution.Record, lease execution.Lease) error
 	CreateDeployment(ctx context.Context, r *deployment.Record) (*deployment.Record, error)
@@ -50,6 +52,7 @@ type EventStore interface {
 	DeleteDeployment(ctx context.Context, id execution.ID) error
 	Collect(ctx context.Context, now time.Time, keep execution.Retention) (execution.Collected, error)
 	Events(ctx context.Context, f events.Filter) (events.Page, error)
+	Feed(ctx context.Context) <-chan events.Event
 }
 
 // EventContract runs every event rule against a fresh store from newStore.
@@ -63,6 +66,7 @@ var eventRules = []rule[EventStore]{
 	{"racing writers number their events without gaps", racingWritersNoGaps},
 	{"a read picks by namespace, topic and job, and its head passes what it skipped", eventsFiltered},
 	{"collection deletes from the oldest up, and a resume from before it missed some", eventsCollected},
+	{"each saved event is published, and a stop request writes one until the dispatch is done", publishedOnceSaved},
 }
 
 // -------------------------------------------------------------------------
@@ -256,6 +260,57 @@ type seen struct {
 	Topic events.Topic
 	Key   string
 	State string
+}
+
+// publishedOnceSaved: each event a store saves reaches its broker's feed with
+// its number by the time the write returns. A stop request on an open
+// dispatch writes a stopping event, and one on a dispatch already done writes
+// nothing.
+func publishedOnceSaved(t *testing.T, s EventStore) {
+	feed := s.Feed(t.Context())
+
+	register(t, s, "default", "ci")
+	d := dispatched(t, s, held())
+
+	if err := s.RequestCancel(t.Context(), d.ID, instant()); err != nil {
+		t.Fatalf("RequestCancel() = %v", err)
+	}
+
+	d.State, d.Ended = execution.DispatchFailed, instant()
+	if err := s.FinishDispatch(t.Context(), d); err != nil {
+		t.Fatalf("FinishDispatch() = %v", err)
+	}
+
+	if err := s.CloseDispatch(t.Context(), d.ID, d.Lease(), instant()); err != nil {
+		t.Fatalf("CloseDispatch() = %v", err)
+	}
+
+	if err := s.RequestCancel(t.Context(), d.ID, instant()); err != nil {
+		t.Fatalf("RequestCancel() once done = %v", err)
+	}
+
+	want := []seen{
+		{1, events.TopicJob, "ci", events.Registered},
+		{2, events.TopicDispatch, d.ID.String(), string(execution.DispatchRunning)},
+		{3, events.TopicDispatch, d.ID.String(), events.Stopping},
+		{4, events.TopicDispatch, d.ID.String(), string(execution.DispatchFailed)},
+	}
+
+	// Every write has returned, so everything it published is already on the feed
+	var got []seen
+
+	for drained := false; !drained; {
+		select {
+		case e := <-feed:
+			got = append(got, seen{e.Index, e.Topic, e.Key, e.State})
+		default:
+			drained = true
+		}
+	}
+
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("published (-want +got):\n%s", diff)
+	}
 }
 
 // seenIn is what a rule checks of each of page's events, in order.

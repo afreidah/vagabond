@@ -135,17 +135,18 @@ func periodicServer(
 	return s, log
 }
 
-// periodicHarness serves a server over an empty memory job store whose clock
-// reads now.
-func periodicHarness(t *testing.T, now time.Time) (*harness, *Server) {
+// periodicHarness serves a server over empty memory stores whose clock reads
+// now, and returns the event log its job store writes to.
+func periodicHarness(t *testing.T, now time.Time) (*harness, *memory.EventLog) {
 	t.Helper()
 
-	s, _ := periodicServer(t, memory.NewJobs(), memory.NewExecutions(), "server:a", now)
+	mem := memory.NewStores()
+	s, _ := periodicServer(t, mem.Jobs, mem.Executions, "server:a", now)
 
 	srv := httptest.NewServer(s.Handler())
 	t.Cleanup(srv.Close)
 
-	return &harness{url: srv.URL}, s
+	return &harness{url: srv.URL}, mem.Events
 }
 
 // registerAt registers source in store at now with the periodic block it
@@ -435,8 +436,9 @@ func TestRepeat_WakeCallsAtOnce(t *testing.T) {
 // launcher, and its status carries the schedule. Stopping it wakes the
 // launcher again, and its status then carries none.
 func TestRegister_PeriodicJob(t *testing.T) {
-	h, s := periodicHarness(t, registeredAt.Add(30*time.Second))
+	h, log := periodicHarness(t, registeredAt.Add(30*time.Second))
 	want := registeredAt.Add(time.Minute)
+	launcher := log.Wake(t.Context(), jobChanged)
 
 	var resp api.RegisterResponse
 
@@ -448,7 +450,7 @@ func TestRegister_PeriodicJob(t *testing.T) {
 		t.Errorf("NextLaunch = %v, want %s", resp.NextLaunch, want)
 	}
 
-	woken(t, s, "registering")
+	woken(t, launcher, "registering")
 
 	var status api.JobStatus
 
@@ -465,7 +467,7 @@ func TestRegister_PeriodicJob(t *testing.T) {
 	var stopped api.Job
 
 	h.call(t, http.MethodDelete, "/v1/job/minutely", nil, &stopped)
-	woken(t, s, "stopping")
+	woken(t, launcher, "stopping")
 
 	if stopped.Periodic != nil || stopped.NextLaunch != nil {
 		t.Errorf("stopped job = %+v, want no schedule", stopped)
@@ -502,12 +504,13 @@ func TestPlan_PeriodicJobFile(t *testing.T) {
 	}
 }
 
-// woken fails the test unless what sent s's launcher a wake.
-func woken(t *testing.T, s *Server, what string) {
+// woken fails the test unless what signalled launcher, the channel the
+// periodic and deploy passes wait on.
+func woken(t *testing.T, launcher <-chan struct{}, what string) {
 	t.Helper()
 
 	select {
-	case <-s.wake:
+	case <-launcher:
 	default:
 		t.Errorf("%s did not wake the launcher", what)
 	}

@@ -36,17 +36,17 @@ func (s *Store) Create(ctx context.Context, r *execution.Record, lease execution
 	params := rowOf(r)
 	params.Owner, params.Epoch = lease.Owner, lease.Epoch
 
-	return s.serializable(ctx, func(q *db.Queries) error {
+	return s.change(ctx, func(q *db.Queries) (*events.Event, error) {
 		created, err := q.CreateExecution(ctx, params)
 		if err != nil {
-			return fmt.Errorf("create execution %s: %w", r.ID, err)
+			return nil, fmt.Errorf("create execution %s: %w", r.ID, err)
 		}
 
 		if err := held(created, r.ID); err != nil {
-			return err
+			return nil, err
 		}
 
-		return appendEvents(ctx, q, events.OfExecution(r))
+		return new(events.OfExecution(r)), nil
 	})
 }
 
@@ -78,27 +78,27 @@ func (s *Store) Save(ctx context.Context, r *execution.Record, lease execution.L
 		Epoch:         lease.Epoch,
 	}
 
-	return s.serializable(ctx, func(q *db.Queries) error {
+	return s.change(ctx, func(q *db.Queries) (*events.Event, error) {
 		stored, err := q.ExecutionState(ctx, params.ID)
 		if err != nil {
-			return fmt.Errorf("read the state of execution %s: %w", r.ID, err)
+			return nil, fmt.Errorf("read the state of execution %s: %w", r.ID, err)
 		}
 
 		saved, err := q.SaveExecution(ctx, params)
 		if err != nil {
-			return fmt.Errorf("save execution %s: %w", r.ID, err)
+			return nil, fmt.Errorf("save execution %s: %w", r.ID, err)
 		}
 
 		if err := held(saved, r.ID); err != nil {
-			return err
+			return nil, err
 		}
 
 		// A save that only moves output or billing along is no event
 		if len(stored) == 0 || stored[0] == params.State {
-			return nil
+			return nil, nil
 		}
 
-		return appendEvents(ctx, q, events.OfExecution(r))
+		return new(events.OfExecution(r)), nil
 	})
 }
 

@@ -969,6 +969,44 @@ func TestLease_CancelRequestStopsTheRun(t *testing.T) {
 	}
 }
 
+// A cancel requested while the run is under way reaches the owner at once
+// through the stop event, long before its next renewal, which here is an
+// hour away.
+func TestLease_StopEventStopsTheRunAtOnce(t *testing.T) {
+	t.Parallel()
+
+	p := &scriptedProvider{name: "a", pollsToFinish: 1 << 30, finalState: execution.StateSucceeded}
+	reg := newRegistry(p)
+	stores := memory.NewStores()
+	reg.executions = stores.Executions
+
+	var (
+		o     Origin
+		asked atomic.Bool
+	)
+
+	// The first wait for the provider asks for the stop, as another server would
+	d := over(reg, WithLease(2*time.Hour, time.Hour), WithWaker(stores.Events),
+		WithSleeper(func(ctx context.Context, _ time.Duration) error {
+			if asked.CompareAndSwap(false, true) {
+				if err := reg.executions.RequestCancel(ctx, o.Dispatch, time.Now()); err != nil {
+					t.Errorf("RequestCancel() = %v", err)
+				}
+			}
+
+			return backoff.Sleep(ctx, time.Millisecond)
+		}))
+
+	o = begin(t, d)
+
+	_, err := d.RunTask(t.Context(), o, containerTask(t, nil), nil)
+	d.Finish(t.Context(), o, nil, err)
+
+	if !errors.Is(err, ErrCancelRequested) || p.cancels != 1 {
+		t.Errorf("RunTask() = %v after %d cancels, want ErrCancelRequested and one", err, p.cancels)
+	}
+}
+
 // -------------------------------------------------------------------------
 // DISPATCH RECORDS
 // -------------------------------------------------------------------------

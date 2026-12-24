@@ -3,10 +3,12 @@
 //
 // Author: Alex Freidah
 //
-// Lets servers that share a store use each other's nodes. Each server dials
-// every other server in its join list and asks it for its nodes once a
-// second. When that connection drops, the other server's nodes are dropped
-// with it. Room on another server's node is reserved by asking that server.
+// Lets servers that share a store use each other's nodes and hear of each
+// other's changes. Each server dials every other server in its join list and
+// watches it: the other server sends its nodes, again whenever they change,
+// and each event it writes, which this server passes to its own waiters. When
+// that connection drops, the other server's nodes are dropped with it. Room on
+// another server's node is reserved by asking that server.
 // Calls and tunnels to the node go through that server, which passes the
 // bytes on to the node's own connection.
 //
@@ -30,17 +32,17 @@ import (
 
 	"github.com/afreidah/vagabond/internal/agentrpc"
 	"github.com/afreidah/vagabond/internal/backoff"
+	"github.com/afreidah/vagabond/internal/events"
 )
 
 // -------------------------------------------------------------------------
 // CONSTANTS
 // -------------------------------------------------------------------------
 
-// How often the join list is looked up again, how often each server is asked
-// for its nodes, and how long one call to another server may take.
+// How often the join list is looked up again, and how long one call to
+// another server may take.
 const (
 	resolveEvery    = 10 * time.Second
-	pullEvery       = time.Second
 	peerCallTimeout = 5 * time.Second
 )
 
@@ -82,16 +84,36 @@ type peerEndpoint struct {
 	self  string
 }
 
-// Nodes lists the nodes connected to this server, with the room each has
-// left.
-func (e *peerEndpoint) Nodes(context.Context, *agentrpc.Empty) (*agentrpc.PeerNodes, error) {
-	e.conns.mu.Lock()
-	defer e.conns.mu.Unlock()
+// Watch sends the server that called this server's nodes, then sends them
+// again each time they change. In between, it sends each event this server
+// writes. It ends when the caller hangs up, or when the caller reads too
+// slowly to keep up with the events.
+func (e *peerEndpoint) Watch(_ *agentrpc.Empty, stream agentrpc.Peer_WatchServer) error {
+	feed := e.conns.feed(stream.Context())
 
-	out := &agentrpc.PeerNodes{Server: e.self}
+	for {
+		listed, changed := e.conns.listed(e.self)
 
-	for _, conn := range e.conns.conns {
-		cpu, memory := e.conns.free(conn)
+		if err := stream.Send(&agentrpc.PeerChange{Change: &agentrpc.PeerChange_Nodes{Nodes: listed}}); err != nil {
+			return err
+		}
+
+		if err := forward(stream, feed, changed); err != nil {
+			return err
+		}
+	}
+}
+
+// listed returns this server's nodes with the room each has left, and the
+// channel that closes when any of that changes.
+func (c *Conns) listed(self string) (*agentrpc.PeerNodes, <-chan struct{}) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	out := &agentrpc.PeerNodes{Server: self}
+
+	for _, conn := range c.conns {
+		cpu, memory := c.free(conn)
 
 		out.Nodes = append(out.Nodes, &agentrpc.PeerNode{
 			Node: conn.Node, Address: conn.Address, Connected: timestamppb.New(conn.Established),
@@ -99,7 +121,43 @@ func (e *peerEndpoint) Nodes(context.Context, *agentrpc.Empty) (*agentrpc.PeerNo
 		})
 	}
 
-	return out, nil
+	return out, c.changed
+}
+
+// feed returns the events this server writes from now on, or nil when the
+// server hasn't shared its events. A nil channel never delivers anything.
+func (c *Conns) feed(ctx context.Context) <-chan events.Event {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.events == nil {
+		return nil
+	}
+
+	return c.events.Feed(ctx)
+}
+
+// forward sends each event from feed on stream until changed closes, then
+// returns nil so the caller sends the node list again. It returns an error
+// when the caller hung up, or when feed was closed because the caller fell
+// too far behind.
+func forward(stream agentrpc.Peer_WatchServer, feed <-chan events.Event, changed <-chan struct{}) error {
+	for {
+		select {
+		case <-stream.Context().Done():
+			return stream.Context().Err()
+		case <-changed:
+			return nil
+		case e, ok := <-feed:
+			if !ok {
+				return status.Error(codes.ResourceExhausted, "fell too far behind this server's events")
+			}
+
+			if err := stream.Send(&agentrpc.PeerChange{Change: &agentrpc.PeerChange_Event{Event: peerEvent(&e)}}); err != nil {
+				return err
+			}
+		}
+	}
 }
 
 // Reserve sets aside room on one of this server's nodes. A refusal comes back
@@ -120,7 +178,7 @@ func (e *peerEndpoint) Unreserve(_ context.Context, r *agentrpc.PeerReservation)
 	e.conns.mu.Lock()
 	defer e.conns.mu.Unlock()
 
-	delete(e.conns.reserved, r.GetExecutionId())
+	e.conns.unreserve(r.GetExecutionId())
 
 	return &agentrpc.Empty{}, nil
 }
@@ -193,11 +251,10 @@ func (c *Conns) claim(addr string) bool {
 	return true
 }
 
-// follow connects to the server at t and asks it for its nodes every
-// pullEvery, until the connection drops or ctx is done. Then it forgets that
-// server's nodes, so the next round of Join dials it again. If the server
-// turns out to be this one, its address stays claimed so it's never dialled
-// again.
+// follow connects to the server at t and watches it until the connection
+// drops or ctx is done. Then it forgets that server's nodes, so the next round
+// of Join dials it again. If the server turns out to be this one, its address
+// stays claimed so it's never dialled again.
 func (c *Conns) follow(ctx context.Context, self string, t target, tlsConfig *tls.Config) {
 	if tlsConfig != nil {
 		tlsConfig = tlsConfig.Clone()
@@ -214,42 +271,78 @@ func (c *Conns) follow(ctx context.Context, self string, t target, tlsConfig *tl
 
 	defer func() { _ = session.Close() }()
 
+	itself, err := c.watch(ctx, self, t.addr, session)
+	if itself {
+		return
+	}
+
+	if ctx.Err() == nil {
+		c.tel.WarnContext(ctx, "lost a peer", "peer_addr", t.addr, "error", err)
+	}
+
+	c.forget(t.addr)
+}
+
+// watch reads the Watch stream of the server dialled at addr, keeping that
+// server's nodes up to date and relaying its events, until the stream breaks.
+// It returns true at once when the server turns out to be this one, named
+// self.
+func (c *Conns) watch(ctx context.Context, self, addr string, session *agentrpc.Session) (bool, error) {
 	client := agentrpc.NewPeerClient(session.Peer())
 
-	for first := true; ; first = false {
-		listed, err := pull(ctx, client)
+	stream, err := client.Watch(ctx, &agentrpc.Empty{})
+	if err != nil {
+		return false, err
+	}
 
-		switch {
-		case err != nil:
-			if ctx.Err() == nil {
-				c.tel.WarnContext(ctx, "lost a peer", "peer_addr", t.addr, "error", err)
-			}
-
-			c.forget(t.addr)
-
-			return
-		case listed.GetServer() == self:
-			return
-		case first:
-			c.tel.InfoContext(ctx, "joined a peer", "peer_addr", t.addr, "peer_name", listed.GetServer())
+	for joined := false; ; {
+		change, err := stream.Recv()
+		if err != nil {
+			return false, err
 		}
 
-		c.update(ctx, t.addr, session, client, listed)
+		if e := change.GetEvent(); e != nil {
+			c.relayEvent(e)
 
-		if backoff.Sleep(ctx, pullEvery) != nil {
-			c.forget(t.addr)
-
-			return
+			continue
 		}
+
+		// Anything else is the node list, which always comes first
+		listed := change.GetNodes()
+		if listed.GetServer() == self {
+			return true, nil
+		}
+
+		if !joined {
+			c.tel.InfoContext(ctx, "joined a peer", "peer_addr", addr, "peer_name", listed.GetServer())
+			joined = true
+		}
+
+		c.update(ctx, addr, session, client, listed)
 	}
 }
 
-// pull asks another server for its nodes, giving up after peerCallTimeout.
-func pull(ctx context.Context, client agentrpc.PeerClient) (*agentrpc.PeerNodes, error) {
-	ctx, cancel := context.WithTimeout(ctx, peerCallTimeout)
-	defer cancel()
+// relayEvent passes on an event another server sent, to this server's
+// waiters, when this server shares its events.
+func (c *Conns) relayEvent(p *agentrpc.PeerEvent) {
+	c.mu.Lock()
+	ev := c.events
+	c.mu.Unlock()
 
-	return client.Nodes(ctx, &agentrpc.Empty{})
+	if ev != nil {
+		ev.Relay(events.Event{
+			Index: p.GetIndex(), Topic: events.Topic(p.GetTopic()), Namespace: p.GetNamespace(),
+			Job: p.GetJob(), Key: p.GetKey(), State: p.GetState(),
+		})
+	}
+}
+
+// peerEvent converts e to what a Watch stream carries: only the fields a
+// waiter checks to decide whether the event concerns it.
+func peerEvent(e *events.Event) *agentrpc.PeerEvent {
+	return &agentrpc.PeerEvent{
+		Index: e.Index, Topic: string(e.Topic), Namespace: e.Namespace, Job: e.Job, Key: e.Key, State: e.State,
+	}
 }
 
 // update replaces what the server dialled at addr last listed. A node it

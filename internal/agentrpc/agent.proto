@@ -202,14 +202,37 @@ message Empty {}
 // -----------------------------------------------------------------------------
 
 service Peer {
-  // Nodes lists the nodes connected to the server that answers.
-  rpc Nodes(Empty) returns (PeerNodes);
+  // Watch sends the nodes connected to the server that answers, then sends
+  // them again each time they change. It also sends each event that server
+  // writes. The stream lasts until the caller hangs up.
+  rpc Watch(Empty) returns (stream PeerChange);
 
   // Reserve sets aside room on one of those nodes, or fails with the reason.
   rpc Reserve(PeerReservation) returns (Empty);
 
   // Unreserve releases the room set aside for an execution.
   rpc Unreserve(PeerReservation) returns (Empty);
+}
+
+// PeerChange is one message on a Watch stream: either the answering server's
+// whole node list, or one event it wrote.
+message PeerChange {
+  oneof change {
+    PeerNodes nodes = 1;
+    PeerEvent event = 2;
+  }
+}
+
+// PeerEvent is an event the answering server wrote. It carries only what a
+// waiter checks to decide whether the event concerns it; the waiter then reads
+// the rest from the store.
+message PeerEvent {
+  int64 index = 1;
+  string topic = 2;
+  string namespace = 3;
+  string job = 4;
+  string key = 5;
+  string state = 6;
 }
 
 // PeerNodes holds the answering server's name and the nodes connected to it.

@@ -446,9 +446,11 @@ to finish. The job is not registered. The server makes the same selection
 - A provider that gives no answer is abandoned for the next eligible one, as
   far as the task's [`retry`](job-specification.md#retry-block) block allows.
   A task that ran and exited non-zero is never retried.
-- The CLI polls the run every second. Progress lines (`==> ...`) go to
-  stderr and each task's output to stdout, so redirecting stdout captures the
-  build alone.
+- The CLI opens the [event stream](#event-stream) for the run's job and reads
+  the run again each time an event names it. When the stream can't be opened
+  or breaks, it reads the run every second instead. Progress lines
+  (`==> ...`) go to stderr and each task's output to stdout, so redirecting
+  stdout captures the build alone.
 - Output is printed as the server stores it, from the moment the task's
   execution leaves `pending`. The server copies it from the provider while the
   task runs and stores what arrives at least once a second; the CLI follows
@@ -465,12 +467,12 @@ to finish. The job is not registered. The server makes the same selection
 - Output dropped past the server's ceiling before it was printed is warned of
   where it is skipped: `<n> bytes of output were not kept: only the end of
   long output is kept.`
-- A poll the server does not answer, from a refused or dropped connection, a
-  name that does not resolve, or a `429`, `502`, `503` or `504`, is retried,
-  waiting 1s doubling to 15s, up to 10 more tries: about two minutes, enough
-  for a server to be redeployed. The first retry of a poll prints `The server
-  at <address> is not answering or is busy, retrying.`; the run itself goes
-  on regardless. A `404`, `400` or `500` is not retried.
+- A read of the run the server does not answer, from a refused or dropped
+  connection, a name that does not resolve, or a `429`, `502`, `503` or `504`,
+  is retried, waiting 1s doubling to 15s, up to 10 more tries: about two
+  minutes, enough for a server to be redeployed. The first retry of a read
+  prints `The server at <address> is not answering or is busy, retrying.`;
+  the run itself goes on regardless. A `404`, `400` or `500` is not retried.
 - The run itself is sent again only when the server refuses it with a `503`
   and `Retry-After`, as one running `max_dispatches` dispatches does
   ([Retries](api.md#retries)): every 5 seconds, up to 10 more tries, with
@@ -510,7 +512,7 @@ to finish. The job is not registered. The server makes the same selection
 | `<n> bytes of output were not kept: only the end of long output is kept.` | Output past the server's `max_log_mib`, or past the node's `-max-log-mib` on an agent node, was dropped from the front before it was printed; what follows starts after the gap |
 | `The provider gave only part of the output.` | The provider's output could not all be captured, or arrived cut, as a function's tail does |
 | `Could not read the output of <id>: <error>` | The rest of the stored output could not be fetched after the task finished, three reads in a row; the verdict line still follows |
-| `The server at <address> is not answering or is busy, retrying.` | A poll got no answer, or the run was refused as busy, and is being retried |
+| `The server at <address> is not answering or is busy, retrying.` | A read of the run got no answer, or the run was refused as busy, and is being retried |
 | `Dispatch <id> may still be running. Check it with vagabond dispatch status <id>.` | After `Error: ...`, once the server stayed unreachable past the retries |
 | `Job "<job>" did not run: <error>` | The run ended with no answer; followed by `Run vagabond job plan to see where it can run.`, unless an attempt failed `internal`, such as a template that did not render or a Vault that refused, which no other provider would run differently |
 | `Job "<job>" was interrupted. Its run was stopped.` | Interrupted, and the server took the cancel |
@@ -1125,8 +1127,9 @@ vagabond dispatch cancel [options] <id>
 Cancels a dispatch found with [`dispatch list`](#dispatch-list), as Ctrl-C on
 [`job run`](#job-run) does: its tasks are stopped at their providers and it
 ends `unanswered`. Only the server holding the run stops it: at once when that
-is the server asked, otherwise at its next lease renewal, within 20 seconds
-([Cancel a dispatch](api.md#cancel-a-dispatch)). A dispatch that already ended
+is the server asked or one it has
+[joined](deployment.md#multiple-servers), otherwise at its next lease renewal,
+within 20 seconds ([Cancel a dispatch](api.md#cancel-a-dispatch)). A dispatch that already ended
 is left as it is, and the command says how it ended. Takes only the
 [client flags](#connecting-to-the-server).
 

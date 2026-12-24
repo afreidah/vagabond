@@ -79,8 +79,8 @@ Interactive version, with notes on each stage:
 - `job plan` stops after ranking and returns the result. It reserves nothing.
 - `POST /v1/jobs/run` and `POST /v1/job/{name}/dispatch` return a dispatch ID
   once the dispatch is recorded; the rest runs in the background on the server.
-  `job run` and `job dispatch` then poll it once a second and stream each
-  execution's output until the run ends.
+  `job run` and `job dispatch` then read it again each time the event stream
+  names it, and stream each execution's output until the run ends.
 - Tasks in a job run in declaration order. The first task that fails or gets
   no answer ends the job.
 
@@ -94,7 +94,7 @@ A service job is never dispatched. `job run` and `job dispatch` refuse one;
 
 | Stage | Package | Does |
 |---|---|---|
-| Deploy | `server`, `deployment`, `providers/*` | Every 5 seconds, and at once after a register or stop on that server, plan the current version's task and record a deployment for each provider admitted, and each rejected only for reasons that may clear. Each record moves `deploying` -> `ready` or `failed` through the provider's `Service` calls; one no longer wanted is marked `removing`, undeployed and deleted |
+| Deploy | `server`, `deployment`, `providers/*` | Every 5 seconds, and at once after a register or stop on any joined server, plan the current version's task and record a deployment for each provider admitted, and each rejected only for reasons that may clear. Each record moves `deploying` -> `ready` or `failed` through the provider's `Service` calls; one no longer wanted is marked `removing`, undeployed and deleted |
 | Route | `proxy` | Every 2 seconds, map each service's hostnames to its newest `ready` deployment on each provider, ranked as admission ranks the providers, charging the service one quota block, so a provider whose pools cannot hold one is left out |
 | Proxy | `proxy`, `providers/*` | Check the caller's token, then send the request through the best ranked provider's transport whose quota block has room, trying the next when one fails before any request body was sent |
 | Meter | `proxy`, `ledger` | Estimate instance time from the requests in flight, and charge it with the request count in blocks reserved against the provider's pools, settled once the deployment goes idle or is no longer routed |
@@ -295,8 +295,8 @@ One server process runs these concurrently:
 | Dispatch | One per running dispatch | Runs the job's tasks to the end on a context that outlives the request that started it, then waits for every execution to be released |
 | Execution runner | One per execution not yet released | Submits, watches, collects, settles and releases one execution; the only writer of its record |
 | Output capture | One per running execution on a `LogCapturer` provider, with one storing what arrived every second | Copies the provider's output into the store from submission until the runner collects it |
-| Lease renewal | One per dispatch not yet done | Renews the dispatch lease every 20 seconds; the lease runs 60 seconds |
-| Upkeep | Eight loops until shutdown, nine with a `vault` block | Capability refresh (1 min), usage refresh (15 s), disabled provider read (5 s), reservation reaping (5 min), lapsed-lease claiming (30 s), garbage collection (1 h), periodic launches (at each launch, 1 min at most), service deploys (5 s, and at once after a register or stop), and with a `vault` block signing key refresh (10 min) |
+| Lease renewal | One per dispatch not yet done | Renews the dispatch lease every 20 seconds, and at once when someone asks to stop the run; the lease runs 60 seconds |
+| Upkeep | Eight loops until shutdown, nine with a `vault` block | Capability refresh (1 min), usage refresh (15 s), disabled provider read (5 s), reservation reaping (5 min), lapsed-lease claiming (30 s), garbage collection (1 h), periodic launches (at each launch, 1 min at most, and at once after a register or stop on any joined server), service deploys (5 s, and at once after a register or stop on any joined server), and with a `vault` block signing key refresh (10 min) |
 
 **Startup order:** load configuration, build the registry and refresh every
 provider, read the token secrets and build the Vault client, open, migrate and

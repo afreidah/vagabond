@@ -26,6 +26,7 @@ import (
 	"github.com/afreidah/vagabond/internal/agent/executor/executortest"
 	"github.com/afreidah/vagabond/internal/agent/fingerprint"
 	"github.com/afreidah/vagabond/internal/agentrpc"
+	"github.com/afreidah/vagabond/internal/events"
 	"github.com/afreidah/vagabond/internal/testkit"
 )
 
@@ -33,10 +34,12 @@ import (
 // HELPERS
 // -------------------------------------------------------------------------
 
-// testServer is one server's nodes, where agents and other servers connect to
-// it, and stop, which shuts both listeners and every session.
+// testServer is one server's nodes, the broker its events go through, where
+// agents and other servers connect to it, and stop, which shuts both
+// listeners and every session.
 type testServer struct {
 	conns  *Conns
+	events *events.Broker
 	agents string
 	peers  string
 	stop   context.CancelFunc
@@ -51,7 +54,11 @@ func startServer(t *testing.T, name string) *testServer {
 	t.Cleanup(stop)
 
 	agents, peers := testkit.Loopback(t), testkit.Loopback(t)
-	s := &testServer{conns: New(nil), agents: agents.Addr().String(), peers: peers.Addr().String(), stop: stop}
+	s := &testServer{
+		conns: New(nil), events: &events.Broker{}, agents: agents.Addr().String(), peers: peers.Addr().String(), stop: stop,
+	}
+
+	s.conns.ShareEvents(s.events)
 
 	go func() { _ = s.conns.Serve(ctx, agents, nil) }()
 	go func() { _ = s.conns.ServePeers(ctx, peers, name) }()
@@ -197,6 +204,37 @@ func TestPeers_RelaysToTheNode(t *testing.T) {
 
 	if _, err := conn.Session.Tunnel(t.Context(), "nowhere"); err == nil {
 		t.Error("Tunnel() to an instance box1 doesn't run = nil, want the agent's refusal")
+	}
+}
+
+// Room taken on a reaches b, because a sends its node list again each time it
+// changes.
+func TestPeers_SendsNodesAgainOnChange(t *testing.T) {
+	a, b := joined(t)
+
+	if err := a.conns.Reserve(t.Context(), "box1", "local", &agentrpc.Resources{Memory: 4096}); err != nil {
+		t.Fatalf("a.Reserve() = %v", err)
+	}
+
+	testkit.Eventually(t, 5*time.Second, "b to see the room a reserved", func() bool {
+		_, memory := b.conns.Free("box1")
+
+		return memory == 4096
+	})
+}
+
+// An event written on a reaches a waiter on b, through the stream b watches a
+// on.
+func TestPeers_CarriesEvents(t *testing.T) {
+	a, b := joined(t)
+
+	heard := b.events.Wake(t.Context(), func(e *events.Event) bool { return e.Key == "from-a" })
+	a.events.Publish(events.Event{Index: 1, Topic: events.TopicJob, Key: "from-a"})
+
+	select {
+	case <-heard:
+	case <-time.After(5 * time.Second):
+		t.Fatal("b never heard of the event written on a")
 	}
 }
 

@@ -112,19 +112,26 @@ func (c *ExecutionLogsCommand) follow(ctx context.Context, client *api.Client, i
 
 	var last *api.Execution
 
-	err := poll(ctx, func(ctx context.Context) (*api.Execution, error) {
-		return reads.Execution(ctx, id)
-	}, func(e *api.Execution) bool {
-		last = e
+	// The first read names the execution's job, whose events the follow then waits on
+	first, err := reads.Execution(ctx, id)
+	if err == nil {
+		changed := watchChanges(ctx, client, first.Namespace, first.Job, id)
+		defer changed.close()
 
-		if e.HasResult || e.Ended != nil {
-			return true
-		}
+		err = poll(ctx, changed, func(ctx context.Context) (*api.Execution, error) {
+			return reads.Execution(ctx, id)
+		}, func(e *api.Execution) bool {
+			last = e
 
-		f.watch(ctx, e)
+			if e.HasResult || e.Ended != nil {
+				return true
+			}
 
-		return false
-	})
+			f.watch(ctx, e)
+
+			return false
+		})
+	}
 
 	switch {
 	case errors.Is(err, context.Canceled):

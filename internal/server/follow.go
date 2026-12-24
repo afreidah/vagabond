@@ -51,7 +51,7 @@ func (s *Server) sendLogs(ctx context.Context, rec *execution.Record, out *logsR
 		complete := rec.Terminal()
 
 		err := s.executions.ReadLog(ctx, rec.ID, out.next/execution.LogChunk, execution.Place(out.next, out))
-		if err != nil || complete || !follow || !s.pause(ctx) {
+		if err != nil || complete || !follow || !s.pause(ctx, nil, s.followPoll) {
 			return err
 		}
 
@@ -62,17 +62,20 @@ func (s *Server) sendLogs(ctx context.Context, rec *execution.Record, out *logsR
 	}
 }
 
-// pause waits followPoll before a followed stream reads again, and reports
+// pause waits before a followed stream reads again, until woke is signalled
+// or for wait at most. A nil woke always waits the whole time. It reports
 // false when the client went or the server began shutting down first.
-func (s *Server) pause(ctx context.Context) bool {
+func (s *Server) pause(ctx context.Context, woke <-chan struct{}, wait time.Duration) bool {
 	select {
 	case <-ctx.Done():
 		return false
 	case <-s.stopping:
 		return false
-	case <-time.After(s.followPoll):
-		return true
+	case <-woke:
+	case <-time.After(wait):
 	}
+
+	return true
 }
 
 // endStreams ends every followed output and event stream as shutdown begins.

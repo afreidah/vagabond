@@ -37,12 +37,22 @@ func TestEvents_StreamedAcrossServers(t *testing.T) {
 	got := make(chan api.Event, 64)
 	filter := api.EventFilter{Topics: []string{"job", "dispatch"}, Index: 0}
 
-	go func() {
-		_ = a.Events(ctx, "", filter, func(e *api.Event) error {
-			got <- *e
+	stream, err := a.OpenEvents(ctx, "", filter)
+	if err != nil {
+		t.Fatalf("OpenEvents() = %v", err)
+	}
 
-			return nil
-		})
+	defer func() { _ = stream.Close() }()
+
+	go func() {
+		for {
+			e, err := stream.Next()
+			if err != nil {
+				return
+			}
+
+			got <- *e
+		}
 	}()
 
 	if _, err := b.Register(ctx, "", functionJob); err != nil {

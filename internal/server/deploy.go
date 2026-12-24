@@ -3,9 +3,11 @@
 //
 // Author: Alex Freidah
 //
-// Every server runs the same pass, every 5 seconds and at once after a register
-// or stop on it, bringing each service job's deployments in line with its
-// current version and the providers that may run it. Each step is a store
+// Every server runs the same pass, every 5 seconds and at once after a job is
+// registered or stopped on any server, bringing each service job's deployments
+// in line with its current version and the providers that may run it. The
+// timer stays because the pass also asks providers whether deployments are
+// ready, which nothing announces. Each step is a store
 // change conditional on the state the server read, or a plugin call safe to
 // repeat with the same ID, so servers running the pass at once neither
 // duplicate a deployment nor need a lease.
@@ -388,16 +390,4 @@ func (s *Server) specOf(ctx context.Context, p *rollout, at target) (*job.Job, e
 	p.specs[at] = spec
 
 	return spec, nil
-}
-
-// jobsChanged makes the next periodic and deploy passes run at once, after a
-// register or stop. A wake already waiting covers this one, so it never
-// blocks.
-func (s *Server) jobsChanged() {
-	for _, wake := range []chan struct{}{s.wake, s.redeploy} {
-		select {
-		case wake <- struct{}{}:
-		default:
-		}
-	}
 }

@@ -52,18 +52,18 @@ func (s *Store) Register(
 		changed bool
 	)
 
-	err = s.serializable(ctx, func(q *db.Queries) error {
+	err = s.change(ctx, func(q *db.Queries) (*events.Event, error) {
 		current, err := q.CurrentJobVersion(ctx, db.CurrentJobVersionParams{Namespace: namespace, Name: name})
 
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
 			current = db.CurrentJobVersionRow{}
 		case err != nil:
-			return fmt.Errorf("read job %s: %w", name, err)
+			return nil, fmt.Errorf("read job %s: %w", name, err)
 		case !current.Stopped && current.Fingerprint == fingerprint:
 			version, changed = current.Version, false
 
-			return nil
+			return nil, nil
 		}
 
 		version, changed = current.Version+1, true
@@ -78,11 +78,11 @@ func (s *Store) Register(
 			CreatedAt:   now,
 		})
 		if err != nil {
-			return fmt.Errorf("insert job %s version %d: %w", name, version, err)
+			return nil, fmt.Errorf("insert job %s version %d: %w", name, version, err)
 		}
 
 		if err := q.PointJobAt(ctx, pointAt(namespace, name, version, spec, schedule, now)); err != nil {
-			return fmt.Errorf("point job %s at version %d: %w", name, version, err)
+			return nil, fmt.Errorf("point job %s at version %d: %w", name, version, err)
 		}
 
 		// A job that has just become periodic waits for the next match after now
@@ -90,11 +90,11 @@ func (s *Store) Register(
 		if schedule != nil && !wasPeriodic {
 			err = q.ResetLaunch(ctx, db.ResetLaunchParams{Namespace: namespace, Name: name, LaunchedAt: now})
 			if err != nil {
-				return fmt.Errorf("record when job %s became periodic: %w", name, err)
+				return nil, fmt.Errorf("record when job %s became periodic: %w", name, err)
 			}
 		}
 
-		return appendEvents(ctx, q, events.OfJob(namespace, name, version, events.Registered))
+		return new(events.OfJob(namespace, name, version, events.Registered)), nil
 	})
 
 	return version, changed, err
@@ -216,17 +216,17 @@ func (s *Store) Versions(ctx context.Context, namespace, name string) ([]*jobs.V
 // Stop deregisters a job. Its versions are kept; registering it again revives
 // it.
 func (s *Store) Stop(ctx context.Context, namespace, name string, now time.Time) error {
-	return s.serializable(ctx, func(q *db.Queries) error {
+	return s.change(ctx, func(q *db.Queries) (*events.Event, error) {
 		stopped, err := q.StopJob(ctx, db.StopJobParams{Namespace: namespace, Name: name, UpdatedAt: now})
 		if err != nil {
-			return fmt.Errorf("stop job %s: %w", name, err)
+			return nil, fmt.Errorf("stop job %s: %w", name, err)
 		}
 
 		if err := affected(int64(len(stopped)), jobs.ErrNotFound, jobNamed(namespace, name)); err != nil {
-			return err
+			return nil, err
 		}
 
-		return appendEvents(ctx, q, events.OfJob(namespace, name, stopped[0], events.Stopped))
+		return new(events.OfJob(namespace, name, stopped[0], events.Stopped)), nil
 	})
 }
 
@@ -234,25 +234,25 @@ func (s *Store) Stop(ctx context.Context, namespace, name string, now time.Time)
 // registering the name again starts at version 1. Its dispatches name it as
 // text and are kept.
 func (s *Store) Purge(ctx context.Context, namespace, name string) error {
-	return s.serializable(ctx, func(q *db.Queries) error {
+	return s.change(ctx, func(q *db.Queries) (*events.Event, error) {
 		purged, err := q.PurgeJob(ctx, db.PurgeJobParams{Namespace: namespace, Name: name})
 		if err != nil {
-			return fmt.Errorf("purge job %s: %w", name, err)
+			return nil, fmt.Errorf("purge job %s: %w", name, err)
 		}
 
 		if err := affected(int64(len(purged)), jobs.ErrNotFound, jobNamed(namespace, name)); err != nil {
-			return err
+			return nil, err
 		}
 
 		if err := q.PurgeJobVersions(ctx, db.PurgeJobVersionsParams{Namespace: namespace, Name: name}); err != nil {
-			return fmt.Errorf("purge versions of %s: %w", name, err)
+			return nil, fmt.Errorf("purge versions of %s: %w", name, err)
 		}
 
 		if err := q.PurgeJobLaunch(ctx, db.PurgeJobLaunchParams{Namespace: namespace, Name: name}); err != nil {
-			return fmt.Errorf("purge last launch of %s: %w", name, err)
+			return nil, fmt.Errorf("purge last launch of %s: %w", name, err)
 		}
 
-		return appendEvents(ctx, q, events.OfJob(namespace, name, purged[0], events.Purged))
+		return new(events.OfJob(namespace, name, purged[0], events.Purged)), nil
 	})
 }
 

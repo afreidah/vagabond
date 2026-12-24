@@ -56,7 +56,7 @@ window.vagabondDiagram = {
     '    end',
     '',
     '    subgraph CLISIDE [CLI]',
-    '        RUN(["job run /<br>execution logs -f"]):::entry --> POLL[Poll the run<br>every 1 s]:::process',
+    '        RUN(["job run /<br>execution logs -f"]):::entry --> POLL[Read the run on<br>each event about it]:::process',
     '        POLL -->|left pending| FOLLOWER["FollowLogs from<br>the bytes printed"]:::process',
     '        FOLLOWER -->|response ends| ASKAGAIN{"Asked after<br>the end?"}:::decision',
     '        ASKAGAIN -->|"no: at the end,<br>or after 1 s"| FOLLOWER',
@@ -110,7 +110,7 @@ window.vagabondDiagram = {
     RECORD: {
       title: 'Execution Record',
       badge: 'storage', badgeText: 'executions',
-      body: '<p>Says where the stored output stands once the execution ends: <code>logs_at</code> when the capture finished, <code>logs_start</code> the first byte still stored, <code>logs_truncated</code> when the provider gave less than the task printed.</p><p>The output itself is not on the record, so a follow&rsquo;s re-read every second and the CLI&rsquo;s poll never read it.</p>'
+      body: '<p>Says where the stored output stands once the execution ends: <code>logs_at</code> when the capture finished, <code>logs_start</code> the first byte still stored, <code>logs_truncated</code> when the provider gave less than the task printed.</p><p>The output itself is not on the record, so a follow&rsquo;s re-read every second and the CLI&rsquo;s reads of the run never read it.</p>'
     },
     TAKEOVER: {
       title: 'Dispatch Claimed by Another Server',
@@ -218,9 +218,9 @@ window.vagabondDiagram = {
       body: '<p><code>vagabond job run</code> and <code>job dispatch</code> start a run and follow it (<code>internal/cli/dispatching.go</code>). <code>vagabond execution logs -f &lt;id&gt;</code> follows one execution with the same follower (<code>internal/cli/execution_logs.go</code>); without <code>-f</code> it prints what is stored so far.</p><p>Progress lines (<code>==&gt; ...</code>) go to stderr and task output to stdout, so redirecting stdout captures the build alone. With <code>-no-logs</code>, no output is fetched.</p>'
     },
     POLL: {
-      title: 'Poll the Run',
-      badge: 'process', badgeText: 'every 1 s',
-      body: '<p><code>job run</code> reads <code>GET /v1/dispatch/{id}</code> every second. An execution that has left <code>pending</code> gets one follow; one that shows an end time tells its follow the output is whole; one with a result waits for its follow to finish, then prints the verdict.</p><p><code>execution logs -f</code> reads <code>GET /v1/execution/{id}</code> every second instead.</p>'
+      title: 'Read the Run',
+      badge: 'process', badgeText: 'on each event',
+      body: '<p><code>job run</code> opens <code>GET /v1/event/stream</code> for the run&rsquo;s job, then reads <code>GET /v1/dispatch/{id}</code> once and again each time an event names the dispatch or one of its executions. When the stream can&rsquo;t be opened or breaks, it reads every second instead. An execution that has left <code>pending</code> gets one follow; one that shows an end time tells its follow the output is whole; one with a result waits for its follow to finish, then prints the verdict.</p><p><code>execution logs -f</code> reads <code>GET /v1/execution/{id}</code> the same way.</p>'
     },
     FOLLOWER: {
       title: 'FollowLogs from the Bytes Printed',

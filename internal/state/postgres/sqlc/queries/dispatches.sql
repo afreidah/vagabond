@@ -30,10 +30,12 @@ UPDATE dispatches SET lease_until = @lease_until
 WHERE dispatch_id = @dispatch_id AND done_at IS NULL AND owner = @owner AND epoch = @epoch
 RETURNING cancel_requested_at;
 
--- name: RequestCancel :execrows
+-- name: RequestCancel :many
 -- Asks whoever holds the dispatch to cancel it; the first request stands.
+-- Returns the dispatch, or no row when it is already done.
 UPDATE dispatches SET cancel_requested_at = COALESCE(cancel_requested_at, @requested_at)
-WHERE dispatch_id = @dispatch_id AND done_at IS NULL;
+WHERE dispatch_id = @dispatch_id AND done_at IS NULL
+RETURNING *;
 
 -- name: ClaimDispatches :many
 -- Takes every open dispatch whose lease lapsed, except the caller's own, under

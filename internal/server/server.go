@@ -119,9 +119,13 @@ type serverDeployments interface {
 }
 
 // serverEvents is where the events the other stores write beside their
-// changes are read back, in the order they were written.
+// changes are read back, in the order they were written. Its broker tells the
+// server when a new one is written, and carries events to and from the other
+// servers.
 type serverEvents interface {
 	Events(ctx context.Context, f events.Filter) (events.Page, error)
+	Wake(ctx context.Context, pick func(*events.Event) bool) <-chan struct{}
+	nodes.Events
 }
 
 // -------------------------------------------------------------------------
@@ -167,11 +171,6 @@ type Server struct {
 	heartbeat  time.Duration // how long an event stream is quiet before it sends an empty line
 	stopping   chan struct{} // closed when shutdown begins, ending every followed output and event stream
 	stopOnce   sync.Once
-
-	// A register or stop on this server sends on both, so the next scheduled
-	// launch is worked out again and services are deployed at once.
-	wake     chan struct{}
-	redeploy chan struct{}
 
 	mu      sync.Mutex
 	running map[execution.ID]context.CancelFunc
@@ -291,8 +290,6 @@ func New(reg serverRegistry, ledger serverLedger, stores *Stores, tel *telemetry
 		followPoll:  defaultFollowPoll,
 		heartbeat:   defaultHeartbeat,
 		stopping:    make(chan struct{}),
-		wake:        make(chan struct{}, 1),
-		redeploy:    make(chan struct{}, 1),
 		running:     make(map[execution.ID]context.CancelFunc),
 	}
 
@@ -304,9 +301,15 @@ func New(reg serverRegistry, ledger serverLedger, stores *Stores, tel *telemetry
 		s.nodeConns = nodes.New(tel)
 	}
 
+	// The streams to other servers carry this server's events out and theirs in
+	if stores.Events != nil {
+		s.nodeConns.ShareEvents(stores.Events)
+	}
+
 	s.dispatcher = dispatch.New(reg, ledger, stores.Executions,
 		dispatch.WithOwner(s.owner), dispatch.WithLease(s.leaseTTL, s.leaseRenew), dispatch.WithTierMode(s.tiers),
-		dispatch.WithMaxLogBytes(s.maxLogBytes), dispatch.WithTelemetry(tel), dispatch.WithRenderer(s.renderer))
+		dispatch.WithMaxLogBytes(s.maxLogBytes), dispatch.WithTelemetry(tel), dispatch.WithRenderer(s.renderer),
+		dispatch.WithWaker(stores.Events))
 
 	s.watch()
 

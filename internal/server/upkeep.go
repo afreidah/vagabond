@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/afreidah/vagabond/internal/api"
+	"github.com/afreidah/vagabond/internal/events"
 	"github.com/afreidah/vagabond/internal/execution"
 	"github.com/afreidah/vagabond/internal/identity"
 	"github.com/afreidah/vagabond/internal/panics"
@@ -96,8 +97,8 @@ func (s *Server) startUpkeep(ctx context.Context) *sync.WaitGroup {
 	}
 
 	// Periodic jobs and services get their first pass at once, without holding up serving
-	wg.Go(func() { s.repeat(ctx, s.wake, time.Now(), s.launchPass) })
-	wg.Go(func() { s.repeat(ctx, s.redeploy, time.Now(), s.deployPass) })
+	wg.Go(func() { s.repeat(ctx, s.events.Wake(ctx, jobChanged), time.Now(), s.launchPass) })
+	wg.Go(func() { s.repeat(ctx, s.events.Wake(ctx, jobChanged), time.Now(), s.deployPass) })
 
 	return &wg
 }
@@ -113,6 +114,12 @@ func (s *Server) every(ctx context.Context, task upkeepTask, interval time.Durat
 
 		return next
 	})
+}
+
+// jobChanged picks the events of a job registered, stopped or purged on any
+// server. The periodic and deploy passes run again as soon as one is written.
+func jobChanged(e *events.Event) bool {
+	return e.Topic == events.TopicJob
 }
 
 // repeat calls fn when at comes, then again at whatever time each call

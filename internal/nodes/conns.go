@@ -25,6 +25,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/afreidah/vagabond/internal/agentrpc"
+	"github.com/afreidah/vagabond/internal/events"
 	"github.com/afreidah/vagabond/internal/telemetry"
 )
 
@@ -56,6 +57,12 @@ type Conn struct {
 // Conns holds the nodes connected to this server, the room reserved on them,
 // and the nodes each other server last reported. peers is keyed by the
 // address the other server was dialled at, then by node name.
+//
+// changed is closed, and replaced with a new channel, each time a local node
+// or its room changes. Every stream to another server waits on it and sends
+// the node list again when it closes. events is where this server's events
+// come from and where other servers' events go; it is nil until the server
+// shares its events with ShareEvents.
 type Conns struct {
 	now func() time.Time
 	tel *telemetry.Telemetry
@@ -64,6 +71,16 @@ type Conns struct {
 	conns    map[string]*Conn
 	reserved map[string]reservation
 	peers    map[string]map[string]*Conn
+	changed  chan struct{}
+	events   Events
+}
+
+// Events is how this server and the servers it has joined trade events. Feed
+// returns the events this server writes, to send to the others, and Relay
+// passes on the events another server sent.
+type Events interface {
+	Feed(ctx context.Context) <-chan events.Event
+	Relay(evs ...events.Event)
 }
 
 // reservation is room set aside on a node for an execution the node hasn't
@@ -85,8 +102,18 @@ func New(tel *telemetry.Telemetry) *Conns {
 	return &Conns{
 		now: time.Now, tel: tel.Named("nodes"),
 		conns: make(map[string]*Conn), reserved: make(map[string]reservation),
-		peers: make(map[string]map[string]*Conn),
+		peers: make(map[string]map[string]*Conn), changed: make(chan struct{}),
 	}
+}
+
+// ShareEvents has the streams to other servers carry events as well as
+// nodes: this server's own events go out, and theirs are relayed into ev.
+// Call it before joining or serving peers.
+func (c *Conns) ShareEvents(ev Events) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.events = ev
 }
 
 // -------------------------------------------------------------------------
@@ -102,6 +129,7 @@ func New(tel *telemetry.Telemetry) *Conns {
 func (c *Conns) Report(node *agentrpc.NodeRegisterRequest, session *agentrpc.Session) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	defer c.touch()
 
 	for _, h := range node.GetHeld() {
 		delete(c.reserved, h.GetExecutionId())
@@ -149,7 +177,19 @@ func (c *Conns) Remove(session *agentrpc.Session) []string {
 		}
 	}
 
+	if len(removed) > 0 {
+		c.touch()
+	}
+
 	return removed
+}
+
+// touch tells every stream to another server that the local nodes or their
+// room changed, by closing the channel the streams wait on and making a new
+// one for the next change. The caller holds mu.
+func (c *Conns) touch() {
+	close(c.changed)
+	c.changed = make(chan struct{})
 }
 
 // -------------------------------------------------------------------------
@@ -187,6 +227,7 @@ func (c *Conns) reserve(node, id string, need *agentrpc.Resources) error {
 	}
 
 	c.reserved[id] = reservation{node: node, need: need, at: c.now()}
+	c.touch()
 
 	return nil
 }
@@ -208,7 +249,15 @@ func (c *Conns) Unreserve(ctx context.Context, node, id string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	delete(c.reserved, id)
+	c.unreserve(id)
+}
+
+// unreserve is Unreserve for a local node. The caller holds mu.
+func (c *Conns) unreserve(id string) {
+	if _, ok := c.reserved[id]; ok {
+		delete(c.reserved, id)
+		c.touch()
+	}
 }
 
 // Free returns the room node has left after reservations, in millicores and

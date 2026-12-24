@@ -468,9 +468,9 @@ configured providers, not with registered jobs.
 | Signing key read | Server with a `vault` block | One read of `signing_keys` every 10 minutes; an insert every 30 days, a delete a day after |
 | Template rendering | Submission of a task with templates | With a `vault` block: an RSA signature, then a Vault login, one read per `secret` call and a revoke, each with a 30s timeout |
 | Output follow | Followed request | One execution read and one output read per second, from the store |
-| Event stream | Open `event stream` | One transaction a second reading `event_head` and up to 1000 `events` rows |
+| Event stream | Open `event stream` | One transaction reading `event_head` and up to 1000 `events` rows each time an event it picks is saved on any joined server, and every 10 seconds otherwise |
 | Event writes | Each change of a job, dispatch, execution or deployment | An update of the one `event_head` row and an `INSERT` per event, in the change's transaction. Every such transaction updates that row, so they commit one at a time; contention shows as waits and `40001` retries |
-| Dispatch follow | `job run` / `job dispatch` | One `GET /v1/dispatch/{id}` per second: the dispatch and all of its executions |
+| Dispatch follow | `job run` / `job dispatch` | One open event stream for the run's job, and one `GET /v1/dispatch/{id}`, the dispatch and all of its executions, per event about the run; one a second if the stream breaks |
 
 - Database connections: pgxpool, at most `pool_max_conns` (default the
   greater of 4 and the CPU count). Every write is a serializable transaction;
@@ -563,11 +563,19 @@ vagabond agent -server 10.0.0.5:4748,10.0.0.6:4748 -pool homelab ...
   added behind it is joined within 10 seconds.
 - A server that dials itself sees its own name in the answer and stops
   dialling that address.
-- Each server asks every peer for its nodes once a second. `GET /v1/nodes`
-  and `node status` on any server list every node, with the server it is
+- Each server keeps a stream open to every peer, on which the peer sends its
+  nodes whenever they change, and each event it saves. `GET /v1/nodes` and
+  `node status` on any server list every node, with the server it is
   connected to in `Server` and `SERVER`.
-- A peer is dropped, with its nodes, when the connection this server dialled
-  to it fails. Its address is dialled again at the next lookup.
+- An event saved on any server wakes event streams, `job run` and
+  `job dispatch` follows, launch and deploy passes, and a run someone asked
+  to stop, on every server at once. Without a peer connection, a server still
+  sees another's changes in the store, only later: event streams within 10
+  seconds, periodic launches within a minute, deploys within 5 seconds and
+  stop requests within 20 seconds.
+- A peer is dropped, with its nodes, when the stream breaks or the
+  connection's keepalive fails, within about 30 seconds of the peer going
+  away. Its address is dialled again at the next lookup.
 - Each server presents its `peer_tls` certificate when dialling, and checks
   the peer's certificate against the host in the `join` entry.
 
@@ -578,8 +586,8 @@ vagabond agent -server 10.0.0.5:4748,10.0.0.6:4748 -pool homelab ...
   cannot both get it.
 - Every call to the node, and every request to a service instance on it,
   passes through that server. The run is held by the server that started it.
-- A plan sees another server's node as it stood at the last pull, up to a
-  second old. Reservations are still exact.
+- A plan sees another server's node as that server last sent it, a moment
+  behind at most. Reservations are still exact.
 
 ### Failover
 

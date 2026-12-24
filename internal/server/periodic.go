@@ -6,10 +6,9 @@
 // Every server launches periodic jobs, and the store makes each launch happen
 // once: a server launches a job only after moving its last launch forward from
 // the time it read. A pass launches every job whose next launch has come, then
-// sleeps until the earliest next one, or a minute at most so jobs registered
-// through other servers are seen. A register or stop on this server wakes it
-// at once. Launches missed while no server ran are made once, when one
-// returns.
+// sleeps until the earliest next one, or a minute at most in case a wake-up
+// was lost. A job registered or stopped on any server wakes it at once.
+// Launches missed while no server ran are made once, when one returns.
 // -------------------------------------------------------------------------------
 
 package server

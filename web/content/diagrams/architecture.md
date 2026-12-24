@@ -32,6 +32,7 @@ window.vagabondDiagram = {
     '        PROXYL[Proxy listener<br>hostnames, tokens]:::filter',
     '        PROXY[Service proxy<br>routes, meters]:::process',
     '        DEPLOYER[Deployer]:::process',
+    '        BROKER[Event broker<br>in memory]:::process',
     '        PLUGIN[plugin.Provider]:::filter',
     '        PSERVICE[plugin.Service]:::filter',
     '        CTRDP[containerd<br>provider]:::process',
@@ -77,7 +78,12 @@ window.vagabondDiagram = {
     '    UPKEEP -->|reap, claim| DISP',
     '    UPKEEP -->|collect old runs| STORE',
     '    UPKEEP -->|deploy pass| DEPLOYER',
-    '    JOBS -->|register, stop: wake| DEPLOYER',
+    '    STORE -->|"each change this server<br>committed"| BROKER',
+    '    BROKER -->|job events: wake| DEPLOYER',
+    '    BROKER -->|job events: wake launches| UPKEEP',
+    '    BROKER -->|stop events: renew the lease| DISP',
+    '    BROKER -->|wake event streams| API',
+    '    BROKER <-->|events out and in| PEERL',
     '    DEPLOYER -->|deployable providers| SCHED',
     '    DEPLOYER -->|Deploy, Undeploy| PSERVICE',
     '    CALLER -->|HTTP at a service hostname| PROXYL',
@@ -103,7 +109,7 @@ window.vagabondDiagram = {
     '    AGENTL -->|register, remove| NODES',
     '    AGENTL <-->|session the agent dials| AGENT',
     '    PEERL -->|their nodes, room| NODES',
-    '    PEERL <-->|"sessions both ways:<br>Nodes, Reserve, relays"| PEERSRV',
+    '    PEERL <-->|"sessions both ways:<br>Watch, Reserve, relays"| PEERSRV',
     '    CTRDP -->|AgentExecutions gRPC,<br>tunnels| AGENT',
     '    FCP -->|AgentExecutions gRPC,<br>tunnels| AGENT',
     '    AGENT -->|containers, images| CONTAINERD',
@@ -131,7 +137,7 @@ window.vagabondDiagram = {
     API: {
       title: 'HTTP API (/v1)',
       badge: 'process', badgeText: 'server',
-      body: '<p><code>net/http</code> mux in <code>internal/server</code>, on the <code>server</code> block&rsquo;s <code>bind</code> (default <code>127.0.0.1:4747</code>), with TLS when its <code>tls</code> block names a certificate and key. Every request but the health routes and <code>/.well-known/jwks.json</code> passes API authentication first. Routes that read or write jobs take <code>?namespace=</code>; routes addressed by an ID, <code>/v1/nodes</code>, <code>/v1/providers</code> and the health routes ignore it.</p><p><b>Jobs:</b> <code>POST /v1/jobs</code>, <code>GET /v1/jobs</code>, <code>POST /v1/jobs/run</code>, <code>POST /v1/jobs/plan</code>, <code>GET</code> and <code>DELETE /v1/job/{name}</code>, <code>GET /v1/job/{name}/source</code>, <code>POST /v1/job/{name}/dispatch</code>.<br><b>Runs:</b> <code>GET /v1/dispatches</code>, <code>GET</code> and <code>DELETE /v1/dispatch/{id}</code>, <code>GET /v1/executions</code>, <code>GET</code> and <code>DELETE /v1/execution/{id}</code>, <code>GET /v1/execution/{id}/logs</code>.<br><b>Events:</b> <code>GET /v1/event/stream</code>, each change to a job, dispatch, execution or deployment as newline-delimited JSON, read from the store every second.<br><b>Fleet:</b> <code>GET /v1/nodes</code>, <code>POST /v1/node/{name}/disable</code>, <code>/enable</code> and <code>/drain</code>, <code>GET /v1/providers</code>, <code>POST /v1/provider/{name}/disable</code> and <code>/enable</code>, <code>POST /v1/system/gc</code>, <code>GET /v1/health</code>, <code>GET /v1/health/live</code>.<br><b>Vault:</b> <code>GET /.well-known/jwks.json</code>, the public signing keys Vault verifies task identities against; 404 without a <code>vault</code> block.</p><p><code>POST /v1/jobs/run</code> and <code>POST /v1/job/{name}/dispatch</code> refuse a service with 400. <code>GET /v1/job/{name}</code> answers for a service with its deployments in place of runs. Services&rsquo; own requests go to the proxy listener, not here.</p><p>JSON request bodies are capped at 1 MiB and headers must arrive within 10s. <code>GET /v1/health</code> pings the store with a 5s timeout and answers 503 when it does not answer; <code>GET /v1/health/live</code> always answers 200. On SIGINT or SIGTERM in-flight requests get 10s; running dispatches are left to their leases.</p><p><a href="../../docs/api/">API reference &rarr;</a></p>'
+      body: '<p><code>net/http</code> mux in <code>internal/server</code>, on the <code>server</code> block&rsquo;s <code>bind</code> (default <code>127.0.0.1:4747</code>), with TLS when its <code>tls</code> block names a certificate and key. Every request but the health routes and <code>/.well-known/jwks.json</code> passes API authentication first. Routes that read or write jobs take <code>?namespace=</code>; routes addressed by an ID, <code>/v1/nodes</code>, <code>/v1/providers</code> and the health routes ignore it.</p><p><b>Jobs:</b> <code>POST /v1/jobs</code>, <code>GET /v1/jobs</code>, <code>POST /v1/jobs/run</code>, <code>POST /v1/jobs/plan</code>, <code>GET</code> and <code>DELETE /v1/job/{name}</code>, <code>GET /v1/job/{name}/source</code>, <code>POST /v1/job/{name}/dispatch</code>.<br><b>Runs:</b> <code>GET /v1/dispatches</code>, <code>GET</code> and <code>DELETE /v1/dispatch/{id}</code>, <code>GET /v1/executions</code>, <code>GET</code> and <code>DELETE /v1/execution/{id}</code>, <code>GET /v1/execution/{id}/logs</code>.<br><b>Events:</b> <code>GET /v1/event/stream</code>, each change to a job, dispatch, execution or deployment as newline-delimited JSON, read from the store when the broker hears of one, and every 10s in case a notice was lost.<br><b>Fleet:</b> <code>GET /v1/nodes</code>, <code>POST /v1/node/{name}/disable</code>, <code>/enable</code> and <code>/drain</code>, <code>GET /v1/providers</code>, <code>POST /v1/provider/{name}/disable</code> and <code>/enable</code>, <code>POST /v1/system/gc</code>, <code>GET /v1/health</code>, <code>GET /v1/health/live</code>.<br><b>Vault:</b> <code>GET /.well-known/jwks.json</code>, the public signing keys Vault verifies task identities against; 404 without a <code>vault</code> block.</p><p><code>POST /v1/jobs/run</code> and <code>POST /v1/job/{name}/dispatch</code> refuse a service with 400. <code>GET /v1/job/{name}</code> answers for a service with its deployments in place of runs. Services&rsquo; own requests go to the proxy listener, not here.</p><p>JSON request bodies are capped at 1 MiB and headers must arrive within 10s. <code>GET /v1/health</code> pings the store with a 5s timeout and answers 503 when it does not answer; <code>GET /v1/health/live</code> always answers 200. On SIGINT or SIGTERM in-flight requests get 10s; running dispatches are left to their leases.</p><p><a href="../../docs/api/">API reference &rarr;</a></p>'
     },
     JOBS: {
       title: 'Job loading (jobspec, jobs)',
@@ -191,7 +197,12 @@ window.vagabondDiagram = {
     DEPLOYER: {
       title: 'Deployer',
       badge: 'process', badgeText: 'deploy pass',
-      body: '<p><code>Server.deploy</code> (<code>internal/server/deploy.go</code>), every 5s and at once after a register or stop on this server. Each service job&rsquo;s current version gets a deployment on every provider its plan can deploy to: those admitted, then those rejected only for reasons that may clear. A deployment no longer wanted is marked <code>removing</code>, undeployed and deleted; an older version that is ready keeps serving on its provider until the current one is ready there.</p><p>States are <code>deploying</code>, <code>ready</code>, <code>failed</code> and <code>removing</code>. A deploy the provider refuses fails, as does a deployment not ready within 10 minutes, and a failed one is deployed again after 5 minutes.</p><p>Every change is a store update conditional on the state read, so servers running the pass at once never duplicate a deployment and need no lease.</p><p><a href="../services/">Services diagram &rarr;</a></p>'
+      body: '<p><code>Server.deploy</code> (<code>internal/server/deploy.go</code>), every 5s, and at once when the broker hears of a register or stop on this server or a joined one. The 5s pass stays, since it also asks providers whether their deployments are ready. Each service job&rsquo;s current version gets a deployment on every provider its plan can deploy to: those admitted, then those rejected only for reasons that may clear. A deployment no longer wanted is marked <code>removing</code>, undeployed and deleted; an older version that is ready keeps serving on its provider until the current one is ready there.</p><p>States are <code>deploying</code>, <code>ready</code>, <code>failed</code> and <code>removing</code>. A deploy the provider refuses fails, as does a deployment not ready within 10 minutes, and a failed one is deployed again after 5 minutes.</p><p>Every change is a store update conditional on the state read, so servers running the pass at once never duplicate a deployment and need no lease.</p><p><a href="../services/">Services diagram &rarr;</a></p>'
+    },
+    BROKER: {
+      title: 'Event broker',
+      badge: 'process', badgeText: 'in memory',
+      body: '<p><code>events.Broker</code> (<code>internal/events/broker.go</code>), held by the store. Once a write that changes a job, dispatch, execution or deployment commits, the store hands its event to the broker, which wakes everything on this server waiting for such an event and sends it to every joined server. An event a joined server sends in wakes this server&rsquo;s waiters but is not sent on again; every server joins every other, so none needs to be.</p><p>Waiters: event streams, the deploy pass and periodic launches on job events, and a held lease on its dispatch&rsquo;s <code>stopping</code> event, which renews it at once so the renewal reports the cancel. A waiter re-reads the store when woken, so a lost or merged wake-up only costs time: each waiter also reads on its own timer.</p><p>A joined server that falls 1024 events behind has its stream ended and dials again.</p><p><a href="../../docs/deployment/#joining">Joining &rarr;</a></p>'
     },
     PSERVICE: {
       title: 'plugin.Service',
@@ -221,7 +232,7 @@ window.vagabondDiagram = {
     PEERL: {
       title: 'Peer listener and joining',
       badge: 'filter', badgeText: 'server connections',
-      body: '<p><code>Server.ServePeers</code> and <code>Server.Join</code>, in <code>internal/nodes/peers.go</code>, with <code>peer_bind</code> and <code>join</code>. The listener accepts other servers&rsquo; sessions, mutual TLS with <code>peer_tls</code> beyond loopback, and answers <code>Peer.Nodes</code>, <code>Reserve</code> and <code>Unreserve</code>. A stream another server opens naming one of this server&rsquo;s nodes is joined to a stream on that node&rsquo;s agent session.</p><p>Joining dials every <code>join</code> address, looked up again every 10s, and asks each server for its nodes every second. A server that answers with this server&rsquo;s own name is skipped. A failed call forgets that server and its nodes until the next lookup.</p><p><a href="../../docs/deployment/#multiple-servers">Multiple servers &rarr;</a></p>'
+      body: '<p><code>Server.ServePeers</code> and <code>Server.Join</code>, in <code>internal/nodes/peers.go</code>, with <code>peer_bind</code> and <code>join</code>. The listener accepts other servers&rsquo; sessions, mutual TLS with <code>peer_tls</code> beyond loopback, and answers <code>Peer.Watch</code>, <code>Reserve</code> and <code>Unreserve</code>. <code>Watch</code> is a stream: this server&rsquo;s nodes with the room free on each, sent again whenever they change, and between them each event this server saves. A stream another server opens naming one of this server&rsquo;s nodes is joined to a stream on that node&rsquo;s agent session.</p><p>Joining dials every <code>join</code> address, looked up again every 10s, and watches each server it reaches. Its nodes join this server&rsquo;s own, and its events go to this server&rsquo;s broker. A server that answers with this server&rsquo;s own name is skipped. A broken stream, or a session whose keepalive fails, forgets that server and its nodes until the next lookup.</p><p><a href="../../docs/deployment/#multiple-servers">Multiple servers &rarr;</a></p>'
     },
     PEERSRV: {
       title: 'Joined servers',
