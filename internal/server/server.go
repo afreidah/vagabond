@@ -142,6 +142,7 @@ type Stores struct {
 	Disabled    serverDisabled
 	Deployments serverDeployments
 	Events      serverEvents
+	SigningKeys identity.Store
 }
 
 // Server serves the API over one set of stores. running holds the cancel
@@ -182,8 +183,9 @@ type Server struct {
 	tokens []token // the API tokens a request must carry one of; none leaves the API open
 
 	vault    *vault.Client     // where tasks log in to read secrets, nil on a server without Vault
-	keys     *identity.Keyring // the identity signing keys, nil on a server without Vault
-	renderer *render.Renderer  // renders tasks' templates at submit and at each service instance's start
+	issuer   string            // the issuer tokens name and discovery answers for, empty for none
+	keys     *identity.Keyring // the keys tasks' identities are signed with
+	renderer *render.Renderer  // renders tasks' templates and identities at submit and at each service instance's start
 
 	plugins *submission.Plugins // the job plugins a submitted job passes through; nil for none
 }
@@ -239,8 +241,9 @@ func WithRetention(keep execution.Retention) Option {
 	return func(s *Server) { s.retain = keep }
 }
 
-// WithTokens makes every route but health and the signing keys require one of
-// tokens. Without it, the API answers any client that can reach it.
+// WithTokens makes every route but health, the signing keys and discovery
+// require one of tokens. Without it, the API answers any client that can
+// reach it.
 func WithTokens(tokens ...Token) Option {
 	return func(s *Server) {
 		for _, t := range tokens {
@@ -249,12 +252,16 @@ func WithTokens(tokens ...Token) Option {
 	}
 }
 
-// WithVault has tasks log in to client with identities keys signs. The server
-// reads and rotates keys on a timer, after a first read before it serves, and
-// publishes them at /.well-known/jwks.json. Without it, templates render
-// without reading Vault, and no keys are published.
-func WithVault(client *vault.Client, keys *identity.Keyring) Option {
-	return func(s *Server) { s.vault, s.keys = client, keys }
+// WithVault has tasks with a vault block log in to client. Without it, or with
+// nil, templates render without reading Vault.
+func WithVault(client *vault.Client) Option {
+	return func(s *Server) { s.vault = client }
+}
+
+// WithIssuer has every token name issuer, and answers OpenID Connect discovery
+// for it. Without it, tokens name no issuer and discovery is a 404.
+func WithIssuer(issuer string) Option {
+	return func(s *Server) { s.issuer = issuer }
 }
 
 // WithPlugins passes every job registered, dispatched, run or planned through
@@ -300,6 +307,8 @@ func New(reg serverRegistry, ledger serverLedger, stores *Stores, tel *telemetry
 		s.nodeConns = nodes.New(tel)
 	}
 
+	// Keys are read and rotated on a timer once serving starts, and published at /.well-known/jwks.json
+	s.keys = identity.New(stores.SigningKeys, s.issuer, s.now)
 	s.renderer = render.New(s.vault, s.keys, tel)
 
 	// The streams to other servers carry this server's events out and theirs in
@@ -347,6 +356,7 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("GET "+healthPath, s.health)
 	mux.HandleFunc("GET "+livePath, live)
 	mux.HandleFunc("GET "+jwksPath, s.wrap(s.jwks))
+	mux.HandleFunc("GET "+discoveryPath, s.wrap(s.discovery))
 	mux.HandleFunc("GET /v1/nodes", s.route(Authenticated, s.listNodes))
 	mux.HandleFunc("GET /v1/providers", s.route(Authenticated, s.listProviders))
 	mux.HandleFunc("POST /v1/provider/{name}/disable", s.route(Management, s.disableProvider))
@@ -373,9 +383,7 @@ func (s *Server) Serve(ctx context.Context, listener net.Listener, tlsConfig *tl
 	// Disabled providers, nodes and keys first, so the dispatches claimed next already avoid and sign with them.
 	s.tick(ctx, disabledTask, s.refreshDisabled)
 
-	if s.keys != nil {
-		s.tick(ctx, keysTask, s.keys.Refresh)
-	}
+	s.tick(ctx, keysTask, s.keys.Refresh)
 
 	s.tick(ctx, claimTask, s.claim)
 	s.tick(ctx, reapTask, s.reap)

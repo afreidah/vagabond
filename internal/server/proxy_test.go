@@ -25,6 +25,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-jose/go-jose/v4"
+	"github.com/go-jose/go-jose/v4/jwt"
+
 	"github.com/afreidah/vagabond/internal/agent"
 	"github.com/afreidah/vagabond/internal/agent/agenttest"
 	"github.com/afreidah/vagabond/internal/agent/executor/executortest"
@@ -32,6 +35,7 @@ import (
 	"github.com/afreidah/vagabond/internal/api"
 	"github.com/afreidah/vagabond/internal/deployment"
 	"github.com/afreidah/vagabond/internal/execution"
+	"github.com/afreidah/vagabond/internal/identity"
 	"github.com/afreidah/vagabond/internal/job"
 	"github.com/afreidah/vagabond/internal/nodes"
 	"github.com/afreidah/vagabond/internal/registry"
@@ -288,6 +292,13 @@ job "web" {
       destination = "secrets/token"
     }
 
+    identity {
+      name = "web"
+      aud  = ["sts.amazonaws.com"]
+      env  = true
+      file = true
+    }
+
     service {
       port   = %d
       access = "public"
@@ -296,13 +307,19 @@ job "web" {
 }
 `
 
-// A service with templates is registered and deployed, and the instance a
-// request starts runs with the variable and the file rendered for it.
+// A service with templates and an identity is registered and deployed, and the
+// instance a request starts runs with the variable and the file rendered for
+// it, and a token naming that instance in its environment and a file.
 func TestProxy_RendersEachInstance(t *testing.T) {
 	conns := nodes.New(nil)
 
 	reg, led := configured(t, `provider "homelab" { type = "containerd" }`, registry.WithNodes(conns))
 	srv := New(reg, led, memoryStores(), nil, WithNodes(conns))
+
+	// Serving would read the keys first; the harness serves only agents and the API
+	if err := srv.keys.Refresh(t.Context()); err != nil {
+		t.Fatalf("Refresh() = %v", err)
+	}
 
 	agents := serveOn(t, srv, testkit.Loopback(t))
 	exec := &executortest.Fake{Host: "127.0.0.1"}
@@ -335,8 +352,25 @@ func TestProxy_RendersEachInstance(t *testing.T) {
 	}
 
 	w := exec.Workload(held[0].GetExecutionId())
-	if files := w.GetFiles(); w.GetEnv()["GREETING"] != "hello web" || len(files) != 1 || string(files[0].GetContent()) != "token for web" {
-		t.Errorf("the instance was sent env %v and files %v, want what its templates rendered", w.GetEnv(), files)
+	files := w.GetFiles()
+
+	if w.GetEnv()["GREETING"] != "hello web" || len(files) != 2 || string(files[0].GetContent()) != "token for web" {
+		t.Fatalf("the instance was sent env %v and files %v, want what its templates rendered and its token", w.GetEnv(), files)
+	}
+
+	token := w.GetEnv()["VAGABOND_TOKEN_web"]
+	if files[1].GetPath() != "secrets/vagabond_web.jwt" || string(files[1].GetContent()) != token {
+		t.Errorf("token file %s = %q, want the token in the environment", files[1].GetPath(), files[1].GetContent())
+	}
+
+	parsed, err := jwt.ParseSigned(token, []jose.SignatureAlgorithm{identity.Algorithm})
+	if err != nil {
+		t.Fatalf("ParseSigned() = %v", err)
+	}
+
+	var named identity.Workload
+	if err := parsed.UnsafeClaimsWithoutVerification(&named); err != nil || named.Execution != held[0].GetExecutionId() || named.Job != "web" {
+		t.Errorf("token names %+v (%v), want the instance %s of web", named, err, held[0].GetExecutionId())
 	}
 }
 

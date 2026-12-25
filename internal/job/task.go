@@ -50,6 +50,7 @@ type Task struct {
 	Retry            *Retry                 `hcl:"retry,block" json:"retry,omitempty"`
 	Vault            *Vault                 `hcl:"vault,block" json:"vault,omitempty"`
 	Templates        []Template             `hcl:"template,block" json:"template,omitempty"`
+	Identities       []Identity             `hcl:"identity,block" json:"identity,omitempty"`
 	Service          *Service               `hcl:"service,block" json:"service,omitempty"`
 
 	Vars       *hcl.EvalContext  `json:"-"` // what config and env are evaluated against
@@ -84,8 +85,8 @@ func (t *Task) Environment() (map[string]string, hcl.Diagnostics) {
 	return env, diags
 }
 
-// WithRendered is a copy of the task holding rendered, what its templates
-// produced for one submission: their variables over the rest of its
+// WithRendered is a copy of the task holding rendered, what its templates and
+// identities produced for one submission: their variables over the rest of its
 // environment, and their files. The task it came from, shared by every
 // attempt, never holds the values.
 func (t *Task) WithRendered(rendered Rendered) *Task {
@@ -95,16 +96,34 @@ func (t *Task) WithRendered(rendered Rendered) *Task {
 	return &out
 }
 
-// Files is what the task's templates wrote for this submission, none before
-// WithRendered.
+// Files is what the task's templates and identities wrote for this
+// submission, none before WithRendered.
 func (t *Task) Files() []RenderedFile {
 	return t.rendered.Files
 }
 
-// WritesFiles reports whether any of the task's templates writes a file, which
-// only a provider that places files can run.
+// WritesFiles reports whether any of the task's templates or identities writes
+// a file, which only a provider that places files can run.
 func (t *Task) WritesFiles() bool {
-	return slices.ContainsFunc(t.Templates, func(tmpl Template) bool { return tmpl.Destination != nil })
+	return slices.ContainsFunc(t.Templates, func(tmpl Template) bool { return tmpl.Destination != nil }) ||
+		slices.ContainsFunc(t.Identities, func(id Identity) bool { return id.File })
+}
+
+// Renders reports whether a submission of the task needs anything rendered: a
+// template, or an identity handed over in its environment or as a file.
+func (t *Task) Renders() bool {
+	return len(t.Templates) > 0 || slices.ContainsFunc(t.Identities, func(id Identity) bool { return id.Env || id.File })
+}
+
+// Identity is the task's identity block named name, and whether it declares
+// one.
+func (t *Task) Identity(name string) (*Identity, bool) {
+	i := slices.IndexFunc(t.Identities, func(id Identity) bool { return id.Name == name })
+	if i < 0 {
+		return nil, false
+	}
+
+	return &t.Identities[i], true
 }
 
 // MetaEnv is the variable a metadata key reaches a task as: MetaEnvPrefix and

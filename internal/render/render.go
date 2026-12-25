@@ -6,7 +6,8 @@
 // Each template is parsed and executed with the functions the task may call,
 // then read as KEY=value lines, later templates winning over earlier ones, or
 // kept whole as a file. Vault is logged in to only for a task with a vault
-// block, and logged out of however the render ends.
+// block, and logged out of however the render ends. Each identity the task is
+// handed is signed last, into its environment or a file.
 // -------------------------------------------------------------------------------
 
 package render
@@ -54,8 +55,9 @@ var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 // TYPES
 // -------------------------------------------------------------------------
 
-// Renderer renders tasks' templates. Vault and keys are nil on a server with
-// no vault block, which still renders templates that read nothing from it.
+// Renderer renders tasks' templates and signs their identities. Vault is nil
+// on a server with no vault block, which still renders templates that read
+// nothing from it.
 type Renderer struct {
 	vault *vault.Client
 	keys  *identity.Keyring
@@ -72,19 +74,56 @@ func New(v *vault.Client, keys *identity.Keyring, tel *telemetry.Telemetry) *Ren
 // RENDERING
 // -------------------------------------------------------------------------
 
-// Render is the copy of task holding what its templates render for the
-// workload c names, or task itself when it has none. A task with a vault block
-// reads Vault as a login made with an identity signed for c, revoked before
-// Render returns. env reads the task's environment as it stands before any
-// template renders.
-func (r *Renderer) Render(ctx context.Context, c identity.Claims, task *job.Task) (*job.Task, error) {
-	if len(task.Templates) == 0 {
+// Render is the copy of task holding what is rendered for the workload w: what
+// its templates render, and a token for each identity it is handed. It is task
+// itself when nothing renders.
+func (r *Renderer) Render(ctx context.Context, w identity.Workload, task *job.Task) (*job.Task, error) {
+	if !task.Renders() {
 		return task, nil
+	}
+
+	rendered, err := r.templates(ctx, w, task)
+	if err != nil {
+		return nil, err
+	}
+
+	// Tokens go in after the templates, so no template replaces one
+	for i := range task.Identities {
+		id := &task.Identities[i]
+		if !id.Env && !id.File {
+			continue
+		}
+
+		token, err := r.sign(w, id)
+		if err != nil {
+			return nil, err
+		}
+
+		if id.Env {
+			rendered.Env[id.EnvName()] = token
+		}
+
+		if id.File {
+			rendered.Files = append(rendered.Files, job.RenderedFile{Path: id.Path(), Content: token, Mode: job.IdentityMode})
+		}
+	}
+
+	return task.WithRendered(rendered), nil
+}
+
+// templates renders the task's templates for the workload w. A task with a
+// vault block reads Vault as a login made for w, revoked before templates
+// returns. env reads the task's environment as it stands before any template
+// renders.
+func (r *Renderer) templates(ctx context.Context, w identity.Workload, task *job.Task) (job.Rendered, error) {
+	rendered := job.Rendered{Env: make(map[string]string)}
+	if len(task.Templates) == 0 {
+		return rendered, nil
 	}
 
 	environ, diags := task.Environment()
 	if diags.HasErrors() {
-		return nil, diags
+		return job.Rendered{}, diags
 	}
 
 	// What a failed read was asked, said without anything Vault answered
@@ -94,9 +133,9 @@ func (r *Renderer) Render(ctx context.Context, c identity.Claims, task *job.Task
 
 	// Registration refused a template calling secret in a task with no vault block
 	if task.Vault != nil {
-		session, err := r.login(ctx, c, task.Vault)
+		session, err := r.login(ctx, w, task)
 		if err != nil {
-			return nil, err
+			return job.Rendered{}, err
 		}
 
 		defer r.revoke(ctx, session)
@@ -111,14 +150,12 @@ func (r *Renderer) Render(ctx context.Context, c identity.Claims, task *job.Task
 		}
 	}
 
-	rendered := job.Rendered{Env: make(map[string]string)}
-
 	for i := range task.Templates {
 		tmpl, n := &task.Templates[i], i+1
 
 		text, err := execute(tmpl, n, funcs, &failed)
 		if err != nil {
-			return nil, err
+			return job.Rendered{}, err
 		}
 
 		// A file template's path and mode were checked when the job was read
@@ -132,28 +169,43 @@ func (r *Renderer) Render(ctx context.Context, c identity.Claims, task *job.Task
 
 		vars, err := parseEnv(text, n)
 		if err != nil {
-			return nil, err
+			return job.Rendered{}, err
 		}
 
 		maps.Copy(rendered.Env, vars)
 	}
 
-	return task.WithRendered(rendered), nil
+	return rendered, nil
 }
 
-// login signs an identity for the workload c names and logs it in to Vault,
-// as the role the task's vault block names or the server's default.
-func (r *Renderer) login(ctx context.Context, c identity.Claims, v *job.Vault) (*vault.Session, error) {
-	if r.vault == nil || r.keys == nil {
+// login signs the task's vault_default identity for the workload w, or the
+// server's default when it declares none, and logs in to Vault with it as the
+// role the task's vault block names or the server's default.
+func (r *Renderer) login(ctx context.Context, w identity.Workload, task *job.Task) (*vault.Session, error) {
+	if r.vault == nil {
 		return nil, ErrNoVault
 	}
 
-	token, err := r.keys.Sign(c)
+	id, ok := task.Identity(job.VaultIdentity)
+	if !ok {
+		fallback := r.vault.Identity()
+		id = &fallback
+	}
+
+	token, err := r.sign(w, id)
 	if err != nil {
 		return nil, err
 	}
 
-	return r.vault.Login(ctx, token, ptr.Deref(v.Role))
+	return r.vault.Login(ctx, token, ptr.Deref(task.Vault.Role))
+}
+
+// sign returns a token for the workload w with id's audiences and lifetime,
+// which were checked when the job or the configuration was read.
+func (r *Renderer) sign(w identity.Workload, id *job.Identity) (string, error) {
+	ttl, _ := id.Lifetime()
+
+	return r.keys.Sign(w, id.Aud, ttl)
 }
 
 // revoke logs the task out of Vault even when ctx has ended, since an

@@ -32,6 +32,7 @@ type Stores struct {
 	Deployments *Deployments
 	Disabled    *Disabled
 	Events      *EventLog
+	SigningKeys *SigningKeys
 }
 
 // NewStores returns empty stores that write their events to one log.
@@ -41,7 +42,10 @@ func NewStores() *Stores {
 	jobs, executions, deployments := NewJobs(), NewExecutions(), NewDeployments()
 	jobs.events, executions.events, deployments.events = log, log, log
 
-	return &Stores{Jobs: jobs, Executions: executions, Deployments: deployments, Disabled: NewDisabled(), Events: log}
+	return &Stores{
+		Jobs: jobs, Executions: executions, Deployments: deployments, Disabled: NewDisabled(), Events: log,
+		SigningKeys: NewSigningKeys(),
+	}
 }
 
 // -------------------------------------------------------------------------

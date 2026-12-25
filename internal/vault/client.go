@@ -3,10 +3,10 @@
 //
 // Author: Alex Freidah
 //
-// One Vault, its CA, its JWT auth mount and the default role: a login with a
-// task's signed identity, reads as that login, and its revocation. Errors name
-// what was asked and Vault's status, never what Vault returned. Each call is
-// a client span calling Vault.
+// One Vault, its CA, its JWT auth mount, and the default role and identity: a
+// login with a task's signed identity, reads as that login, and its
+// revocation. Errors name what was asked and Vault's status, never what Vault
+// returned. Each call is a client span calling Vault.
 // -------------------------------------------------------------------------------
 
 package vault
@@ -24,6 +24,7 @@ import (
 	"github.com/hashicorp/vault/api"
 
 	"github.com/afreidah/vagabond/internal/config"
+	"github.com/afreidah/vagabond/internal/job"
 	"github.com/afreidah/vagabond/internal/telemetry"
 	"github.com/afreidah/vagabond/internal/tlsconfig"
 )
@@ -45,11 +46,13 @@ const maxRetries = 2
 // -------------------------------------------------------------------------
 
 // Client logs tasks in to one Vault. Logins share one connection pool.
+// identity is what a task that declares no vault_default logs in with.
 type Client struct {
 	address   string
 	transport *http.Transport
 	mount     string
 	role      string
+	identity  job.Identity
 	tel       *telemetry.Telemetry
 }
 
@@ -72,7 +75,9 @@ func New(cfg *config.VaultBlock, tel *telemetry.Telemetry) (*Client, error) {
 	transport := cleanhttp.DefaultPooledTransport()
 	transport.TLSClientConfig = tlsCfg
 
-	c := &Client{address: cfg.Address, transport: transport, mount: cfg.AuthMount(), role: cfg.Role, tel: tel}
+	c := &Client{
+		address: cfg.Address, transport: transport, mount: cfg.AuthMount(), role: cfg.Role, identity: cfg.Identity(), tel: tel,
+	}
 
 	// Building one library client checks the address and VAULT_* now, not at a task's submit; nothing is sent
 	if _, err := c.connect(""); err != nil {
@@ -85,6 +90,12 @@ func New(cfg *config.VaultBlock, tel *telemetry.Telemetry) (*Client, error) {
 // -------------------------------------------------------------------------
 // LOGIN AND READS
 // -------------------------------------------------------------------------
+
+// Identity is the identity a task logs in with when it declares no
+// vault_default of its own, from the vault block's default_identity.
+func (c *Client) Identity() job.Identity {
+	return c.identity
+}
 
 // Login logs in at the JWT auth mount with jwt, the task's signed identity, as
 // role, else the client's default role, else the auth method's own default,

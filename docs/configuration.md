@@ -593,8 +593,9 @@ Validation:
 ## `token` block
 
 An API token the server accepts. Declaring any token turns authentication on:
-every route but `/v1/health` and `/.well-known/jwks.json` then needs one of
-them, sent in `X-Vagabond-Token` or as `Authorization: Bearer <secret>`. Without token
+every route but `/v1/health`, `/.well-known/jwks.json` and
+`/.well-known/openid-configuration` then needs one of them, sent in
+`X-Vagabond-Token` or as `Authorization: Bearer <secret>`. Without token
 blocks the API accepts any client, unless the [`tls` block](#tls-block) asks for
 client certificates.
 
@@ -751,6 +752,7 @@ server {
 | `log_retention` | duration | no | `"168h"` | How long output is kept after its execution ends, above zero. Only the output is deleted; the records stay until `execution_retention` ([Garbage collection](background-services.md#garbage-collection)) |
 | `execution_retention` | duration | no | `"720h"` | How long a done dispatch, its executions and any output they still have are kept after the dispatch is done, above zero. A dispatch is done once every execution has ended and released its quota; one still running or releasing is never deleted ([Garbage collection](background-services.md#garbage-collection)) |
 | `event_retention` | duration | no | `"168h"` | How long an event is kept after it is written, above zero: how far back an [event stream](api.md#stream-events) can resume from. Older events are deleted oldest first, whatever the record they name ([Garbage collection](background-services.md#garbage-collection)) |
+| `oidc_issuer` | string | no | none: tokens name no issuer | The URL the API is reached at, scheme and host only, such as `https://vagabond.example.com`. Every [identity token](architecture.md#identity-token) names it as `iss`, and the server answers [discovery](api.md#read-the-discovery-document) for it. Every server sharing a store sets the same one |
 | `tls` | block | no | plain HTTP | Certificate for the API, and the CA client certificates must chain to |
 | `agent_tls` | block | when `agent_bind` is not loopback | plain TCP | Mutual TLS for agents |
 | `peer_tls` | block | when `peer_bind` is not loopback | plain TCP | Mutual TLS between servers |
@@ -765,6 +767,12 @@ a day. An `execution_retention` shorter than `log_retention` deletes output
 with its record, at the shorter of the two. Events are a few hundred bytes
 each, kept for the days in `event_retention`: a run of one task that
 succeeds first time writes about seven.
+
+An `oidc_issuer` that is not an `http://` or `https://` URL, or that carries
+a path, query or fragment, is `Invalid oidc_issuer`: discovery is answered at
+the server's root. A trailing `/` is dropped. AWS fetches the discovery
+document and the keys itself, so it needs the issuer reachable from the
+internet over HTTPS; Google can take the key set uploaded instead.
 
 `tls`, `agent_tls` and `peer_tls` take the same attributes, and the proxy's
 `tls` the same without `ca`. A `ca` is a PEM file of one or more CA
@@ -786,10 +794,10 @@ signed as a server, and the API accepts any certificate its CA signed. See
   ...`, an unreadable `ca` with `loading the CA from <path>: ...`. `SIGHUP`
   reads `cert` and `key` again ([Reloading](#reloading)).
 - Covers the API listener only; `agent_tls` covers agents.
-- With `ca`, every route but `/v1/health`, `/v1/health/live` and
-  `/.well-known/jwks.json` needs a client certificate that chains to it: no
-  certificate is a 401, one from another CA fails the handshake. See
-  [API: TLS](api.md#tls).
+- With `ca`, every route but `/v1/health`, `/v1/health/live`,
+  `/.well-known/jwks.json` and `/.well-known/openid-configuration` needs a
+  client certificate that chains to it: no certificate is a 401, one from
+  another CA fails the handshake. See [API: TLS](api.md#tls).
 - Without `ca` or [`token` blocks](#token-block) the API has no
   authentication. Anyone who can reach `bind` can register, run and cancel
   jobs, and the server warns at startup when `bind` is not loopback.
@@ -901,8 +909,9 @@ server {
 
 Where the server logs in to Vault for a task with a
 [`vault` block](job-specification.md#vault-block). At each submission of such
-a task the server signs it an identity token, logs in at Vault's JWT auth
-method with it, renders the task's templates and revokes the Vault token
+a task, and each start of a service's instance, the server signs it an
+identity token, logs in at Vault's JWT auth method with it, renders the
+task's templates and revokes the Vault token
 ([Dispatch: Templates and Vault](dispatch.md#templates-and-vault)). Setting
 up Vault: [Deployment: Reading secrets from Vault](deployment.md#reading-secrets-from-vault).
 
@@ -913,6 +922,11 @@ server {
     ca        = "/etc/vagabond/tls/vault-ca.pem"
     auth_path = "jwt-vagabond"         # the default
     role      = "vagabond-workloads"
+
+    default_identity {
+      aud = ["vault.io"]               # the default
+      ttl = "15m"                      # the default
+    }
   }
 }
 ```
@@ -923,12 +937,22 @@ server {
 | `ca` | string | no | the system trust store | CA file or directory Vault's certificate must chain to. When set, it is the only CA trusted for Vault |
 | `auth_path` | string | no | `jwt-vagabond` | Mount of the JWT auth method tasks log in at. Leading and trailing `/` are trimmed |
 | `role` | string | no | none | Role a task logs in as when its own `vault` block names none. Without either, the login names no role and Vault uses the auth method's `default_role` |
+| `default_identity` | block | no | `vault.io`, 15 minutes | The token a task logs in with when it declares no `vault_default` [identity](job-specification.md#identity-block) |
 
-- With the block, the server makes its own signing keys, keeps them in the
-  store, rotates them, and publishes their public halves at
-  `GET /.well-known/jwks.json` for Vault to verify tokens against
+`default_identity`:
+
+| Name | Type | Required | Default | Description |
+|---|---|---|---|---|
+| `aud` | list of strings | no | `["vault.io"]` | Who the token is for; the Vault role's `bound_audiences` must include one |
+| `ttl` | duration | no | `"15m"` | How long the token lives, above zero and at most `12h`. The login uses it at once, so it needs only seconds |
+
+- Signing keys don't need this block: every server makes its own, keeps them
+  in the store, rotates them, and publishes their public halves at
+  `GET /.well-known/jwks.json`
   ([Architecture: Workload identity](architecture.md#workload-identity)).
-  Without it the route answers 404 and no identity is signed.
+- `default_identity` is read each time a token is signed, so a change
+  reaches every task once the server restarts, without registering any job
+  again.
 - Nothing is sent to Vault at startup. A Vault that does not answer, or whose
   certificate does not verify, fails the first task that logs in.
 - An `https://` address needs a Vault that offers TLS 1.3, as every Vagabond
@@ -954,6 +978,7 @@ unit or container.
 | `address` not an `http://` or `https://` URL with a host | `Invalid Vault address` |
 | `ca` with an `http://` address | `Vault CA without TLS` |
 | `auth_path = ""`, or only slashes | `Empty Vault auth_path` |
+| `default_identity` `ttl` not a duration, zero, or longer than `12h` | `Invalid default_identity ttl` |
 | A provider sets `vault = true` and the `server` block has no `vault` block | `Provider takes Vault secrets with no vault block` |
 | `ca` missing, or holding no PEM certificate | `vault ca: loading the CA from <path>: ...`, exit 1 |
 | A malformed `VAULT_*` variable | `vault client for <address>: ...`, exit 1 |

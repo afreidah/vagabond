@@ -4,9 +4,10 @@
 // Author: Alex Freidah
 //
 // Against the memory store and a clock the tests move: the first refresh makes
-// a key, a token verifies against what is published, rotation waits a refresh
-// before signing with the new key, a replaced key is retired, and a failed read
-// keeps the keys already read.
+// a key, a token verifies against what is published and carries the issuer,
+// audiences and lifetime asked for, rotation waits a refresh before signing
+// with the new key, a replaced key is retired only after every token it signed
+// expired, and a failed read keeps the keys already read.
 // -------------------------------------------------------------------------------
 
 package identity
@@ -22,6 +23,7 @@ import (
 	"github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
 
+	"github.com/afreidah/vagabond/internal/job"
 	"github.com/afreidah/vagabond/internal/state"
 	"github.com/afreidah/vagabond/internal/state/memory"
 )
@@ -32,6 +34,13 @@ import (
 
 // start is when every test's clock begins.
 var start = time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+
+// issuer is what the tests' tokens name as their issuer.
+const issuer = "https://vagabond.example.com"
+
+// audience is who the tests' tokens are for, where the audience is not what a
+// test checks.
+var audience = []string{"vault.io"}
 
 // clock is a time a test moves forward.
 type clock struct {
@@ -59,7 +68,7 @@ func (c *clock) advance(d time.Duration) {
 func refreshed(t *testing.T, store Store, c *clock) *Keyring {
 	t.Helper()
 
-	k := New(store, c.Now)
+	k := New(store, issuer, c.Now)
 	if err := k.Refresh(t.Context()); err != nil {
 		t.Fatalf("Refresh() = %v", err)
 	}
@@ -86,7 +95,7 @@ func published(t *testing.T, k *Keyring) []string {
 
 // verified parses token, checks its signature against the keyring's published
 // keys, and returns its claims and the ID of the key that signed it.
-func verified(t *testing.T, k *Keyring, token string) (jwt.Claims, Claims, string) {
+func verified(t *testing.T, k *Keyring, token string) (jwt.Claims, Workload, string) {
 	t.Helper()
 
 	parsed, err := jwt.ParseSigned(token, []jose.SignatureAlgorithm{jose.RS256})
@@ -104,7 +113,7 @@ func verified(t *testing.T, k *Keyring, token string) (jwt.Claims, Claims, strin
 
 	var (
 		standard jwt.Claims
-		task     Claims
+		task     Workload
 	)
 
 	if err := parsed.Claims(keys[0].Key, &standard, &task); err != nil {
@@ -139,31 +148,70 @@ func (unwritable) RotateSigningKey(context.Context, state.SigningKey, time.Time)
 // -------------------------------------------------------------------------
 
 // The first refresh of an empty store makes a key, which signs at once, and the
-// token carries the task's claims, its subject and audience, and expires after
-// TokenTTL.
+// token carries the workload, its subject, the issuer and every audience asked
+// for, and expires after the ttl asked for.
 func TestKeyring_SignsWithTheFirstKey(t *testing.T) {
 	t.Parallel()
 
 	c := &clock{now: start}
 	k := refreshed(t, memory.NewSigningKeys(), c)
+	w := Workload{Namespace: "ci", Job: "build", Task: "compile", Execution: "exec-1"}
 
-	token, err := k.Sign(Claims{Namespace: "ci", Job: "build", Task: "compile", Execution: "exec-1"})
+	token, err := k.Sign(w, []string{"vault.io", "sts.amazonaws.com"}, time.Hour)
 	if err != nil {
 		t.Fatalf("Sign() = %v", err)
 	}
 
 	standard, task, _ := verified(t, k, token)
 
-	if task != (Claims{Namespace: "ci", Job: "build", Task: "compile", Execution: "exec-1"}) {
-		t.Errorf("claims = %+v", task)
+	if task != w {
+		t.Errorf("workload = %+v, want %+v", task, w)
 	}
 
-	if standard.Subject != "ci:build:compile" || !standard.Audience.Contains(Audience) {
-		t.Errorf("subject = %q, audience = %v", standard.Subject, standard.Audience)
+	if standard.Subject != "ci:build:compile" || standard.Issuer != issuer {
+		t.Errorf("subject = %q, issuer = %q", standard.Subject, standard.Issuer)
 	}
 
-	if err := standard.ValidateWithLeeway(jwt.Expected{Time: start.Add(TokenTTL + time.Second)}, 0); !errors.Is(err, jwt.ErrExpired) {
-		t.Errorf("a token past TokenTTL validates as %v, want expired", err)
+	if !standard.Audience.Contains("vault.io") || !standard.Audience.Contains("sts.amazonaws.com") {
+		t.Errorf("audience = %v, want both asked for", standard.Audience)
+	}
+
+	if err := standard.ValidateWithLeeway(jwt.Expected{Time: start.Add(time.Hour - time.Second)}, 0); err != nil {
+		t.Errorf("a token inside its ttl validates as %v", err)
+	}
+
+	if err := standard.ValidateWithLeeway(jwt.Expected{Time: start.Add(time.Hour + time.Second)}, 0); !errors.Is(err, jwt.ErrExpired) {
+		t.Errorf("a token past its ttl validates as %v, want expired", err)
+	}
+}
+
+// A keyring with no issuer signs tokens that name none.
+func TestKeyring_NoIssuer(t *testing.T) {
+	t.Parallel()
+
+	k := New(memory.NewSigningKeys(), "", (&clock{now: start}).Now)
+	if err := k.Refresh(t.Context()); err != nil {
+		t.Fatalf("Refresh() = %v", err)
+	}
+
+	token, err := k.Sign(Workload{}, audience, time.Minute)
+	if err != nil {
+		t.Fatalf("Sign() = %v", err)
+	}
+
+	if standard, _, _ := verified(t, k, token); standard.Issuer != "" {
+		t.Errorf("issuer = %q, want none", standard.Issuer)
+	}
+}
+
+// A replaced key stays published until every token it could have signed has
+// expired: it signs until the new key is a refresh old, then tokens live at
+// most job.MaxIdentityTTL.
+func TestKeyring_OutlivesEveryToken(t *testing.T) {
+	t.Parallel()
+
+	if retireAfter <= RefreshEvery+job.MaxIdentityTTL {
+		t.Errorf("retireAfter %s is not longer than a refresh and the longest token, %s", retireAfter, RefreshEvery+job.MaxIdentityTTL)
 	}
 }
 
@@ -171,9 +219,9 @@ func TestKeyring_SignsWithTheFirstKey(t *testing.T) {
 func TestKeyring_NoKeyBeforeRefresh(t *testing.T) {
 	t.Parallel()
 
-	k := New(memory.NewSigningKeys(), time.Now)
+	k := New(memory.NewSigningKeys(), "", time.Now)
 
-	if _, err := k.Sign(Claims{}); !errors.Is(err, ErrNoKey) {
+	if _, err := k.Sign(Workload{}, audience, time.Minute); !errors.Is(err, ErrNoKey) {
 		t.Errorf("Sign() = %v, want ErrNoKey", err)
 	}
 
@@ -214,14 +262,14 @@ func TestKeyring_Rotates(t *testing.T) {
 		t.Fatalf("published after rotation = %v, want a new key and %v", both, first)
 	}
 
-	token, _ := k.Sign(Claims{})
+	token, _ := k.Sign(Workload{}, audience, time.Minute)
 	if _, _, kid := verified(t, k, token); kid != first[0] {
 		t.Errorf("signed just after rotation with %s, want the old key %s", kid, first[0])
 	}
 
 	c.advance(RefreshEvery)
 
-	token, _ = k.Sign(Claims{})
+	token, _ = k.Sign(Workload{}, audience, time.Minute)
 	if _, _, kid := verified(t, k, token); kid != both[0] {
 		t.Errorf("signed a refresh after rotation with %s, want the new key %s", kid, both[0])
 	}
@@ -248,7 +296,7 @@ func TestKeyring_ServersRotateOnce(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 8 {
 		wg.Go(func() {
-			if err := New(store, c.Now).Refresh(t.Context()); err != nil {
+			if err := New(store, issuer, c.Now).Refresh(t.Context()); err != nil {
 				t.Errorf("Refresh() = %v", err)
 			}
 		})
@@ -280,7 +328,7 @@ func TestKeyring_KeepsKeysThroughAFailedRead(t *testing.T) {
 		t.Fatalf("Refresh() = %v, want the store's failure", err)
 	}
 
-	if _, err := k.Sign(Claims{}); err != nil {
+	if _, err := k.Sign(Workload{}, audience, time.Minute); err != nil {
 		t.Errorf("Sign() after a failed read = %v, want the key last read", err)
 	}
 }
@@ -290,13 +338,13 @@ func TestKeyring_KeepsKeysThroughAFailedRead(t *testing.T) {
 func TestKeyring_RotationTheStoreRefuses(t *testing.T) {
 	t.Parallel()
 
-	k := New(unwritable{Store: memory.NewSigningKeys()}, (&clock{now: start}).Now)
+	k := New(unwritable{Store: memory.NewSigningKeys()}, issuer, (&clock{now: start}).Now)
 
 	if err := k.Refresh(t.Context()); !errors.Is(err, state.ErrUnavailable) {
 		t.Fatalf("Refresh() = %v, want the store's failure", err)
 	}
 
-	if _, err := k.Sign(Claims{}); !errors.Is(err, ErrNoKey) {
+	if _, err := k.Sign(Workload{}, audience, time.Minute); !errors.Is(err, ErrNoKey) {
 		t.Errorf("Sign() = %v, want ErrNoKey", err)
 	}
 }
@@ -311,7 +359,7 @@ func TestKeyring_RefusesAnUnreadableKey(t *testing.T) {
 		t.Fatalf("RotateSigningKey() = %v", err)
 	}
 
-	if err := New(store, (&clock{now: start}).Now).Refresh(t.Context()); err == nil {
+	if err := New(store, issuer, (&clock{now: start}).Now).Refresh(t.Context()); err == nil {
 		t.Error("Refresh() over a key that does not parse succeeded")
 	}
 }

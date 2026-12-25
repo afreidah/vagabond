@@ -43,8 +43,10 @@ Interactive version, with notes on each component:
   ([Service proxy](api.md#service-proxy)).
 - Server to cloud providers: each provider's own SDK, only inside its plugin.
 - Server to Vault, with a `vault` block: `hashicorp/vault/api`, to log a task
-  in, read its secrets and revoke its token at submit. Vault to server:
-  `GET /.well-known/jwks.json`, the keys it verifies task identities against
+  in, read its secrets and revoke its token at submit. Vault, and whatever
+  else trusts the tokens, to server: `GET /.well-known/jwks.json`, the keys it
+  verifies task identities against, and with an `oidc_issuer`
+  `GET /.well-known/openid-configuration`
   ([Workload identity](#workload-identity)).
 - Server to job plugins, with `job_plugin` blocks: gRPC calls to `Describe`,
   `Mutate` and `Validate` while a job is registered, dispatched, run or
@@ -127,9 +129,9 @@ Every package under `internal/`. `cmd/vagabond` only calls `cli.Run`.
 | `dispatch` | Begin, reserve, reroute; execution runners (submit, watch, collect, settle, release); leases, cancels through the lease, resumption, reaping, the credential retry |
 | `execution` | Execution and dispatch IDs, records, and the execution state machine |
 | `hclx` | What every HCL decoder reports problems with: an error found once a file decoded, and the values a field accepts |
-| `identity` | Workload identity: the signing keys, read from the store and rotated on a schedule, the token signed for a task at submit, and the key set Vault verifies it against |
+| `identity` | Workload identity: the signing keys, read from the store and rotated on a schedule, the tokens signed for a task at submit, and the key set whatever trusts them verifies them against |
 | `integration` | End-to-end tests: a real server on Postgres with fake providers (build tag `integration`) |
-| `job` | The provider-independent workload model: tasks, drivers, resources, routing, the `vault`, `template` and `service` blocks, and the task's environment |
+| `job` | The provider-independent workload model: tasks, drivers, resources, routing, the `vault`, `template`, `identity` and `service` blocks, and the task's environment |
 | `jobs` | Registered jobs and versions, and the shared loading for run, register and dispatch |
 | `jobspec` | Parses `.vagabond.hcl` files, substitutes metadata, validates |
 | `ledger` | Quota reservations and settlement over a store, and the usage snapshot admission reads |
@@ -296,7 +298,7 @@ One server process runs these concurrently:
 | Execution runner | One per execution not yet released | Submits, watches, collects, settles and releases one execution; the only writer of its record |
 | Output capture | One per running execution on a `LogCapturer` provider, with one storing what arrived every second | Copies the provider's output into the store from submission until the runner collects it |
 | Lease renewal | One per dispatch not yet done | Renews the dispatch lease every 20 seconds, and at once when someone asks to stop the run; the lease runs 60 seconds |
-| Upkeep | Eight loops until shutdown, nine with a `vault` block | Capability refresh (1 min), usage refresh (15 s), disabled provider read (5 s), reservation reaping (5 min), lapsed-lease claiming (30 s), garbage collection (1 h), periodic launches (at each launch, 1 min at most, and at once after a register or stop on any joined server), service deploys (5 s, and at once after a register or stop on any joined server), and with a `vault` block signing key refresh (10 min) |
+| Upkeep | Nine loops until shutdown | Capability refresh (1 min), usage refresh (15 s), disabled provider read (5 s), reservation reaping (5 min), lapsed-lease claiming (30 s), garbage collection (1 h), periodic launches (at each launch, 1 min at most, and at once after a register or stop on any joined server), service deploys (5 s, and at once after a register or stop on any joined server), and signing key refresh (10 min) |
 
 **Startup order:** load configuration, build the registry and refresh every
 provider, read the token secrets and build the Vault client, open, migrate and
@@ -324,11 +326,15 @@ Intervals, locks and failure handling for every loop are in
 
 ## Workload identity
 
-A server with a [`vault` block](configuration.md#vault-block) proves to Vault
-which task is logging in with a token it signs itself. Vault's JWT auth method
-verifies the token against the keys the server publishes at
-`GET /.well-known/jwks.json` ([API](api.md#read-the-signing-keys)), and a
-Vault role and policy decide what the task may read
+Every server signs tokens that say which task they belong to: the one it logs
+in to Vault with for a task with a [`vault` block](configuration.md#vault-block),
+and the ones a task's [`identity` blocks](job-specification.md#identity-block)
+ask to be handed. Vault's JWT auth method, or anything else that trusts the
+server, verifies a token against the keys the server publishes at
+`GET /.well-known/jwks.json` ([API](api.md#read-the-signing-keys)), found
+through discovery when the server names an `oidc_issuer`
+([API](api.md#read-the-discovery-document)). For Vault, a role and policy
+decide what the task may read
 ([Deployment](deployment.md#reading-secrets-from-vault)). Nothing is
 configured or pasted: the server makes its own keys.
 
@@ -358,27 +364,32 @@ every server reads at, so every server sharing the store publishes a key
 before any signs with it, whichever server Vault fetches the key set from.
 With no key that old, as in a store just made, it signs with the oldest. A
 replaced key stops signing 10 minutes after its successor is made and stays
-published for a day after that, far longer than any token it signed lives.
+published for a day after that, longer than any token it signed lives: 12
+hours at most.
 
 ### Identity token
 
-Signed at each submission of a task with a `vault` block, retries and
-reroutes included, since each is a new execution, and at each start of a
-service's instance, which is a workload of its own
-([Services: Secrets](services.md#secrets)).
+Signed at each submission of a task with a `vault` block or an `identity`
+block handed over, retries and reroutes included, since each is a new
+execution, and at each start of a service's instance, which is a workload of
+its own ([Services: Secrets](services.md#secrets)). Each identity is one
+token; the Vault login is the `vault_default` identity.
 
 | Part | Value |
 |---|---|
 | Header | `alg` `RS256`, `typ` `JWT`, `kid` the signing key's ID |
+| `iss` | The server's `oidc_issuer`; absent without one |
 | `sub` | `<namespace>:<job>:<task>` |
-| `aud` | `vault.io`, which the Vault role must bind |
+| `aud` | The identity's `aud`. For the Vault login, `vault.io` unless the task's `vault_default` or the server's `default_identity` says otherwise |
 | `iat`, `nbf` | When it was signed |
-| `exp` | 15 minutes after |
+| `exp` | The identity's `ttl` after, 15 minutes by default |
 | `vagabond_namespace`, `vagabond_job`, `vagabond_task` | The task's namespace, job and name |
 | `vagabond_execution` | The execution ID being submitted, or the ID of the service's instance being started |
 
-There is no `iss` claim, so the auth method sets no `bound_issuer`. The token
-is sent to Vault once, in the login, and is neither stored nor logged.
+Without an `iss` claim, Vault's auth method sets no `bound_issuer`. The Vault
+login's token is sent to Vault once and is neither stored nor logged. A token
+handed to a task is in its environment or a file and is scrubbed from errors,
+as a rendered template is.
 
 ```json
 {

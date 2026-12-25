@@ -293,6 +293,7 @@ func validateTask(jobName string, task *job.Task) hcl.Diagnostics {
 	diags = append(diags, validateTimeout(jobName, task)...)
 	diags = append(diags, validateRetry(jobName, task)...)
 	diags = append(diags, validateTemplates(jobName, task)...)
+	diags = append(diags, validateIdentities(jobName, task)...)
 
 	return diags
 }

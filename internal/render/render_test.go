@@ -5,8 +5,10 @@
 //
 // Templates that read nothing from Vault, rendered with no Vault at all: how
 // their lines become the environment or a file, what env reads, and that every
-// failure says where it happened without quoting what was rendered. Reading
-// Vault is tested against a real one in the integration suite.
+// failure says where it happened without quoting what was rendered. Identities
+// are signed with a keyring over the memory store and handed over as variables
+// and files. Reading Vault is tested against a real one in the integration
+// suite.
 // -------------------------------------------------------------------------------
 
 package render
@@ -15,11 +17,15 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/go-jose/go-jose/v4"
+	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/google/go-cmp/cmp"
 
 	"github.com/afreidah/vagabond/internal/identity"
 	"github.com/afreidah/vagabond/internal/job"
+	"github.com/afreidah/vagabond/internal/state/memory"
 )
 
 // -------------------------------------------------------------------------
@@ -46,7 +52,37 @@ func taskWith(login bool, texts ...string) *job.Task {
 }
 
 // workload is who a test renders for.
-var workload = identity.Claims{Namespace: "ci", Job: "build", Task: "compile", Execution: "e1"}
+var workload = identity.Workload{Namespace: "ci", Job: "build", Task: "compile", Execution: "e1"}
+
+// signing is a renderer with no Vault whose keyring has read its first key.
+func signing(t *testing.T) *Renderer {
+	t.Helper()
+
+	keys := identity.New(memory.NewSigningKeys(), "", time.Now)
+	if err := keys.Refresh(t.Context()); err != nil {
+		t.Fatalf("Refresh() = %v", err)
+	}
+
+	return New(nil, keys, nil)
+}
+
+// claims are what token says, read without checking its signature, which the
+// identity package's tests check.
+func claims(t *testing.T, token string) jwt.Claims {
+	t.Helper()
+
+	parsed, err := jwt.ParseSigned(token, []jose.SignatureAlgorithm{identity.Algorithm})
+	if err != nil {
+		t.Fatalf("ParseSigned(%q) = %v", token, err)
+	}
+
+	var out jwt.Claims
+	if err := parsed.UnsafeClaimsWithoutVerification(&out); err != nil {
+		t.Fatalf("UnsafeClaimsWithoutVerification() = %v", err)
+	}
+
+	return out
+}
 
 // environment is the environment of the task Render returned.
 func environment(t *testing.T, task *job.Task) map[string]string {
@@ -133,6 +169,71 @@ func TestRender_Env(t *testing.T) {
 
 	if b := environment(t, got)["B"]; b != "xmunchboxxx" {
 		t.Errorf("Render() B = %q, want only the metadata", b)
+	}
+}
+
+// -------------------------------------------------------------------------
+// IDENTITIES
+// -------------------------------------------------------------------------
+
+// An identity is signed for the workload with its audiences and lifetime and
+// handed over as a variable, a file, or both, after the templates, so a
+// template setting the same variable loses. One handed over nowhere is not
+// signed, and a task with identities and no templates still renders.
+func TestRender_Identities(t *testing.T) {
+	t.Parallel()
+
+	task := taskWith(false, "VAGABOND_TOKEN_aws=forged")
+	task.Identities = []job.Identity{
+		{Name: "aws", Aud: []string{"sts.amazonaws.com"}, TTL: new(job.Duration("1h")), Env: true, File: true},
+		{Name: "gcp", Aud: []string{"gcp"}, File: true},
+		{Name: job.VaultIdentity, Aud: []string{"vault.io"}},
+	}
+
+	got, err := signing(t).Render(t.Context(), workload, task)
+	if err != nil {
+		t.Fatalf("Render() = %v", err)
+	}
+
+	env := environment(t, got)
+	files := got.Files()
+
+	if len(files) != 2 || files[0].Path != "secrets/vagabond_aws.jwt" || files[1].Path != "secrets/vagabond_gcp.jwt" {
+		t.Fatalf("Render() files = %+v, want one each for aws and gcp", files)
+	}
+
+	if env["VAGABOND_TOKEN_aws"] != files[0].Content || files[0].Mode != job.IdentityMode {
+		t.Errorf("aws variable %q, file %q at %v; want the same token, at %v", env["VAGABOND_TOKEN_aws"], files[0].Content, files[0].Mode, job.IdentityMode)
+	}
+
+	if _, ok := env["VAGABOND_TOKEN_gcp"]; ok || env["VAGABOND_TOKEN_"+job.VaultIdentity] != "" {
+		t.Errorf("Render() env = %v, want no variable for an identity handed over as a file or nowhere", env)
+	}
+
+	aws := claims(t, files[0].Content)
+	if aws.Subject != "ci:build:compile" || !aws.Audience.Contains("sts.amazonaws.com") || aws.Expiry.Time().Sub(aws.IssuedAt.Time()) != time.Hour {
+		t.Errorf("aws token = %+v, want the workload's subject, its audience and an hour", aws)
+	}
+
+	if gcp := claims(t, files[1].Content); gcp.Expiry.Time().Sub(gcp.IssuedAt.Time()) != job.DefaultIdentityTTL {
+		t.Errorf("gcp token lives %s, want the default %s", gcp.Expiry.Time().Sub(gcp.IssuedAt.Time()), job.DefaultIdentityTTL)
+	}
+
+	only := &job.Task{Identities: task.Identities[:1]}
+	if got, err := signing(t).Render(t.Context(), workload, only); err != nil || environment(t, got)["VAGABOND_TOKEN_aws"] == "" {
+		t.Errorf("Render() of identities alone = %v, want the token", err)
+	}
+}
+
+// A keyring that has read no key yet fails the render.
+func TestRender_IdentityWithoutAKey(t *testing.T) {
+	t.Parallel()
+
+	r := New(nil, identity.New(memory.NewSigningKeys(), "", time.Now), nil)
+	task := &job.Task{Identities: []job.Identity{{Name: "aws", Aud: []string{"sts.amazonaws.com"}, Env: true}}}
+
+	if _, err := r.Render(t.Context(), workload, task); !errors.Is(err, identity.ErrNoKey) {
+		t.Errorf("Render() = %v, want ErrNoKey", err)
 	}
 }
 

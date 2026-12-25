@@ -6,9 +6,10 @@
 // Author: Alex Freidah
 //
 // A real Vault in dev mode, its JWT auth method trusting the keyring's key: a
-// task logs in with its signed identity, reads the secret its policy allows,
-// is refused one it does not without the refusal quoting anything, and its
-// token is revoked when the render ends.
+// task logs in with its signed identity, the server's default or its own
+// vault_default, reads the secret its policy allows, is refused one it does
+// not without the refusal quoting anything, and its token is revoked when the
+// render ends.
 // -------------------------------------------------------------------------------
 
 package render
@@ -118,7 +119,7 @@ func configured(t *testing.T) (*Renderer, *api.Client) {
 
 	address, root := startVault(t)
 
-	keys := identity.New(memory.NewSigningKeys(), time.Now)
+	keys := identity.New(memory.NewSigningKeys(), "", time.Now)
 	if err := keys.Refresh(t.Context()); err != nil {
 		t.Fatalf("Refresh() = %v", err)
 	}
@@ -134,7 +135,7 @@ func configured(t *testing.T) (*Renderer, *api.Client) {
 	})
 	write(t, root, "auth/"+config.DefaultVaultAuthPath+"/role/vagabond-workloads", map[string]any{
 		"role_type":       "jwt",
-		"bound_audiences": []string{identity.Audience},
+		"bound_audiences": []string{config.DefaultVaultAudience},
 		"user_claim":      "sub",
 		"token_policies":  []string{"ci-build"},
 		"token_ttl":       "5m",
@@ -228,7 +229,7 @@ func TestRender_MissingKeyFails(t *testing.T) {
 func TestRender_UntrustedIdentity(t *testing.T) {
 	r, _ := configured(t)
 
-	stranger := identity.New(memory.NewSigningKeys(), time.Now)
+	stranger := identity.New(memory.NewSigningKeys(), "", time.Now)
 	if err := stranger.Refresh(t.Context()); err != nil {
 		t.Fatalf("Refresh() = %v", err)
 	}
@@ -237,5 +238,30 @@ func TestRender_UntrustedIdentity(t *testing.T) {
 
 	if _, err := r.Render(t.Context(), workload, taskWith(true, "A=1")); err == nil || !strings.Contains(err.Error(), "logging in at auth/") {
 		t.Errorf("Render() = %v, want the login refused", err)
+	}
+}
+
+// A task's own vault_default replaces the server's default for the login: one
+// for an audience the role binds logs in and is handed to the task too, and
+// one for any other audience is refused.
+func TestRender_TaskVaultIdentity(t *testing.T) {
+	r, _ := configured(t)
+
+	task := taskWith(true, `{{ with secret "`+registry+`" }}REGISTRY_TOKEN={{ .Data.data.token }}{{ end }}`)
+	task.Identities = []job.Identity{{Name: job.VaultIdentity, Aud: []string{config.DefaultVaultAudience}, Env: true}}
+
+	got, err := r.Render(t.Context(), workload, task)
+	if err != nil {
+		t.Fatalf("Render() = %v", err)
+	}
+
+	if env := environment(t, got); env["REGISTRY_TOKEN"] != "s3cret" || env["VAGABOND_TOKEN_"+job.VaultIdentity] == "" {
+		t.Errorf("Render() env = %v, want the secret and the identity's token", env)
+	}
+
+	task.Identities[0].Aud = []string{"elsewhere"}
+
+	if _, err := r.Render(t.Context(), workload, task); err == nil || !strings.Contains(err.Error(), "logging in at auth/") {
+		t.Errorf("Render() with an audience the role does not bind = %v, want the login refused", err)
 	}
 }

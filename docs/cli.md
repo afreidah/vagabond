@@ -1510,8 +1510,8 @@ and [deployment](deployment.md).
 
 - The API is served over TLS when the `tls` block names a certificate and key.
   When it also names a `ca`, every route but `/v1/health`, `/v1/health/live`
-  and `/.well-known/jwks.json` requires a client certificate. `token` blocks
-  require an API token on every route but those three.
+  and the `/.well-known` routes requires a client certificate. `token` blocks
+  require an API token on every route but those.
 - An `agent_bind` beyond loopback requires an `agent_tls` block, so every
   agent presents a certificate, and a `peer_bind` beyond loopback requires a
   `peer_tls` block.
@@ -1519,9 +1519,12 @@ and [deployment](deployment.md).
   with them ([Multiple servers](deployment.md#multiple-servers)).
 - With a [`vault` block](configuration.md#vault-block), tasks with a `vault`
   block log in to Vault at submit with an identity the server signs, and read
-  secrets into their environment through their templates. The signing keys are
-  kept in the store, rotated every 30 days, and published at
-  `/.well-known/jwks.json`.
+  secrets into their environment through their templates.
+- Every server signs identities, for Vault logins and for tasks'
+  [`identity` blocks](job-specification.md#identity-block). The signing keys
+  are kept in the store, rotated every 30 days, and published at
+  `/.well-known/jwks.json`; with `oidc_issuer`, discovery is answered at
+  `/.well-known/openid-configuration`.
 - With a `proxy` block, requests for [services](services.md) are taken on
   their own listener, over TLS when its `tls` block names a certificate and
   key. Without one, services are still deployed but nothing answers at their
@@ -1567,8 +1570,8 @@ does not fall through to the search path.
 5. Load the `tls` files, warning when `bind` is beyond loopback and the API
    checks neither tokens nor client certificates. Listen for agents, with a
    `proxy` block for services' requests, and on `bind`.
-6. Read which providers are disabled and, with a `vault` block, read the
-   signing keys, making the first when the store has none; claim dispatches
+6. Read which providers are disabled and read the signing keys, making the
+   first when the store has none; claim dispatches
    whose lease lapsed and reap stale reservations. Then serve the API. The
    proxy serves once it has built its routes, and the first deploy pass runs
    at once, beside serving.

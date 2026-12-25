@@ -243,7 +243,8 @@ func memoryStores() *Stores {
 	mem := memory.NewStores()
 
 	return &Stores{
-		Executions: mem.Executions, Jobs: mem.Jobs, Disabled: mem.Disabled, Deployments: mem.Deployments, Events: mem.Events,
+		Executions: mem.Executions, Jobs: mem.Jobs, Disabled: mem.Disabled, Deployments: mem.Deployments,
+		Events: mem.Events, SigningKeys: mem.SigningKeys,
 	}
 }
 

@@ -162,7 +162,7 @@ these, which earlier versions wrote:
 capabilities`, `refreshing quota usage`, `reading disabled providers and nodes`,
 `resolving abandoned quota reservations`, `claiming abandoned dispatches`,
 `collecting old executions`, `launching periodic jobs`, `deploying services`,
-with a `vault` block `reading and rotating the signing keys`, with a `proxy`
+`reading and rotating the signing keys`, with a `proxy`
 block `refreshing service routes`, or, on `SIGHUP`, `reloading the TLS
 certificates` ([Background services](background-services.md)).
 

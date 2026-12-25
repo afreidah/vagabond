@@ -87,7 +87,9 @@ var features = []struct {
 	{
 		plugin.FeatureFiles,
 		func(req *Request) bool { return req.Task.WritesFiles() },
-		func(*Request) string { return "The task's templates write files, and this provider places none." },
+		func(*Request) string {
+			return "The task's templates or identities write files, and this provider places none."
+		},
 	},
 	{
 		plugin.FeatureServices,

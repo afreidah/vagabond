@@ -373,12 +373,16 @@ task "web" {
    ([Workload identity](architecture.md#workload-identity)), and logs in to
    Vault with it.
 2. The templates render, and the Vault token is revoked.
-3. The instance starts with the rendered variables and files, as a batch
+3. A token is signed for each [`identity` block](job-specification.md#identity-block)
+   handed over, naming the instance too.
+4. The instance starts with the rendered variables and files, as a batch
    task's submission does
    ([Dispatch: Templates and Vault](dispatch.md#templates-and-vault)).
 
 - Each instance renders again, so a secret changed in Vault reaches the next
   instance, not the ones running.
+- Identity tokens are signed once, at the instance's start, and not renewed:
+  an instance running longer than an identity's `ttl` holds an expired token.
 - A render that fails fails that start before anything is reserved on a node,
   and the request goes to the next provider. The server logs
   `a provider failed to answer for a service` with the render's error, which
@@ -387,7 +391,8 @@ task "web" {
   is logged.
 - Admission applies as for a batch task: a provider without `vault = true` is
   rejected with `vault-unsupported`, and one that places no files, for a
-  `destination` template, with `files-unsupported`.
+  `destination` template or an identity with `file = true`, with
+  `files-unsupported`.
 
 ## Metering
 

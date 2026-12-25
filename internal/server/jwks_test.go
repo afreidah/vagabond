@@ -1,11 +1,11 @@
 // -------------------------------------------------------------------------------
-// Signing Keys Route Tests
+// Signing Keys and Discovery Route Tests
 //
 // Author: Alex Freidah
 //
-// The public keys are served with no token and no certificate, as Vault asks
-// for them, and only by a server that signs identities, once it has read its
-// keys, which it does before serving.
+// The public keys and discovery are served with no token and no certificate,
+// as whoever trusts the tokens asks for them. Every server has keys, read
+// before it serves; discovery answers only on a server with an issuer.
 // -------------------------------------------------------------------------------
 
 package server
@@ -19,8 +19,6 @@ import (
 
 	"github.com/go-jose/go-jose/v4"
 
-	"github.com/afreidah/vagabond/internal/identity"
-	"github.com/afreidah/vagabond/internal/state/memory"
 	"github.com/afreidah/vagabond/internal/testkit"
 )
 
@@ -28,93 +26,103 @@ import (
 // FIXTURES
 // -------------------------------------------------------------------------
 
-// keyring is a keyring over an empty memory store, refreshed when read is set.
-func keyring(t *testing.T, read bool) *identity.Keyring {
+// issuer is the issuer a test's server names.
+const issuer = "https://vagabond.example.com"
+
+// keyed is the URL of a server built with opts that has read its keys, its
+// routes wrapped in wrap.
+func keyed(t *testing.T, wrap func(http.Handler) http.Handler, opts ...Option) string {
 	t.Helper()
 
-	k := identity.New(memory.NewSigningKeys(), time.Now)
+	reg, led := fixtures(t)
+	s := New(reg, led, memoryStores(), nil, opts...)
 
-	if read {
-		if err := k.Refresh(t.Context()); err != nil {
-			t.Fatalf("Refresh() = %v", err)
-		}
+	if err := s.keys.Refresh(t.Context()); err != nil {
+		t.Fatalf("Refresh() = %v", err)
 	}
 
-	return k
+	srv := httptest.NewServer(wrap(s.Handler()))
+	t.Cleanup(srv.Close)
+
+	return srv.URL
 }
 
-// fetchKeys requests the signing keys with no token, returning the status and
-// the decoded set.
-func fetchKeys(t *testing.T, url string) (int, jose.JSONWebKeySet) {
+// unwrapped serves a handler as it is.
+func unwrapped(h http.Handler) http.Handler { return h }
+
+// fetch requests path with no token, decoding a 200's body into out, and
+// returns the status.
+func fetch(t *testing.T, url, path string, out any) int {
 	t.Helper()
 
-	resp, err := get(t, url+jwksPath)
+	resp, err := get(t, url+path)
 	if err != nil {
-		t.Fatalf("GET %s = %v", jwksPath, err)
+		t.Fatalf("GET %s = %v", path, err)
 	}
 
 	defer func() { _ = resp.Body.Close() }()
 
-	var set jose.JSONWebKeySet
 	if resp.StatusCode == http.StatusOK {
-		if err := json.NewDecoder(resp.Body).Decode(&set); err != nil {
-			t.Fatalf("decoding the key set: %v", err)
+		if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+			t.Fatalf("decoding %s: %v", path, err)
 		}
 	}
 
-	return resp.StatusCode, set
+	return resp.StatusCode
 }
 
 // -------------------------------------------------------------------------
-// THE ROUTE
+// THE ROUTES
 // -------------------------------------------------------------------------
 
-// A server with a keyring serves its public keys without a token, even when
-// every other route needs one.
+// A server serves its public keys without a token, even when every other
+// route needs one, and answers that it cannot yet before its first read.
 func TestJWKS_ServesTheKeys(t *testing.T) {
-	h := loggedHarness(t, nil, WithVault(nil, keyring(t, true)),
-		WithTokens(Token{Name: "ci", Secret: "0123456789abcdef", Management: true}))
+	url := keyed(t, unwrapped, WithTokens(Token{Name: "ci", Secret: "0123456789abcdef", Management: true}))
 
-	status, set := fetchKeys(t, h.url)
-	if status != http.StatusOK || len(set.Keys) != 1 || set.Keys[0].KeyID == "" || !set.Keys[0].IsPublic() {
+	var set jose.JSONWebKeySet
+	if status := fetch(t, url, jwksPath, &set); status != http.StatusOK || len(set.Keys) != 1 || set.Keys[0].KeyID == "" || !set.Keys[0].IsPublic() {
 		t.Errorf("GET %s = %d %+v, want one public key with an ID", jwksPath, status, set)
 	}
-}
 
-// A server without Vault has no keys to serve, and one with a keyring not yet
-// read answers that it cannot yet.
-func TestJWKS_NoKeys(t *testing.T) {
-	if status, _ := fetchKeys(t, newHarness(t).url); status != http.StatusNotFound {
-		t.Errorf("without a keyring: %d, want 404", status)
-	}
-
-	if status, _ := fetchKeys(t, loggedHarness(t, nil, WithVault(nil, keyring(t, false))).url); status != http.StatusServiceUnavailable {
+	if status := fetch(t, newHarness(t).url, jwksPath, &set); status != http.StatusServiceUnavailable {
 		t.Errorf("before the first read: %d, want 503", status)
 	}
 }
 
-// With client certificates required, the keys are served without one, as
-// health is, and every other route still refuses.
+// A server with an issuer answers discovery without a token, pointing at its
+// keys under the issuer; one without is a 404.
+func TestDiscovery(t *testing.T) {
+	url := keyed(t, unwrapped, WithIssuer(issuer), WithTokens(Token{Name: "ci", Secret: "0123456789abcdef", Management: true}))
+
+	var doc discoveryDocument
+	if status := fetch(t, url, discoveryPath, &doc); status != http.StatusOK || doc.Issuer != issuer || doc.JWKSURI != issuer+jwksPath {
+		t.Errorf("GET %s = %d %+v, want the issuer and its keys", discoveryPath, status, doc)
+	}
+
+	if len(doc.Algorithms) != 1 || doc.Algorithms[0] != "RS256" || len(doc.SubjectTypes) != 1 || len(doc.ResponseTypes) != 1 {
+		t.Errorf("discovery = %+v, want RS256, one subject type and one response type", doc)
+	}
+
+	if status := fetch(t, newHarness(t).url, discoveryPath, &doc); status != http.StatusNotFound {
+		t.Errorf("without an issuer: %d, want 404", status)
+	}
+}
+
+// With client certificates required, the keys and discovery are served without
+// one, as health is, and every other route still refuses.
 func TestRequireCertificate_LeavesTheKeysOpen(t *testing.T) {
-	reg, led := fixtures(t)
-	s := New(reg, led, memoryStores(), nil, WithVault(nil, keyring(t, true)))
+	url := keyed(t, requireCertificate, WithIssuer(issuer))
 
-	srv := httptest.NewServer(requireCertificate(s.routes()))
-	t.Cleanup(srv.Close)
-
-	if status, _ := fetchKeys(t, srv.URL); status != http.StatusOK {
-		t.Errorf("keys without a certificate: %d, want 200", status)
+	var out any
+	for _, path := range []string{jwksPath, discoveryPath} {
+		if status := fetch(t, url, path, &out); status != http.StatusOK {
+			t.Errorf("%s without a certificate: %d, want 200", path, status)
+		}
 	}
 
-	resp, err := get(t, srv.URL+"/v1/providers")
-	if err != nil {
-		t.Fatalf("GET /v1/providers = %v", err)
-	}
-
-	_ = resp.Body.Close()
-
-	if resp.StatusCode != http.StatusUnauthorized {
-		t.Errorf("providers without a certificate: %d, want 401", resp.StatusCode)
+	if status := fetch(t, url, "/v1/providers", &out); status != http.StatusUnauthorized {
+		t.Errorf("providers without a certificate: %d, want 401", status)
 	}
 }
 
@@ -126,10 +134,9 @@ func TestRequireCertificate_LeavesTheKeysOpen(t *testing.T) {
 // is answered.
 func TestServe_ReadsTheKeysFirst(t *testing.T) {
 	listener := testkit.Loopback(t)
-	keys := keyring(t, false)
 
 	reg, led := fixtures(t)
-	srv := New(reg, led, memoryStores(), nil, WithVault(nil, keys))
+	srv := New(reg, led, memoryStores(), nil)
 
 	done := make(chan error, 1)
 
@@ -145,7 +152,8 @@ func TestServe_ReadsTheKeysFirst(t *testing.T) {
 		return err == nil
 	})
 
-	if status, _ := fetchKeys(t, url); status != http.StatusOK {
+	var set jose.JSONWebKeySet
+	if status := fetch(t, url, jwksPath, &set); status != http.StatusOK {
 		t.Errorf("the first request for the keys: %d, want 200", status)
 	}
 }

@@ -148,10 +148,11 @@ by the server, in the runner's submit step, before the provider's `Submit`.
 No provider, agent or platform talks to Vault. A service's instances render
 the same way, once per instance ([Services: Secrets](services.md#secrets)).
 
-For each submission of a task with templates:
+For each submission of a task with templates or
+[identities](job-specification.md#identity-block) handed over:
 
-1. With a [`vault` block](job-specification.md#vault-block): sign an identity
-   token for the execution
+1. With a [`vault` block](job-specification.md#vault-block) and templates:
+   sign an identity token for the execution
    ([Workload identity](architecture.md#workload-identity)) and log in with it
    at `auth/<auth_path>/login`, as the task's `role`, else the server's, else
    the auth method's `default_role`.
@@ -160,7 +161,9 @@ For each submission of a task with templates:
    template rendered. An `env` template's output is read as `KEY=value`
    lines; a file template's is kept whole.
 3. Revoke the Vault token, whether the render succeeded or not.
-4. Hand the provider a copy of the task whose environment has the rendered
+4. Sign a token for each identity with `env` or `file`, naming the execution,
+   into `VAGABOND_TOKEN_<name>` or `secrets/vagabond_<name>.jwt`.
+5. Hand the provider a copy of the task whose environment has the rendered
    values over its `env` block and `VAGABOND_META_<KEY>` variables, and which
    carries the rendered files.
 
