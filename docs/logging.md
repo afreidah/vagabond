@@ -67,7 +67,7 @@ Every line carries `component`, the part of Vagabond that wrote it:
 | `server` | The API, upkeep tasks, periodic launches, service deployments, and each dispatch starting, resuming and finishing | `internal/server` |
 | `proxy` | Providers that failed to answer a request for a service | `internal/proxy` |
 | `dispatch` | Store writes retried, output capture, provider releases, abandoned dispatches | `internal/dispatch` |
-| `render` | A task's Vault token that could not be revoked after its templates rendered | `internal/render` |
+| `render` | A task's Vault token that could not be revoked after its secrets and templates rendered | `internal/render` |
 | `submission` | What each job plugin described, jobs a plugin refused, and plugins skipped | `internal/submission` |
 | `nodes` | Agent connections to the server: serving, registering, disconnecting; and connections between joined servers | `internal/nodes` |
 | `agent` | The agent's node, its connection to the server, and the service instances it stops; every line also carries `node` and `server_addr` | `internal/agent` |

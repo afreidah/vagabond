@@ -43,7 +43,8 @@ Interactive version, with notes on each component:
   ([Service proxy](api.md#service-proxy)).
 - Server to cloud providers: each provider's own SDK, only inside its plugin.
 - Server to Vault, with a `vault` block: `hashicorp/vault/api`, to log a task
-  in, read its secrets and revoke its token at submit. Vault, and whatever
+  in, read its secrets and revoke its token at submit, unless a read took out
+  a lease. Vault, and whatever
   else trusts the tokens, to server: `GET /.well-known/jwks.json`, the keys it
   verifies task identities against, and with an `oidc_issuer`
   `GET /.well-known/openid-configuration`
@@ -131,7 +132,7 @@ Every package under `internal/`. `cmd/vagabond` only calls `cli.Run`.
 | `hclx` | What every HCL decoder reports problems with: an error found once a file decoded, and the values a field accepts |
 | `identity` | Workload identity: the signing keys, read from the store and rotated on a schedule, the tokens signed for a task at submit, and the key set whatever trusts them verifies them against |
 | `integration` | End-to-end tests: a real server on Postgres with fake providers (build tag `integration`) |
-| `job` | The provider-independent workload model: tasks, drivers, resources, routing, the `vault`, `template`, `identity` and `service` blocks, and the task's environment |
+| `job` | The provider-independent workload model: tasks, drivers, resources, routing, the `vault`, `secret`, `template`, `identity` and `service` blocks, and the task's environment |
 | `jobs` | Registered jobs and versions, and the shared loading for run, register and dispatch |
 | `jobspec` | Parses `.vagabond.hcl` files, substitutes metadata, validates |
 | `ledger` | Quota reservations and settlement over a store, and the usage snapshot admission reads |
@@ -152,7 +153,7 @@ Every package under `internal/`. `cmd/vagabond` only calls `cli.Run`.
 | `ptr` | Helpers for reading optional specification fields |
 | `quota` | Pool budgets, meters and periods, and arithmetic over usage |
 | `registry` | Builds providers from configuration and holds their capability snapshots, adding the Vault feature to a provider with `vault = true` and to each of its nodes; resolves a provider's credential again after a 401 or 403 |
-| `render` | Renders a task's templates at submit, into its environment or its files, logging in to Vault for a task with a `vault` block and revoking the login after; every error rebuilt so it quotes no value |
+| `render` | Fetches a task's secrets, renders its templates into its environment or its files, and signs its identities at submit, logging in to Vault for a task with a `vault` block and revoking the login after unless a read took out a lease; every error rebuilt so it quotes no value |
 | `rest` | The one JSON-over-HTTP request path, for the API client, Cloud Run, Cloud Build, Code Engine and IBM IAM: a refusal kept with its status and body for the caller to classify, told apart from no answer; the check that an address is an `http` or `https` URL |
 | `scheduler` | Admission and ranking |
 | `server` | HTTP routes, followed output read from the store, agent connections, dispatches in the background, the deployer, the proxy's listener and route refresh, upkeep timers, lifecycle |

@@ -259,8 +259,9 @@ kind of certificate to its own listener. The server does not check this.
 ## Reading secrets from Vault
 
 A task with a [`vault` block](job-specification.md#vault-block) reads secrets
-through its [templates](job-specification.md#template-block). At each
-submission the server:
+through its [`secret` blocks](job-specification.md#secret-block) and
+[templates](job-specification.md#template-block). At each submission the
+server:
 
 1. Signs the execution an RS256 token: `sub` `<namespace>:<job>:<task>`,
    `vagabond_namespace`, `vagabond_job`, `vagabond_task` and
@@ -273,8 +274,9 @@ submission the server:
    `/.well-known/jwks.json`, checks the role's audience, copies the mapped
    claims into the login's alias metadata, and issues a token with the
    role's policies.
-3. Renders the templates as that token, revokes it, and submits the task with
-   the values in its environment and its files
+3. Fetches the secrets and renders the templates as that token, revokes it
+   unless a read took out a lease, and submits the task with the values in
+   its config, its environment and its files
    ([Dispatch: Templates and Vault](dispatch.md#templates-and-vault)).
 
 The setup below gives every job read access to
@@ -305,7 +307,9 @@ vault write auth/jwt-vagabond/config \
 - `jwks_url` may name any server sharing the store: each publishes every key,
   once it has read it. The route needs no token, and no client certificate
   when the `tls` block names a `ca`.
-- Leave `bound_issuer` unset. The tokens carry no `iss` claim.
+- Leave `bound_issuer` unset unless the server sets
+  [`oidc_issuer`](configuration.md#server-block): only then do the tokens
+  carry an `iss` claim, and it is that value.
 - `default_role` set here is the role a login naming none uses, when neither
   the task nor the server's `vault` block names one.
 
@@ -355,7 +359,7 @@ EOF
 | `bound_audiences` | Vault requires it for a token with an `aud` claim, and it must match: `vault.io` |
 | `user_claim = "sub"` | Names each login's entity alias `<namespace>:<job>:<task>` |
 | `claim_mappings` | Copies the namespace and job into the alias metadata the policy reads. A login whose token lacks a mapped claim fails; Vagabond's carry both |
-| `token_ttl`, `token_max_ttl` | How long a token whose revoke failed keeps reading |
+| `token_ttl`, `token_max_ttl` | How long a token whose revoke failed keeps reading, and how long a dynamic secret a task reads lasts, so it must cover the run |
 | `token_type` unset | Vault's default, `service`. A batch token cannot be revoked, so every render would log a failed revoke |
 
 Store a secret for the job `build` in the namespace `ci`:
@@ -396,14 +400,18 @@ job "build" {
 
     vault {}
 
-    template {
-      data = <<-EOT
-        {{ with secret "secret/data/vagabond-jobs/ci/build/registry" }}
-        REGISTRY_USER={{ .Data.data.username }}
-        REGISTRY_TOKEN={{ .Data.data.token }}
-        {{ end }}
-      EOT
-      env  = true
+    secret "registry" {
+      provider = "vault"
+      path     = "secret/vagabond-jobs/ci/build/registry"
+
+      config {
+        engine = "kv_v2"
+      }
+    }
+
+    env {
+      REGISTRY_USER  = "${secret.registry.username}"
+      REGISTRY_TOKEN = "${secret.registry.token}"
     }
   }
 }
@@ -430,6 +438,10 @@ refused with Vault's 403, and the run fails without rerouting
 - **Revocation is logged.** A token whose revoke failed is logged at warn,
   `revoking a task's Vault token failed; it lasts until it expires`, and
   reads until its `token_ttl`.
+- **Dynamic secrets last the token's TTL.** A token whose read took out a
+  lease is left unrevoked, and Vault ends it and its leases at `token_ttl`,
+  so a role for jobs reading database or cloud credentials needs one longer
+  than their runs.
 - **What a task prints is its output.** A task that echoes a secret has it
   stored with its output and shown by `execution logs`.
 
@@ -472,7 +484,7 @@ configured providers, not with registered jobs.
 | Settle and release | Ended execution | A reservation lookup and a settle; one provider `Release`, retried from 250ms doubling to 10s while it fails |
 | Garbage collection | Server | One transaction every hour: a `DELETE` of output past `log_retention`, one of dispatches done past `execution_retention` with their executions and output, and one of events past `event_retention` |
 | Signing key read | Server | One read of `signing_keys` every 10 minutes; an insert every 30 days, a delete a day after |
-| Template rendering | Submission of a task with templates or identities | One RSA signature per identity handed over. With a `vault` block: one more, then a Vault login, one read per `secret` call and a revoke, each with a 30s timeout |
+| Template rendering | Submission of a task with secrets, templates or identities | One RSA signature per identity handed over. With a `vault` block: one more, then a Vault login, one read per `secret` block and `secret` call, and a revoke unless a read took out a lease, each with a 30s timeout |
 | Output follow | Followed request | One execution read and one output read per second, from the store |
 | Event stream | Open `event stream` | One transaction reading `event_head` and up to 1000 `events` rows each time an event it picks is saved on any joined server, and every 10 seconds otherwise |
 | Event writes | Each change of a job, dispatch, execution or deployment | An update of the one `event_head` row and an `INSERT` per event, in the change's transaction. Every such transaction updates that row, so they commit one at a time; contention shows as waits and `40001` retries |

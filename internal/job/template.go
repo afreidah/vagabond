@@ -20,6 +20,8 @@ import (
 	"strings"
 	"text/template"
 
+	"github.com/zclconf/go-cty/cty"
+
 	"github.com/afreidah/vagabond/internal/ptr"
 )
 
@@ -63,11 +65,13 @@ type Template struct {
 	Perms       *string `hcl:"perms,optional" json:"perms,omitempty"`
 }
 
-// Rendered is what was rendered for one submission of a task: the environment
-// variables its templates and identities set, and the files they wrote.
+// Rendered is what was fetched and rendered for one submission of a task: its
+// secrets by name, the environment variables its templates and identities set,
+// and the files they wrote.
 type Rendered struct {
-	Env   map[string]string
-	Files []RenderedFile
+	Secrets map[string]cty.Value
+	Env     map[string]string
+	Files   []RenderedFile
 }
 
 // RenderedFile is one template's or identity's file: its path under the task

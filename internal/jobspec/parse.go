@@ -126,8 +126,9 @@ func sourceName(cfg Config) string {
 // -------------------------------------------------------------------------
 
 // bindTasks gives every task what its undecoded blocks are evaluated against,
-// its metadata, the job's meta block overridden by what was supplied, and
-// which of its keys are secret.
+// with its secrets standing as their own references, its metadata, the job's
+// meta block overridden by what was supplied, and which of its keys are
+// secret.
 func bindTasks(file *job.File, ctx *hcl.EvalContext, meta map[string]string) hcl.Diagnostics {
 	var diags hcl.Diagnostics
 
@@ -140,11 +141,17 @@ func bindTasks(file *job.File, ctx *hcl.EvalContext, meta map[string]string) hcl
 		}
 
 		for k := range j.Tasks {
-			j.Tasks[k].Vars = ctx
-			j.Tasks[k].Meta = meta
-			j.Tasks[k].SecretMeta = secret
+			task := &j.Tasks[k]
 
-			diags = append(diags, checkReferences(&j.Tasks[k])...)
+			task.Vars = ctx
+			if len(task.Secrets) > 0 {
+				task.Vars = job.SecretContext(ctx, secretReferences(task))
+			}
+
+			task.Meta = meta
+			task.SecretMeta = secret
+
+			diags = append(diags, task.CheckReferences()...)
 		}
 	}
 
@@ -169,30 +176,6 @@ func metaCollisions(jobName string, meta map[string]string) hcl.Diagnostics {
 		}
 
 		seen[name] = key
-	}
-
-	return diags
-}
-
-// checkReferences evaluates a task's config and env attributes against Vars, so
-// a misspelled ${meta.key} fails at parse rather than when a provider reads it.
-func checkReferences(task *job.Task) hcl.Diagnostics {
-	var diags hcl.Diagnostics
-
-	if block := task.Config; block != nil && block.Body != nil {
-		// Nested config blocks are reported by checkConfigBlocks.
-		if attrs, attrDiags := block.Body.JustAttributes(); !attrDiags.HasErrors() {
-			for _, attr := range attrs {
-				if _, valueDiags := attr.Expr.Value(task.Vars); valueDiags.HasErrors() {
-					diags = append(diags, valueDiags...)
-				}
-			}
-		}
-	}
-
-	// Read as providers read it, so a non-string value fails here, not at run
-	if _, envDiags := task.Env.Attributes(task.Vars); envDiags.HasErrors() {
-		diags = append(diags, envDiags...)
 	}
 
 	return diags

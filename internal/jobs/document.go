@@ -5,15 +5,18 @@
 //
 // A loaded job as JSON, the form a program outside Vagabond reads and changes.
 // Keys are the job file's own names and values are evaluated, with metadata
-// filled in. A changed document goes back by being written out as a job file
-// and loaded as one, so it passes every check a job file does.
+// filled in and each secret standing as its own ${secret...} reference. A
+// changed document goes back by being written out as a job file and loaded as
+// one, so it passes every check a job file does.
 // -------------------------------------------------------------------------------
 
 package jobs
 
 import (
+	"bytes"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 
 	"github.com/hashicorp/hcl/v2"
@@ -186,8 +189,23 @@ func appendAttributes[V any](
 			continue
 		}
 
-		raw.SetAttributeValue(name, value(attrs[name]))
+		raw.SetAttributeRaw(name, referencing(value(attrs[name])))
 	}
 
 	return diags
+}
+
+// escapedSecret is a ${secret...} reference as hclwrite writes it inside a
+// quoted string: escaped, so it would read back as text.
+var escapedSecret = regexp.MustCompile(`\$\$\{` + job.SecretVar + `\.[^}]*\}`)
+
+// referencing writes v as HCL with each ${secret...} reference in it read back
+// as a reference, since a document holds a secret as its own reference until
+// a submit fetches it.
+func referencing(v cty.Value) hclwrite.Tokens {
+	src := escapedSecret.ReplaceAllFunc(hclwrite.TokensForValue(v).Bytes(), func(ref []byte) []byte {
+		return bytes.ReplaceAll(ref[1:], []byte(`\"`), []byte(`"`))
+	})
+
+	return hclwrite.Tokens{{Type: hclsyntax.TokenIdent, Bytes: src}}
 }

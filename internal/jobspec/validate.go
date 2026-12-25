@@ -14,6 +14,7 @@ package jobspec
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"text/template"
 	"time"
@@ -294,6 +295,7 @@ func validateTask(jobName string, task *job.Task) hcl.Diagnostics {
 	diags = append(diags, validateRetry(jobName, task)...)
 	diags = append(diags, validateTemplates(jobName, task)...)
 	diags = append(diags, validateIdentities(jobName, task)...)
+	diags = append(diags, validateSecrets(jobName, task)...)
 
 	return diags
 }
@@ -445,6 +447,13 @@ func validateConfig(jobName string, task *job.Task) hcl.Diagnostics {
 	attr, ok := attrs[job.ConfigImage]
 	if !ok {
 		return missing
+	}
+
+	// Admission reads the image to pick providers, before any submit fetches a secret
+	if slices.ContainsFunc(attr.Expr.Variables(), func(ref hcl.Traversal) bool { return ref.RootName() == job.SecretVar }) {
+		return hcl.Diagnostics{taskError(jobName, task, "Secret in image",
+			"The image reads a secret, but providers are chosen by the image before any secret is fetched. "+
+				"Name the image without one.")}
 	}
 
 	// Metadata stands as its own reference until dispatch, so only a whole image can be read here.

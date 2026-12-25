@@ -143,29 +143,35 @@ the execution through five steps, each leaving a mark on the record:
 
 ## Templates and Vault
 
-A task's [`template` blocks](job-specification.md#template-block) are rendered
-by the server, in the runner's submit step, before the provider's `Submit`.
-No provider, agent or platform talks to Vault. A service's instances render
-the same way, once per instance ([Services: Secrets](services.md#secrets)).
+A task's [`secret` blocks](job-specification.md#secret-block) are fetched and
+its [`template` blocks](job-specification.md#template-block) rendered by the
+server, in the runner's submit step, before the provider's `Submit`. No
+provider, agent or platform talks to Vault. A service's instances render the
+same way, once per instance ([Services: Secrets](services.md#secrets)).
 
-For each submission of a task with templates or
+For each submission of a task with secrets, templates or
 [identities](job-specification.md#identity-block) handed over:
 
-1. With a [`vault` block](job-specification.md#vault-block) and templates:
-   sign an identity token for the execution
+1. With a [`vault` block](job-specification.md#vault-block) and secrets or
+   templates: sign an identity token for the execution
    ([Workload identity](architecture.md#workload-identity)) and log in with it
    at `auth/<auth_path>/login`, as the task's `role`, else the server's, else
    the auth method's `default_role`.
-2. Render each template in declaration order, `secret` reading Vault as that
-   login and `env` reading the task's environment as it stood before any
-   template rendered. An `env` template's output is read as `KEY=value`
-   lines; a file template's is kept whole.
-3. Revoke the Vault token, whether the render succeeded or not.
-4. Sign a token for each identity with `env` or `file`, naming the execution,
+2. Fetch each secret in declaration order as that login, then evaluate the
+   task's `config` and `env` with the values, so a key a secret lacks fails
+   here.
+3. Render each template in declaration order, `secret` reading Vault as that
+   login and `env` reading the task's environment, secrets filled in, as it
+   stood before any template rendered. An `env` template's output is read as
+   `KEY=value` lines; a file template's is kept whole.
+4. Revoke the Vault token, whether the render succeeded or not, unless a read
+   took out a lease ([Revoking the Vault token](#revoking-the-vault-token)).
+5. Sign a token for each identity with `env` or `file`, naming the execution,
    into `VAGABOND_TOKEN_<name>` or `secrets/vagabond_<name>.jwt`.
-5. Hand the provider a copy of the task whose environment has the rendered
-   values over its `env` block and `VAGABOND_META_<KEY>` variables, and which
-   carries the rendered files.
+6. Hand the provider a copy of the task whose `config` and `env` read the
+   fetched secrets, whose environment has the rendered values over its `env`
+   block and `VAGABOND_META_<KEY>` variables, and which carries the rendered
+   files.
 
 - Rendering happens once per submission, outside the
   [credential retry](#failure-classes-and-rerouting): a `Submit` made again on
@@ -179,8 +185,8 @@ For each submission of a task with templates or
   them ([Provider errors](#provider-errors)). What the task prints is its
   [output](#output), stored and shown as any other.
 - A task with templates and no `vault` block renders without a login; a
-  `secret` call in it is refused when the job is validated. A task without
-  templates renders nothing.
+  `secret` call or block in it is refused when the job is validated. A task
+  without secrets, templates or identities handed over renders nothing.
 - `job plan` renders nothing, and a [restored](#resuming) runner never submits
   again, so it renders nothing either.
 
@@ -192,13 +198,17 @@ collect; its reservation is dropped; and the task stops without rerouting,
 since every provider would render the same way. A Vault that is down or
 refuses the login fails the run: it does not move to another provider.
 
-Errors name the template, its line, the Vault path or login and Vault's
-status, and never a rendered value. `n` is the template's number, from 1:
+Errors name the secret or the template and its line, the Vault path or login
+and Vault's status, and never a fetched or rendered value. `n` is the
+template's number, from 1:
 
 | Failure | Error |
 |---|---|
 | Login refused | `logging in at auth/jwt-vagabond/login: Vault answered 400: <Vault's messages>` |
 | Login answered without a token | `logging in at auth/jwt-vagabond/login: Vault issued no token` |
+| Secret refused | `secret "db": reading kv/data/db: Vault answered 403: <Vault's messages>` |
+| Nothing at a secret's path, or a KV version 2 answer with no values | `secret "db": reading kv/data/db: Vault holds nothing there`, or `secret "db": Vault holds no values at kv/data/db` |
+| A key a secret lacks | `<file>:<line>,<column>: Unsupported attribute; This object does not have an attribute named "<key>".` |
 | Read refused | `template <n>, line <l>: reading secret/data/x: Vault answered 403: <Vault's messages>` |
 | Nothing at the path | `template <n>, line <l>: reading secret/data/x: Vault holds nothing there` |
 | Vault unreachable, or 30s gone by | The login or read error above with the connection's error in place of Vault's answer |
@@ -238,6 +248,12 @@ result stands. The token then reads until the
 TTL its Vault role gives it. A batch token cannot be revoked, so a role
 issuing them logs this at every render
 ([Deployment](deployment.md#reading-secrets-from-vault)).
+
+A render whose secret or template read took out a lease, such as database
+credentials, does not revoke the token: revoking it would revoke the lease,
+and the task would start with credentials that no longer work. The token,
+and its leases, end at the token's TTL. The server keeps nothing of it, so
+nothing renews or revokes it later.
 
 ### Where the values end up
 
