@@ -372,7 +372,9 @@ task "web" {
    `vagabond_execution` is the instance's ID
    ([Workload identity](architecture.md#workload-identity)), and logs in to
    Vault with it.
-2. The templates render, and the Vault token is revoked.
+2. The [secrets](job-specification.md#secret-block) are fetched and the
+   templates render, and the Vault token is revoked unless a read took out a
+   lease.
 3. A token is signed for each [`identity` block](job-specification.md#identity-block)
    handed over, naming the instance too.
 4. The instance starts with the rendered variables and files, as a batch
@@ -386,7 +388,9 @@ task "web" {
 - A render that fails fails that start before anything is reserved on a node,
   and the request goes to the next provider. The server logs
   `a provider failed to answer for a service` with the render's error, which
-  names the template and Vault's answer and never a value.
+  names the secret or template and Vault's answer and never a value.
+- A dynamic secret lasts the Vault token's TTL, which an instance that keeps
+  serving can outlive; nothing fetches it again until the next instance.
 - A node's refusal of an instance is scrubbed of the rendered values before it
   is logged.
 - Admission applies as for a batch task: a provider without `vault = true` is

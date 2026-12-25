@@ -222,7 +222,7 @@ dispatch                        vagabond.dispatch_id, vagabond.namespace, vagabo
   task                          vagabond.task
     store.<query>               reserving quota and recording the execution
     execution                   vagabond.execution_id, .task, .provider, .node, .attempt
-      vault.login               with a vault block, then vault.read per secret and vault.revoke
+      vault.login               with a vault block, then vault.read per secret and vault.revoke unless one leased
       provider.submit           the submission; on a pool, the call to the node's agent
         vagabond.agent.v1.AgentExecutions/Submit    the agent's own span, in the agent's service
       provider.capture_logs     while the output streams

@@ -2,7 +2,7 @@
 title: "Job Specification"
 linkTitle: "Job specification"
 seoTitle: "Job Specification: Job File Reference"
-description: "Every block and attribute a job file accepts: job types, routing, constraints, tasks, drivers, environment, Vault templates, workload identities, resources, retry, services, parameters and schedules, with defaults and validation."
+description: "Every block and attribute a job file accepts: job types, routing, constraints, tasks, drivers, environment, Vault secrets and templates, workload identities, resources, retry, services, parameters and schedules, with defaults and validation."
 weight: 210
 ---
 
@@ -723,6 +723,7 @@ task "test" {
 | `env` | block | no | - | Environment variables |
 | `vault` | block | no | - | Vault login at submit; see [`vault` block](#vault-block) |
 | `template` | block, repeatable | no | - | Text rendered into the environment at submit; see [`template` block](#template-block) |
+| `secret` | block, repeatable | no | - | A value fetched at submit, read in `config` and `env` as `${secret.<name>.<key>}`; see [`secret` block](#secret-block) |
 | `identity` | block, repeatable | no | - | A token the server signs for the task; see [`identity` block](#identity-block) |
 | `source` | block | no | - | Source repository reference |
 | `resources` | block | no | - | CPU and memory required |
@@ -772,6 +773,8 @@ reads the keys it needs and ignores the rest.
   ```
 
 - Values may reference `${meta.*}`; every reference is checked at validation.
+- Values may read a [secret](#secret-block) as `${secret.<name>.<key>}`, all
+  but `image`.
 - An unknown key is ignored silently, so a misspelled optional key has no
   effect.
 - A key of the wrong type (for example a list for `command`) is treated as
@@ -882,7 +885,8 @@ env {
 }
 ```
 
-- Values may reference `${meta.*}`.
+- Values may reference `${meta.*}`, and read a [secret](#secret-block) as
+  `${secret.<name>.<key>}`.
 - Values must be strings or convert to one: numbers and bools do. A list or
   object fails validation with `Invalid value: The value for "<NAME>" must be
   a string`, at its line, so the job is refused by `job validate`,
@@ -894,7 +898,7 @@ the same name:
 | Source | Set |
 |---|---|
 | `VAGABOND_META_<KEY>` | One per metadata key ([`VAGABOND_META_<KEY>` variables](#vagabond_meta_key-variables)) |
-| `env` block | As written, `${meta.*}` substituted |
+| `env` block | As written, `${meta.*}` substituted, and `${secret.*}` at each submission |
 | [`template`](#template-block) blocks | What they render at each submission, in declaration order, a later template over an earlier one |
 
 Cloud Run passes the variables sorted by name. Lambda and OCI Functions pass
@@ -906,8 +910,9 @@ Where each platform keeps them afterwards:
 
 Asks for a Vault login for the task. At each submission, and at each start of
 a service's instance, the server signs the task an identity token, logs in at
-Vault's JWT auth method with it, renders the task's
-[templates](#template-block) as that login, and revokes the Vault token
+Vault's JWT auth method with it, fetches the task's [secrets](#secret-block)
+and renders its [templates](#template-block) as that login, and revokes the
+Vault token unless a read took out a lease
 ([Dispatch: Templates and Vault](dispatch.md#templates-and-vault),
 [Services: Secrets](services.md#secrets)).
 
@@ -923,7 +928,8 @@ vault {
 
 - `vault {}` logs in as the server's role
   ([`vault` block](configuration.md#vault-block)).
-- The block puts nothing in the environment by itself; its templates do.
+- The block puts nothing in the environment by itself; its secrets and
+  templates do.
 - **Admission:** a provider without `vault = true` in its configuration is
   rejected with `vault-unsupported`
   ([Configuration: Vault secrets](configuration.md#vault-secrets)).
@@ -1072,6 +1078,116 @@ renders `GREETING=hello ${USER}` and the supplied `version`. Go's `{{` and
 Validation reads the job file alone. Paths, policies and what a secret holds
 are known only at submit, where a failure fails the run without rerouting it
 ([Dispatch: Render failures](dispatch.md#render-failures)).
+
+### `secret` block
+
+A value the server fetches at each submission, and at each start of a
+service's instance, read in the task's `config` and `env` as
+`${secret.<name>.<key>}`. Repeatable.
+
+```hcl
+task "api" {
+  driver = "container"
+
+  vault {
+    role = "api"
+  }
+
+  secret "db" {
+    provider = "vault"
+    path     = "kv/api/db"
+
+    config {
+      engine = "kv_v2"
+    }
+  }
+
+  config {
+    image = "registry.example.com/api:1.4"
+    args  = ["--user", "${secret.db.user}"]
+  }
+
+  env {
+    DB_PASSWORD = "${secret.db.password}"
+  }
+}
+```
+
+| Name | Type | Required | Default | Description |
+|---|---|---|---|---|
+| label | string | yes | - | The name references read it by: up to 128 letters, digits and underscores, not starting with a digit |
+| `provider` | string | yes | - | Where it is fetched from: `vault` |
+| `path` | string | yes | - | Where the provider reads it |
+| `config` | block | no | - | The provider's settings |
+
+**The `vault` provider** reads `path` with the task's Vault login, so the task
+needs a [`vault` block](#vault-block) and its role's policies must allow the
+path. One login serves every secret and template of the submission.
+
+| `config` | Type | Default | Description |
+|---|---|---|---|
+| `engine` | string | `"kv"` | `kv` reads `path` as written, and references read the keys of Vault's answer. `kv_v2` reads a KV version 2 mount: `kv/api/db` is read at `kv/data/api/db`, unless the path holds `data/` after the mount already, and references read the secret's own keys |
+
+- With the wrong engine the read succeeds and the keys a reference names are
+  missing: `kv` on a version 2 mount gives keys `data` and `metadata`.
+- **Admission:** a provider without `vault = true` is rejected with
+  `vault-unsupported`, as for the `vault` block.
+
+**Reading a secret:**
+
+- Any `config` or `env` attribute reads `${secret.<name>.<key>}`, inside a
+  longer string too: `"postgres://${secret.db.user}@db"`.
+- A key that is not an HCL name is read with an index:
+  `${secret.db["tls.crt"]}`.
+- Values keep their JSON types. A number converts to a string in `env`; an
+  object or list there fails the submission with `must be a string`.
+- `image` may not read a secret: admission picks providers by the image
+  before any secret is fetched.
+- `template` `data` does not read secrets, since it is evaluated when the job
+  is read. A template reads one through an `env` variable holding it:
+  `{{ env "DB_PASSWORD" }}`.
+- Until a submission, each reference reads as its own text, as metadata does
+  at `job register`: `job validate -json` and job plugins see
+  `${secret.db.password}`, and a plugin's change keeps it a reference.
+
+**At each submission:**
+
+1. Log in to Vault, once.
+2. Fetch each secret in declaration order.
+3. Evaluate `config` and `env` with the values. A key a secret lacks fails
+   here, naming it: `This object does not have an attribute named
+   "passwrd".`
+4. Render the templates, then sign the [identities](#identity-block).
+
+- The values reach only that submission's copy of the task, are kept out of
+  every record, and are scrubbed from errors: every string and number among
+  them of 4 characters or more. A task that prints one puts it in its output.
+- A failure fails the run without rerouting it, as a template's does
+  ([Dispatch: Render failures](dispatch.md#render-failures)).
+
+**Dynamic secrets:** a read that takes out a lease, such as database
+credentials from a secrets engine, leaves the task's Vault token unrevoked,
+since revoking it would revoke the lease. The token, and the lease with it,
+ends at the token's TTL, so the role's `token_ttl` must cover the run
+([Deployment: Reading secrets from Vault](deployment.md#reading-secrets-from-vault)).
+A template's `secret` read that takes out a lease does the same. Nothing
+renews the lease.
+
+**Validation:**
+
+| Diagnostic | Cause |
+|---|---|
+| `Invalid secret name in "<job>" task "<task>"` | A name with anything but letters, digits and underscores, starting with a digit, or past 128 characters |
+| `Duplicate secret name in "<job>" task "<task>"` | Two secrets with one name |
+| `Unknown secret provider in "<job>" task "<task>"` | A provider other than `vault` |
+| `Secret without a vault block in "<job>" task "<task>"` | A `vault` secret in a task with no `vault` block |
+| `Secret without a path in "<job>" task "<task>"` | An empty `path`, or one of slashes alone |
+| `Invalid secret engine in "<job>" task "<task>"` | An `engine` other than `kv` and `kv_v2` |
+| `Secret in image in "<job>" task "<task>"` | `image` reads `${secret...}` |
+| `Unsupported attribute` | A reference to a secret the task does not declare, at its line |
+| `Unknown variable` | A `${secret...}` reference in a task with no secrets, at its line |
+| `Missing required argument` | No `provider` or no `path` |
+| `Unsupported argument` | Any other attribute, such as Nomad's `env`, in the block or its `config`, at its line |
 
 ### `identity` block
 

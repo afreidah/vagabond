@@ -288,11 +288,18 @@ func TestRender_FailuresQuoteNothing(t *testing.T) {
 }
 
 // A task with a vault block on a server with none is refused before anything
-// renders.
+// renders, whether it reads Vault through a template or a secret block.
 func TestRender_VaultBlockWithoutVault(t *testing.T) {
 	t.Parallel()
 
 	if _, err := noVault.Render(t.Context(), workload, taskWith(true, "A=1")); !errors.Is(err, ErrNoVault) {
 		t.Errorf("Render() = %v, want ErrNoVault", err)
+	}
+
+	secret := taskWith(true)
+	secret.Secrets = []job.Secret{{Name: "db", Provider: job.SecretProviderVault, Path: "kv/db"}}
+
+	if _, err := noVault.Render(t.Context(), workload, secret); !errors.Is(err, ErrNoVault) {
+		t.Errorf("Render() of a secret = %v, want ErrNoVault", err)
 	}
 }

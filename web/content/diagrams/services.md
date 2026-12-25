@@ -34,7 +34,7 @@ window.vagabondDiagram = {
     '    subgraph POOL ["Server: pool transport"]',
     '        ROOM{Running instance<br>with room?}:::decision',
     '        ROOM -->|"none, below<br>max_instances"| PLACE[Place: admit and rank<br>the pool nodes]:::process',
-    '        PLACE --> SUBMIT[Render templates,<br>reserve room,<br>Submit with service]:::process',
+    '        PLACE --> SUBMIT[Render secrets and templates,<br>reserve room,<br>Submit with service]:::process',
     '        SUBMIT --> READY{Check passes<br>within 2 min?}:::decision',
     '        READY -->|no| CANCEL[Cancel the instance]:::reject',
     '        READY -->|yes| TUNNEL[Tunnel on the<br>node session]:::process',
@@ -144,9 +144,9 @@ window.vagabondDiagram = {
       body: '<p>The registry&rsquo;s placer runs admission and ranking over the pool&rsquo;s nodes alone, as dispatch places a task: room, disabled and drained nodes, the job&rsquo;s constraints and affinities, and a node whose executor does not serve, all apply. The nodes that pass are tried in rank order.</p><p><a href="../agents/">Agents diagram &rarr;</a></p>'
     },
     SUBMIT: {
-      title: 'Render Templates, Reserve Room, Submit with Service',
+      title: 'Render, Reserve Room, Submit with Service',
       badge: 'process', badgeText: 'router.submit',
-      body: '<p>The instance gets a fresh ID, and its task&rsquo;s templates render for it through the function the proxy passed to <code>Transport</code> (<code>plugin.Render</code>): with a <code>vault</code> block, the server logs in to Vault as an identity signed for the instance&rsquo;s ID, reads, and revokes the token, then signs a token naming the instance for each <code>identity</code> block handed over. A render that fails ends the start before any room is taken.</p><p>The instance then takes room on the first node in rank order that has it; <code>plugin.ErrNoRoom</code> moves it to the next node. It is submitted with what was rendered and with <code>service</code>: the deployment ID, the service&rsquo;s <code>port</code>, and the pool&rsquo;s <code>idle</code>. A node that refuses the <code>Submit</code> ends the start, its error scrubbed of the rendered values.</p><p>The start runs apart from the request that began it, so a caller giving up does not stop it.</p><p>With no node left: <code>pool &lt;pool&gt; has no node for an instance: ...</code></p>'
+      body: '<p>The instance gets a fresh ID, and its task&rsquo;s templates render for it through the function the proxy passed to <code>Transport</code> (<code>plugin.Render</code>): with a <code>vault</code> block, the server logs in to Vault as an identity signed for the instance&rsquo;s ID, fetches the secret blocks, renders the templates, and revokes the token unless a read took out a lease, then signs a token naming the instance for each <code>identity</code> block handed over. A render that fails ends the start before any room is taken.</p><p>The instance then takes room on the first node in rank order that has it; <code>plugin.ErrNoRoom</code> moves it to the next node. It is submitted with what was rendered and with <code>service</code>: the deployment ID, the service&rsquo;s <code>port</code>, and the pool&rsquo;s <code>idle</code>. A node that refuses the <code>Submit</code> ends the start, its error scrubbed of the rendered values.</p><p>The start runs apart from the request that began it, so a caller giving up does not stop it.</p><p>With no node left: <code>pool &lt;pool&gt; has no node for an instance: ...</code></p>'
     },
     READY: {
       title: 'Check Passes within 2 Minutes?',

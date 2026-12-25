@@ -86,8 +86,9 @@ job "nightly" {
 }
 `
 
-// deployJob has vault, templates whose text HCL would read as interpolation,
-// an optional key, and config values of every JSON type.
+// deployJob has vault, a secret read in config and env, templates whose text
+// HCL would read as interpolation, an optional key, and config values of every
+// JSON type.
 const deployJob = `
 job "deploy" {
   meta {
@@ -109,7 +110,8 @@ job "deploy" {
 
     config {
       image   = "registry.example.com/tool:${meta.team}"
-      args    = ["--token", "${meta.token}", "--home", "$${HOME}"]
+      args    = ["--token", "${meta.token}", "--home", "$${HOME}", "--ca=${secret.db["tls.ca"]}"]
+      dsn     = "postgres://${secret.db.user}@db"
       workers = 4
       ratio   = 0.5
       debug   = true
@@ -118,12 +120,18 @@ job "deploy" {
     }
 
     env {
-      TOKEN     = "${meta.token}"
-      PATH_HINT = "$${PATH}:/opt/bin"
+      TOKEN       = "${meta.token}"
+      PATH_HINT   = "$${PATH}:/opt/bin"
+      DB_PASSWORD = "${secret.db.password}"
     }
 
     vault {
       role = "deployer"
+    }
+
+    secret "db" {
+      provider = "vault"
+      path     = "kv/deploy/db"
     }
 
     template {
@@ -255,6 +263,36 @@ func TestDocument_ReloadedJobKeepsSecrets(t *testing.T) {
 
 	if env["TEAM"] != "ci" || env["VAGABOND_META_TOKEN"] != "s3cret" {
 		t.Errorf("environment = %v, want TEAM=ci and VAGABOND_META_TOKEN=s3cret", env)
+	}
+}
+
+// A document holds each secret as its own reference, and the reloaded job
+// reads the values once a submit fills them in, a key with a dot included.
+func TestDocument_KeepsSecretReferences(t *testing.T) {
+	raw := encoded(t, loaded(t, deployJob, token))
+	if !strings.Contains(string(raw), `"DB_PASSWORD":"${secret.db.password}"`) {
+		t.Errorf("document = %s, want DB_PASSWORD as its reference", raw)
+	}
+
+	parsed, diags := decoded(t, raw).Load("document")
+	if diags.HasErrors() {
+		t.Fatalf("loading the document: %s", diags.Error())
+	}
+
+	task := parsed.Spec.Jobs[0].Tasks[0].WithRendered(job.Rendered{Secrets: map[string]cty.Value{
+		"db": cty.ObjectVal(map[string]cty.Value{
+			"user": cty.StringVal("deployer"), "password": cty.StringVal("hunter22"), "tls.ca": cty.StringVal("PEM"),
+		}),
+	}})
+
+	env, envDiags := task.Environment()
+	dsn, _ := task.ConfigString("dsn")
+	args, _ := task.ConfigStrings("args")
+
+	if envDiags.HasErrors() || env["DB_PASSWORD"] != "hunter22" || dsn != "postgres://deployer@db" ||
+		args[len(args)-1] != "--ca=PEM" {
+		t.Errorf("DB_PASSWORD = %q, dsn = %q, args = %q, %s; want the fetched values", env["DB_PASSWORD"], dsn, args,
+			envDiags.Error())
 	}
 }
 

@@ -57,10 +57,12 @@ type Client struct {
 }
 
 // Session is one task's login, which reads as the token Vault issued it until
-// Revoke.
+// Revoke. leased is set once a read takes out a lease, which revoking the
+// token would revoke too.
 type Session struct {
-	api *api.Client
-	tel *telemetry.Telemetry
+	api    *api.Client
+	tel    *telemetry.Telemetry
+	leased bool
 }
 
 // New is a client for the Vault cfg names, verified against cfg's CA or the
@@ -146,7 +148,15 @@ func (s *Session) Read(ctx context.Context, path string) (*api.Secret, error) {
 		return nil, fmt.Errorf("reading %s: Vault holds nothing there", path)
 	}
 
+	s.leased = s.leased || secret.LeaseID != ""
+
 	return secret, nil
+}
+
+// Leased reports whether any read took out a lease, as a dynamic secret such
+// as database credentials does, which lasts only as long as the token.
+func (s *Session) Leased() bool {
+	return s.leased
 }
 
 // Revoke revokes the session's token, so it is good for no longer than the

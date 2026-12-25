@@ -66,7 +66,8 @@ does not use or require Nomad.
   `VAGABOND_META_<KEY>`. Each dispatch keeps the metadata it ran with, a secret
   key's value withheld, and `GET /v1/dispatches` lists a job's dispatches by
   state.
-- Vault secrets: a task's `template` blocks read Vault with
+- Vault secrets: a task's `secret` blocks read Vault into its config and
+  environment as `${secret.<name>.<key>}`, and its `template` blocks with
   `{{ with secret "..." }}` into its environment, or into files under
   `/local` and `/secrets` on the agent pools. The server signs the task an
   identity token, logs in to Vault's JWT auth method with it at submit, and

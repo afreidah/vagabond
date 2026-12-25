@@ -910,8 +910,9 @@ server {
 Where the server logs in to Vault for a task with a
 [`vault` block](job-specification.md#vault-block). At each submission of such
 a task, and each start of a service's instance, the server signs it an
-identity token, logs in at Vault's JWT auth method with it, renders the
-task's templates and revokes the Vault token
+identity token, logs in at Vault's JWT auth method with it, fetches the
+task's secrets and renders its templates, and revokes the Vault token unless
+a read took out a lease
 ([Dispatch: Templates and Vault](dispatch.md#templates-and-vault)). Setting
 up Vault: [Deployment: Reading secrets from Vault](deployment.md#reading-secrets-from-vault).
 

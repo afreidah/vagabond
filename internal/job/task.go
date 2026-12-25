@@ -51,13 +51,14 @@ type Task struct {
 	Vault            *Vault                 `hcl:"vault,block" json:"vault,omitempty"`
 	Templates        []Template             `hcl:"template,block" json:"template,omitempty"`
 	Identities       []Identity             `hcl:"identity,block" json:"identity,omitempty"`
+	Secrets          []Secret               `hcl:"secret,block" json:"secret,omitempty"`
 	Service          *Service               `hcl:"service,block" json:"service,omitempty"`
 
 	Vars       *hcl.EvalContext  `json:"-"` // what config and env are evaluated against
 	Meta       map[string]string `json:"-"` // the job's metadata as this task sees it
 	SecretMeta []string          `json:"-"` // the keys of Meta whose values no record or message shows
 
-	rendered Rendered // what the templates rendered for one submission
+	rendered Rendered // what was fetched and rendered for one submission
 }
 
 // MetaEnvPrefix names the environment variables every task receives for its
@@ -85,13 +86,17 @@ func (t *Task) Environment() (map[string]string, hcl.Diagnostics) {
 	return env, diags
 }
 
-// WithRendered is a copy of the task holding rendered, what its templates and
-// identities produced for one submission: their variables over the rest of its
-// environment, and their files. The task it came from, shared by every
-// attempt, never holds the values.
+// WithRendered is a copy of the task holding rendered, what its secrets,
+// templates and identities produced for one submission: the secrets its config
+// and env read, variables over the rest of its environment, and files. The
+// task it came from, shared by every attempt, never holds the values.
 func (t *Task) WithRendered(rendered Rendered) *Task {
 	out := *t
 	out.rendered = rendered
+
+	if len(rendered.Secrets) > 0 {
+		out.Vars = SecretContext(t.Vars, rendered.Secrets)
+	}
 
 	return &out
 }
@@ -109,10 +114,12 @@ func (t *Task) WritesFiles() bool {
 		slices.ContainsFunc(t.Identities, func(id Identity) bool { return id.File })
 }
 
-// Renders reports whether a submission of the task needs anything rendered: a
-// template, or an identity handed over in its environment or as a file.
+// Renders reports whether a submission of the task needs anything fetched or
+// rendered: a secret, a template, or an identity handed over in its
+// environment or as a file.
 func (t *Task) Renders() bool {
-	return len(t.Templates) > 0 || slices.ContainsFunc(t.Identities, func(id Identity) bool { return id.Env || id.File })
+	return len(t.Secrets) > 0 || len(t.Templates) > 0 ||
+		slices.ContainsFunc(t.Identities, func(id Identity) bool { return id.Env || id.File })
 }
 
 // Identity is the task's identity block named name, and whether it declares
@@ -140,6 +147,31 @@ func MetaEnv(key string) string {
 			return '_'
 		}
 	}, key)
+}
+
+// CheckReferences evaluates the task's config and env attributes against Vars,
+// so a misspelled ${meta.key}, or a key a fetched secret lacks, fails here
+// rather than leaving a value unset when a provider reads it.
+func (t *Task) CheckReferences() hcl.Diagnostics {
+	var diags hcl.Diagnostics
+
+	if block := t.Config; block != nil && block.Body != nil {
+		// Nested config blocks are reported when the job is read
+		if attrs, attrDiags := block.Body.JustAttributes(); !attrDiags.HasErrors() {
+			for _, attr := range attrs {
+				if _, valueDiags := attr.Expr.Value(t.Vars); valueDiags.HasErrors() {
+					diags = append(diags, valueDiags...)
+				}
+			}
+		}
+	}
+
+	// Read as providers read it, so a non-string value fails here, not at run
+	if _, envDiags := t.Env.Attributes(t.Vars); envDiags.HasErrors() {
+		diags = append(diags, envDiags...)
+	}
+
+	return diags
 }
 
 // ConfigImage is the driver config key naming a container image. It is the one
@@ -287,8 +319,9 @@ func (t *Task) Scrub(err error) error {
 }
 
 // secrets is every value no record or message may show: the secret metadata,
-// then what the templates rendered, the files' contents included. Longest
-// first, so replacing them in turn never leaves part of a longer one behind.
+// what the secrets fetched, then what the templates rendered, the files'
+// contents included. Longest first, so replacing them in turn never leaves
+// part of a longer one behind.
 func (t *Task) secrets() []string {
 	values := make([]string, 0, len(t.SecretMeta)+len(t.rendered.Env)+len(t.rendered.Files))
 
@@ -298,6 +331,10 @@ func (t *Task) secrets() []string {
 		}
 	}
 
+	for _, value := range t.rendered.Secrets {
+		values = leaves(values, value)
+	}
+
 	values = slices.AppendSeq(values, maps.Values(t.rendered.Env))
 
 	for _, file := range t.rendered.Files {
@@ -305,6 +342,27 @@ func (t *Task) secrets() []string {
 	}
 
 	slices.SortFunc(values, func(a, b string) int { return cmp.Compare(len(b), len(a)) })
+
+	return values
+}
+
+// leaves appends every string and number inside v to values, as the text a
+// task's environment would hold. Booleans are left out, since replacing true
+// and false would garble any message.
+func leaves(values []string, v cty.Value) []string {
+	switch {
+	case v.IsNull() || !v.IsKnown():
+		return values
+	case v.Type() == cty.String || v.Type() == cty.Number:
+		text, _ := convert.Convert(v, cty.String)
+
+		return append(values, text.AsString())
+	case v.CanIterateElements():
+		for it := v.ElementIterator(); it.Next(); {
+			_, element := it.Element()
+			values = leaves(values, element)
+		}
+	}
 
 	return values
 }
