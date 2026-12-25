@@ -45,9 +45,10 @@ provider "gcp-cloud-run" {
     file = "/etc/vagabond/gcp-dispatcher.json"
   }
 
+  # 80% of the free tier for Jobs: 240,000 vCPU-seconds and 450,000 GiB-seconds.
   pool "cpu" {
     meter  = "cpu_seconds"
-    limit  = 180000
+    limit  = 192000
     period = "monthly"
   }
 
@@ -483,9 +484,10 @@ the ledger matches the bill.
 
 ### Free tier pools
 
-Cloud Run's monthly free tier is roughly 180,000 vCPU-seconds and 360,000
-GiB-seconds per billing account; the example below uses those figures.
-Vagabond ships no defaults.
+Cloud Run's monthly free tier for Jobs is 240,000 vCPU-seconds and 450,000
+GiB-seconds per billing account. The example below sets each pool to 80% of
+its allowance, leaving room for usage Vagabond does not see. Vagabond ships no
+defaults.
 
 > [!WARNING]
 > Cloud prices and free tier quotas change. Check your provider's current
@@ -497,9 +499,10 @@ provider "gcp-cloud-run" {
 
   # config and credentials as above
 
+  # 80% of the free tier for Jobs: 240,000 vCPU-seconds and 450,000 GiB-seconds.
   pool "cpu" {
     meter  = "cpu_seconds"
-    limit  = 180000
+    limit  = 192000
     period = "monthly"
   }
 

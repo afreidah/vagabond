@@ -74,9 +74,12 @@ jobs:
 
   # ---------------------------------------------------------------------------
   # FORMATTING AND STATIC ANALYSIS
+  #
+  # On the 8 GB runner: on Cloud Run golangci-lint's type-checked packages, its
+  # cache and the module cache are held in memory, past the standard runner's.
   # ---------------------------------------------------------------------------
   lint:
-    runs-on: [self-hosted, vagabond]
+    runs-on: [self-hosted, vagabond-large]
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6

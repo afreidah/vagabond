@@ -45,15 +45,17 @@ provider "ibm-code-engine" {
     exec = ["vault", "kv", "get", "-field=api_key", "secret/vagabond/code-engine"]
   }
 
+  # 80% of the free tier: 100,000 vCPU-seconds and 200,000 GB-seconds, which is
+  # 186,264 in gb_seconds, since Vagabond counts GiB and IBM bills decimal GB.
   pool "cpu" {
     meter  = "cpu_seconds"
-    limit  = 100000
+    limit  = 80000
     period = "monthly"
   }
 
   pool "memory" {
     meter  = "gb_seconds"
-    limit  = 186264
+    limit  = 149011
     period = "monthly"
   }
 }
@@ -556,8 +558,9 @@ from IBM's figure is multiplied by 0.931.
 ### Free tier pools
 
 Code Engine's monthly free allowance is 100,000 vCPU-seconds and 200,000
-GB-seconds per account, which is 186,264 GiB-seconds; the example above uses
-those figures. Vagabond ships no defaults.
+GB-seconds per account, which is 186,264 GiB-seconds. The example above sets
+each pool to 80% of its allowance, leaving room for usage Vagabond does not
+see. Vagabond ships no defaults.
 
 > [!WARNING]
 > Cloud prices and free tier quotas change. Check your provider's current

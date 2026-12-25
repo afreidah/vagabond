@@ -44,7 +44,14 @@ provider "gcp-cloud-run" {
     region = "us-central1"
   }
 
-  pool "compute" {
+  # 80% of the free tier for Jobs: 240,000 vCPU-seconds and 450,000 GiB-seconds.
+  pool "cpu" {
+    meter  = "cpu_seconds"
+    limit  = 192000
+    period = "monthly"
+  }
+
+  pool "memory" {
     meter  = "gb_seconds"
     limit  = 360000
     period = "monthly"
@@ -1230,13 +1237,14 @@ provider "gcp-cloud-run" {
     kind   = "cloud"
   }
 
+  # 80% of the free tier for Jobs: 240,000 vCPU-seconds and 450,000 GiB-seconds.
   pool "cpu" {
     meter  = "cpu_seconds"
-    limit  = 180000
+    limit  = 192000
     period = "monthly"
   }
 
-  pool "compute" {
+  pool "memory" {
     meter  = "gb_seconds"
     limit  = 360000
     period = "monthly"
@@ -1316,7 +1324,7 @@ namespace "ci" {
   }
 
   quota "gcp-cloud-run" {
-    pool "compute" {
+    pool "memory" {
       meter  = "gb_seconds"
       limit  = 180000
       period = "monthly"
