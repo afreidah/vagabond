@@ -462,14 +462,13 @@ Assume this month's usage in the ledger is:
 
 | Provider | Pool | Limit | Used | Free |
 |---|---|---|---|---|
-| `ibm-code-engine` | `invocations` | 100000 executions | 12000 | 88% |
-| `ibm-code-engine` | `cpu` | 100000 vCPU-seconds | 30000 | 70% |
-| `ibm-code-engine` | `compute` | 200000 GB-seconds | 140000 | 30% |
-| `gcp-cloud-run` | `cpu` | 180000 vCPU-seconds | 36000 | 80% |
-| `gcp-cloud-run` | `compute` | 360000 GB-seconds | 72000 | 80% |
+| `ibm-code-engine` | `cpu` | 80000 vCPU-seconds | 24000 | 70% |
+| `ibm-code-engine` | `memory` | 149011 GB-seconds | 104307 | 30% |
+| `gcp-cloud-run` | `cpu` | 192000 vCPU-seconds | 38400 | 80% |
+| `gcp-cloud-run` | `memory` | 360000 GB-seconds | 72000 | 80% |
 
-The task charges 1 execution, 900 vCPU-seconds and 1800 GB-seconds, which fits
-every pool, so both container providers are admitted.
+The task charges 900 vCPU-seconds and 1800 GB-seconds, which fits every pool,
+so both container providers are admitted.
 
 **Admission:**
 
@@ -484,7 +483,7 @@ every pool, so both container providers are admitted.
 | Provider | `free_quota_percent` | headroom | affinity (`> 50`) | mean | score |
 |---|---|---|---|---|---|
 | `gcp-cloud-run` | min(80, 80) = 80 | 0.80 | 1.00 | 0.90 | 90 |
-| `ibm-code-engine` | min(88, 70, 30) = 30 | 0.30 | 0.00 | 0.15 | 15 |
+| `ibm-code-engine` | min(70, 30) = 30 | 0.30 | 0.00 | 0.15 | 15 |
 
 ```shell
 $ vagabond job plan -verbose -meta version=1.2.3 examples/go-test.vagabond.hcl

@@ -59,8 +59,8 @@ elsewhere with `-address` or `$VAGABOND_ADDR`.
 |---|---|---|---|---|
 | `aws-lambda` | `fake-function` | `function` | `invocations`, `compute` | yes |
 | `cloudflare-workers` | `fake-worker` | `worker` | none | no |
-| `gcp-cloud-run` | `fake-container` | `container` | `cpu`, `compute` | yes |
-| `ibm-code-engine` | `fake-container` | `container` | `invocations`, `cpu`, `compute` | yes |
+| `gcp-cloud-run` | `fake-container` | `container` | `cpu`, `memory` | yes |
+| `ibm-code-engine` | `fake-container` | `container` | `cpu`, `memory` | yes |
 
 Fake provider behaviour:
 

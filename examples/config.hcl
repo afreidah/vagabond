@@ -43,22 +43,18 @@ provider "ibm-code-engine" {
 
   # What Vagabond may spend here, in the units the provider meters. Pools are
   # additive: a task must fit every pool it charges. A provider with no pools
-  # enforces nothing. These follow Code Engine's free tier.
-  pool "invocations" {
-    meter  = "executions"
-    limit  = 100000
-    period = "monthly"
-  }
-
+  # enforces nothing. These are 80% of Code Engine's free tier: 100,000
+  # vCPU-seconds and 200,000 GB-seconds, which is 186,264 in gb_seconds, since
+  # Vagabond counts GiB and IBM bills decimal GB.
   pool "cpu" {
     meter  = "cpu_seconds"
-    limit  = 100000
+    limit  = 80000
     period = "monthly"
   }
 
-  pool "compute" {
+  pool "memory" {
     meter  = "gb_seconds"
-    limit  = 200000
+    limit  = 149011
     period = "monthly"
   }
 }
@@ -70,13 +66,14 @@ provider "gcp-cloud-run" {
     region = "us-central1"
   }
 
+  # 80% of the free tier for Jobs: 240,000 vCPU-seconds and 450,000 GiB-seconds.
   pool "cpu" {
     meter  = "cpu_seconds"
-    limit  = 180000
+    limit  = 192000
     period = "monthly"
   }
 
-  pool "compute" {
+  pool "memory" {
     meter  = "gb_seconds"
     limit  = 360000
     period = "monthly"
