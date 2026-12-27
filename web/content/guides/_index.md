@@ -17,5 +17,5 @@ the configuration and command output at every step.
   {{< card link="writing-jobs/" title="Writing Jobs" icon="document-text" subtitle="A first job, parameters and metadata, resources and timeouts, routing, constraints and affinities, and a service that answers HTTP." >}}
   {{< card link="ci-on-free-quota/" title="Running CI on Free Cloud Quota" icon="cash" subtitle="Cloud Run and Code Engine with quota pools under their free allowances, a parameterized CI job, and a workflow that dispatches it." >}}
   {{< card link="following-runs/" title="Following and Finding Runs" icon="search" subtitle="Follow a run as it happens, find it again by job, state or provider, and read its dispatch, executions and output." >}}
-  {{< card link="writing-a-job-plugin/" title="Writing a Job Plugin" icon="puzzle" subtitle="A Ruby plugin that mirrors images and defaults timeouts, refuses foreign checkouts, credentials and unpinned images, tested against a dev server." >}}
+  {{< card link="writing-a-job-plugin/" title="Writing a Job Plugin" icon="puzzle" subtitle="A Ruby plugin that mirrors images and defaults timeouts, refuses foreign checkouts, credentials and unpinned images, serves secrets, tested against a dev server." >}}
 {{< /cards >}}

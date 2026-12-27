@@ -1,7 +1,7 @@
 ---
 title: "Writing a Job Plugin"
 linkTitle: "Writing a Job Plugin"
-description: "Build a job plugin in Ruby that pulls Docker Hub images through a mirror, gives tasks a default timeout, and refuses foreign checkouts, credentials, unpinned images and private networks, then run it against a dev server."
+description: "Build a job plugin in Ruby that pulls Docker Hub images through a mirror, gives tasks a default timeout, refuses foreign checkouts, credentials, unpinned images and private networks, and serves each namespace's secrets, then run it against a dev server."
 weight: 60
 ---
 
@@ -14,6 +14,8 @@ before the server accepts it, and it:
 - **refuses** a job that checks out a repository outside the allowed ones,
   carries a credential in its environment or arguments, runs an image with no
   version, or asks for private networks where they are forbidden
+- **serves secrets**: a task's `secret` block naming the plugin reads the
+  values its namespace is given
 
 The finished plugin is
 [`examples/job-plugins/guardrails`](https://github.com/afreidah/vagabond/tree/main/examples/job-plugins/guardrails).
@@ -21,13 +23,15 @@ The finished plugin is
 ## Overview
 
 A job plugin is a gRPC server. Vagabond's server is its client, and calls it
-while a job is registered, dispatched, run or planned:
+while a job is registered, dispatched, run or planned, and for a task's
+secrets at each run:
 
 | Call | What the plugin answers |
 |---|---|
-| `Describe` | Its name, and which hooks it takes: `mutate`, `validate`, or both |
+| `Describe` | Its name, and which hooks it takes: any of `mutate`, `validate` and `fetch` |
 | `Mutate` | Its change to the job, as an RFC 6902 JSON patch, and warnings for the submitter |
 | `Validate` | The reasons it refuses the job, none to allow it, and warnings |
+| `Fetch` | One secret's keys and values |
 
 Each hook is sent the job in its JSON form, the one `vagabond job validate
 -json` prints. Mutate runs first, so validate sees the job with every plugin's
@@ -40,7 +44,7 @@ The plugin's files:
 | File | Contents |
 |---|---|
 | `guardrails.rb` | The gRPC service, its command line, and the server it runs |
-| `policy.rb` | The rules: what to change and what to refuse. Plain Ruby, no gRPC |
+| `policy.rb` | The rules: what to change, what to refuse, and which secrets each namespace reads. Plain Ruby, no gRPC |
 | `guardrails.yml` | The policy the rules read |
 | `lib/` | The protocol's Ruby stubs, generated |
 | `test/` | Tests of the rules alone, and of the plugin over gRPC |
@@ -101,8 +105,8 @@ A plugin outside this repository generates the same stubs from the proto with
 ## Step 2: Describe the Plugin
 
 The service class subclasses the generated `Service` and defines one method
-per call. `describe` names both hooks and no operations, so the server calls
-it for every operation:
+per call. `describe` names all three hooks and no operations, so the server
+calls it for every operation:
 
 ```ruby
 class Plugin < V1::JobPlugin::Service
@@ -113,14 +117,16 @@ class Plugin < V1::JobPlugin::Service
     @logger = logger
   end
 
-  # --- both hooks, for every operation, so no operations are listed ---
+  # --- every hook, for every operation, so no operations are listed ---
   def describe(_request, _call)
-    V1::DescribeResponse.new(name: 'guardrails', version: VERSION, hooks: %i(HOOK_MUTATE HOOK_VALIDATE))
+    V1::DescribeResponse.new(name: 'guardrails', version: VERSION, hooks: %i(HOOK_MUTATE HOOK_VALIDATE HOOK_FETCH))
   end
 ```
 
 A plugin that only validates would list `HOOK_VALIDATE` alone, and one that
 only cares about registrations would add `operations: %i(OPERATION_REGISTER)`.
+Operations limit mutate and validate only; a plugin that lists `HOOK_FETCH`
+is asked for every secret that names it.
 
 ## Step 3: Read the Job
 
@@ -261,10 +267,60 @@ end
 The request carries every metadata value, secrets included, so the plugin
 logs only the job's name and what it decided, never the job.
 
-## Step 6: Write the Policy
+## Step 6: Serve Secrets
+
+`lint.vagabond.hcl` reads its registry token through the plugin. The secret
+names the plugin as its provider, and the task reads its keys as
+`${secret.registry.<key>}`:
+
+```hcl
+secret "registry" {
+  provider = "guardrails"
+  path     = "ci/registry"
+}
+
+env {
+  REGISTRY_TOKEN = "${secret.registry.token}"
+}
+```
+
+At each run the server sends `Fetch` a `FetchRequest`: the namespace, job,
+task and execution, the secret's path, and its `env` block if it has one.
+`secret` in `policy.rb` looks the path up among the secrets the namespace is
+given, and turns each value into a string, since the answer is a map of
+strings:
+
+```ruby
+# --- the values of the secret at path as strings, nil when namespace may not read one there ---
+def secret(namespace, path)
+  rules(namespace).fetch('secrets', {})[path]&.transform_values(&:to_s)
+end
+```
+
+The service's `fetch` answers with them, or refuses with a gRPC status error:
+
+```ruby
+# --- the secret at the request's path, refused when its namespace may not read one there ---
+def fetch(request, _call)
+  values = @policy.secret(request.namespace, request.path)
+  raise GRPC::PermissionDenied, "#{request.namespace} may not read #{request.path}" if values.nil?
+
+  @logger.info("fetch #{request.namespace}/#{request.job}/#{request.task} read #{request.path}")
+  V1::FetchResponse.new(values: values)
+end
+```
+
+- Which namespace reads which path is the plugin's decision; the server only
+  asks.
+- A refusal, or any other failure, fails the run without rerouting it, under
+  either failure policy.
+- The plugin logs the path, never the values.
+
+## Step 7: Write the Policy
 
 `guardrails.yml` sets the mirror for every job, and each namespace's own
-rules. The credential and pinned-image rules apply everywhere:
+rules and secrets. The credential and pinned-image rules apply everywhere. The
+values here are for the demo; a real plugin reads them from its own store:
 
 ```yaml
 mirror: registry.internal:5000
@@ -278,9 +334,14 @@ namespaces:
       - https://github.com/afreidah/
     # --- tasks may not ask for the nodes' private networks ---
     deny_private_network: true
+    # --- what a secret block naming guardrails reads, by its path ---
+    secrets:
+      ci/registry:
+        username: ci-bot
+        token: demo-registry-token
 ```
 
-## Step 7: Serve It
+## Step 8: Serve It
 
 `run` serves the plugin with `GRPC::RpcServer` until it gets `INT` or `TERM`.
 Without TLS flags it listens in plain text, which the server accepts only on
@@ -291,7 +352,7 @@ $ bundle exec ruby guardrails.rb --policy guardrails.yml
 I, [2026-12-19T09:06:48.408720 #1371524]  INFO -- guardrails: listening on 127.0.0.1:9000 with policy guardrails.yml
 ```
 
-## Step 8: Try It Against a Dev Server
+## Step 9: Try It Against a Dev Server
 
 `server.hcl` declares the `ci` namespace, a fake provider, and the plugin:
 
@@ -332,6 +393,17 @@ stored. The version keeps the file as sent and the patch beside it, so
 `job inspect` prints the file without the changes, and every launch applies
 them.
 
+A dispatch fetches the registry secret before the task is handed to the
+provider:
+
+```shell
+$ vagabond job dispatch -namespace ci lint
+==> dispatch 01a2b6c8-6de9-75f2-96f2-76716a996c26 of "lint"
+==> golangci pending on homelab (execution 01a2b6c8-6de9-7ad1-a8d2-f6875adda102)
+==> golangci accepted on homelab
+fake execution output
+```
+
 `unruly.vagabond.hcl` breaks every rule. All of its violations come back at
 once, and nothing is registered:
 
@@ -360,13 +432,14 @@ The plugin logs each decision:
 I, [2026-12-19T08:58:41.060622 #1361630]  INFO -- guardrails: register ci/lint by anyone changed: task golangci pulls golangci/golangci-lint:v2.1 through registry.internal:5000; task golangci sets no timeout, so it is given 30m
 I, [2026-12-19T08:58:41.076076 #1361630]  INFO -- guardrails: register ci/unruly by anyone changed: task build pulls golang:latest through registry.internal:5000
 I, [2026-12-19T08:58:41.077122 #1361630]  INFO -- guardrails: register ci/unruly by anyone refused: source-repository, secret-in-job, image-unpinned, private-network
+I, [2026-12-27T01:15:18.378074 #464035]  INFO -- guardrails: fetch ci/lint/golangci read ci/registry
 ```
 
 `anyone` is an empty caller: a dev server declares no tokens. The server logs
 what the plugin described, and each refusal:
 
 ```
-time=2026-12-19T08:58:41.059-08:00 level=INFO msg="job plugin described" component=submission plugin=guardrails plugin_name=guardrails plugin_version=1.0.0 hooks="[HOOK_MUTATE HOOK_VALIDATE]" operations=[]
+time=2026-12-19T08:58:41.059-08:00 level=INFO msg="job plugin described" component=submission plugin=guardrails plugin_name=guardrails plugin_version=1.0.0 hooks="[HOOK_MUTATE HOOK_VALIDATE HOOK_FETCH]" operations=[]
 time=2026-12-19T08:58:41.077-08:00 level=INFO msg="job plugin refused the job" component=submission plugin=guardrails operation=OPERATION_REGISTER namespace=ci job=unruly violations=4
 ```
 
@@ -381,7 +454,7 @@ Error: job plugin "guardrails" got no usable answer to its describe call: rpc er
 `failure_policy = "ignore"` lets submissions through without it instead
 ([Failures](../docs/job-plugins.md#failures)).
 
-## Step 9: Test It
+## Step 10: Test It
 
 `test/policy_test.rb` tests the rules against the shipped `guardrails.yml`
 with nothing but minitest. `test/guardrails_test.rb` serves the plugin on a
@@ -408,9 +481,9 @@ end
 
 ```shell
 $ bundle exec rake
-...............
+...................
 
-15 runs, 53 assertions, 0 failures, 0 errors, 0 skips
+19 runs, 63 assertions, 0 failures, 0 errors, 0 skips
 Running RuboCop...
 Inspecting 6 files
 ......
@@ -418,7 +491,7 @@ Inspecting 6 files
 6 files inspected, no offenses detected
 ```
 
-## Step 10: Run It Beyond Loopback
+## Step 11: Run It Beyond Loopback
 
 A plugin on another machine is called over mutual TLS. Give the plugin its
 certificate, and the CA the server's client certificate must chain to:

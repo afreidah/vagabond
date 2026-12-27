@@ -619,7 +619,7 @@ for a call before `Start`, `Internal` for anything else.
   boundary is the microVM and the network rules in [Networking](#networking).
 - Output past `--max-log-mib` loses its front, so a workload's log takes at
   most that, plus a 256 KiB chunk, of the filesystem `--state-dir` is on.
-- A workload's environment, rendered Vault secrets included, is kept in the
+- A workload's environment, rendered secrets included, is kept in the
   spec of the container the agent makes in containerd for the image's
   snapshot, readable by root on the node until `Release` deletes it. The
   daemon passes it to the guest over vsock; its records under `--state-dir`

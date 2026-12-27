@@ -36,7 +36,6 @@ const (
 	AttrInternetEgress  = Prefix + "internet"
 	AttrPrivateNetwork  = Prefix + "private_network"
 	AttrArbitraryImages = Prefix + "arbitrary_images"
-	AttrVault           = Prefix + "vault"
 	AttrFiles           = Prefix + "files"
 	AttrServices        = Prefix + "services"
 	AttrIsolation       = Prefix + "isolation"
@@ -52,7 +51,6 @@ var featureAttributes = []struct {
 	{FeatureInternetEgress, AttrInternetEgress},
 	{FeaturePrivateNetwork, AttrPrivateNetwork},
 	{FeatureArbitraryImages, AttrArbitraryImages},
-	{FeatureVault, AttrVault},
 	{FeatureFiles, AttrFiles},
 	{FeatureServices, AttrServices},
 }

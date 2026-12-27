@@ -233,16 +233,13 @@ type StoreBlock struct {
 // implements it, so one plugin can be registered twice against two accounts.
 // Enabled is a pointer so an omitted value means enabled, not false. Config is
 // undecoded because its shape belongs to the plugin, which decodes and reports
-// on its own block. Vault lets the provider take tasks that read secrets from
-// Vault; which platforms keep a task's environment is the operator's call.
-// Meta is the operator's own key/value pairs, reaching admission as provider.meta.*
-// attributes Vagabond never interprets.
+// on its own block. Meta is the operator's own key/value pairs, reaching
+// admission as provider.meta.* attributes Vagabond never interprets.
 type Provider struct {
 	Name    string `hcl:"name,label"`
 	Type    string `hcl:"type"`
 	Enabled *bool  `hcl:"enabled,optional"`
 	Tier    *int   `hcl:"tier,optional"` // lower is tried first; 0 when unset
-	Vault   bool   `hcl:"vault,optional"`
 
 	Config      *job.RawBlock     `hcl:"config,block"`
 	Credentials *CredentialsBlock `hcl:"credentials,block"`
@@ -437,12 +434,6 @@ func (f *File) validate() hcl.Diagnostics {
 		providers[p.Name] = true
 
 		diags = append(diags, p.validate()...)
-
-		if p.Vault && f.Server.VaultConfig() == nil {
-			diags = append(diags, hclx.Error("Provider takes Vault secrets with no vault block", fmt.Sprintf(
-				"Provider %q sets vault = true, but the server block has no vault block, so nothing "+
-					"can log in to Vault for its tasks.", p.Name)))
-		}
 	}
 
 	diags = append(diags, f.validateNamespaces(providers)...)

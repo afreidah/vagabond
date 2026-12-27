@@ -81,8 +81,7 @@ func TestTemplate_Mode(t *testing.T) {
 // -------------------------------------------------------------------------
 
 // A submission's secrets are its secret metadata and every rendered value,
-// file contents included, longest first; metadata not marked secret is not
-// among them.
+// file contents included; metadata not marked secret is not among them.
 func TestTask_Secrets(t *testing.T) {
 	task := &Task{
 		Meta:       map[string]string{"token": "tok-123456", "repo": "afreidah/vagabond"},
@@ -94,8 +93,8 @@ func TestTask_Secrets(t *testing.T) {
 		Files: []RenderedFile{{Path: "secrets/a", Content: "BEGIN s3cret END"}},
 	})
 
-	want := []string{"BEGIN s3cret END", "tok-123456", "s3cret", "s3"}
-	if got := rendered.secrets(); !slices.Equal(got, want) {
+	want := []string{"BEGIN s3cret END", "s3", "s3cret", "tok-123456"}
+	if got := slices.Sorted(slices.Values(rendered.secrets())); !slices.Equal(got, want) {
 		t.Errorf("secrets() = %q, want %q", got, want)
 	}
 

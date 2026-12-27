@@ -51,8 +51,8 @@ Interactive version, with notes on each component:
   ([Workload identity](#workload-identity)).
 - Server to job plugins, with `job_plugin` blocks: gRPC calls to `Describe`,
   `Mutate` and `Validate` while a job is registered, dispatched, run or
-  planned, over mutual TLS, or in plain text on loopback
-  ([Job plugins](job-plugins.md)).
+  planned, and to `Fetch` for a task's plugin secrets at submit, over mutual
+  TLS, or in plain text on loopback ([Job plugins](job-plugins.md)).
 
 ## Pipeline
 
@@ -65,12 +65,12 @@ Interactive version, with notes on each stage:
 |---|---|---|
 | Parse and validate | `jobspec` | Decode HCL, substitute `${meta.*}`, check rules, report diagnostics against source lines |
 | Load | `jobs` | Load a job for `run`, `register` or `dispatch`; check dispatch metadata against `parameterized`; store and version registered jobs |
-| Job plugins | `submission` | Send the loaded job's JSON form to each plugin taking `mutate` in turn, applying its patch and loading the result again as a job file, then to every plugin taking `validate`; a refusal ends the request with its reasons |
+| Job plugins | `submission` | Send the loaded job's JSON form to each plugin taking `mutate` in turn, applying its patch and loading the result again as a job file, then to every plugin taking `validate`; a refusal ends the request with its reasons. Then check that each secret's provider is Vault or a plugin taking `fetch` |
 | Begin | `dispatch` | Record the dispatch as `running`, leased to this server |
-| Admission | `scheduler` | Run 17 checks in 4 tiers against every provider; each rejection carries a reason code |
+| Admission | `scheduler` | Run 16 checks in 4 tiers against every provider; each rejection carries a reason code |
 | Ranking | `scheduler` | Score each candidate with `headroom`, any affinities and, under `weighted` tiers, `tier`; the score is their mean. Under `strict` tiers candidates order by tier, then score |
 | Reserve | `dispatch`, `ledger` | Charge the task's declared worst case against every pool it meters, provider total and namespace share; a refusal moves to the next candidate without spending a retry |
-| Submit | `dispatch`, `render`, `providers/*` | Start an [execution runner](dispatch.md#execution-runners), which renders the task's templates, logging in to Vault for a task with a `vault` block, then hands the task to the plugin under a fresh execution ID |
+| Submit | `dispatch`, `render`, `providers/*` | Start an [execution runner](dispatch.md#execution-runners), which fetches the task's secrets from Vault or job plugins and renders its templates, logging in to Vault for a task with a `vault` block, then hands the task to the plugin under a fresh execution ID |
 | Watch | `dispatch` | Poll status from 2 s backing off to 15 s; a synchronous submission returns its result from `Submit` and is not polled |
 | Collect | `dispatch` | Read the result and capture the output into the store, recorded in one write. The task gets its answer here, or earlier when the execution goes `lost` or `Submit` fails |
 | Reroute | `dispatch` | On an `infrastructure` failure, move to the next ranked provider within the task's `retry` budget, while the runner finishes the steps below in the background |
@@ -152,8 +152,8 @@ Every package under `internal/`. `cmd/vagabond` only calls `cli.Run`.
 | `proxy` | The service proxy: hostnames to deployments, the caller check, each request sent to the best ranked provider with room, and the meter that charges instance time and requests |
 | `ptr` | Helpers for reading optional specification fields |
 | `quota` | Pool budgets, meters and periods, and arithmetic over usage |
-| `registry` | Builds providers from configuration and holds their capability snapshots, adding the Vault feature to a provider with `vault = true` and to each of its nodes; resolves a provider's credential again after a 401 or 403 |
-| `render` | Fetches a task's secrets, renders its templates into its environment or its files, and signs its identities at submit, logging in to Vault for a task with a `vault` block and revoking the login after unless a read took out a lease; every error rebuilt so it quotes no value |
+| `registry` | Builds providers from configuration and holds their capability snapshots, with each node's operator state; resolves a provider's credential again after a 401 or 403 |
+| `render` | Fetches a task's secrets from Vault or a job plugin, renders its templates into its environment or its files, and signs its identities at submit, logging in to Vault for a task with a `vault` block and revoking the login after unless a read took out a lease; every error rebuilt so it quotes no value |
 | `rest` | The one JSON-over-HTTP request path, for the API client, Cloud Run, Cloud Build, Code Engine and IBM IAM: a refusal kept with its status and body for the caller to classify, told apart from no answer; the check that an address is an `http` or `https` URL |
 | `scheduler` | Admission and ranking |
 | `server` | HTTP routes, followed output read from the store, agent connections, dispatches in the background, the deployer, the proxy's listener and route refresh, upkeep timers, lifecycle |
@@ -163,7 +163,7 @@ Every package under `internal/`. `cmd/vagabond` only calls `cli.Run`.
 | `state/postgres/pgtest` | Starts Postgres and CockroachDB containers for integration tests |
 | `state/postgres/sqlc` | Query code generated by sqlc |
 | `state/statetest` | The rules every store keeps, run against the memory and Postgres stores |
-| `submission` | The job plugins: a connection to each, what each describes, every `Mutate` and `Validate` call, each patch applied and the changed job loaded again and refused if it moved, the refusals collected, and the failure policy |
+| `submission` | The job plugins: a connection to each, what each describes, every `Mutate`, `Validate` and `Fetch` call, each patch applied and the changed job loaded again and refused if it moved, the refusals collected, the failure policy, and the check of each secret's provider |
 | `submission/submissiontest` | A job plugin served over real gRPC whose answers a test sets, recording what it was sent |
 | `telemetry` | The logger, tracer and Prometheus metrics the server and agent build once from their flags and hand to every component, the span helpers, and the metrics and pprof listener ([Telemetry](telemetry.md)) |
 | `testkit` | Helpers the tests of every package share: waiting for a condition, an execution ID, an HCL body from a snippet, a job file on disk, a loopback port |
@@ -207,7 +207,6 @@ result.
 | Healthy | Whether the provider answered its last refresh; for a `containerd` or `firecracker` provider, whether any node in its pool running its executor is connected, read on every plan | With capabilities |
 | Meta | `meta` in the `provider` block, as `provider.meta.*` | Fixed at startup |
 | Tier | `tier` in the `provider` block | Fixed at startup |
-| Vault | `vault` in the `provider` block, added to its capabilities and each node's as `provider.vault` | Fixed at startup |
 | Quota limits, provider total and namespace share | `pool` blocks in the `provider` block, `quota` blocks in the `namespace` block | Fixed at startup |
 | Quota usage, provider total and namespace share | The ledger's snapshot of the store | Every 15 seconds, and before admitting each task at dispatch |
 
@@ -418,7 +417,7 @@ as a rendered template is.
 | Quota usage and open reservations | Store (`quota_usage`, `quota_reservations`) | Yes, except under `-dev` |
 | Providers and nodes disabled or drained through the API | Store (`disabled`), read into the registry every 5 seconds | Yes, except under `-dev` |
 | Identity signing keys | Store (`signing_keys`), read into the keyring at startup and every 10 minutes | Yes, except under `-dev`, where a restart makes a new key |
-| Rendered template values, a task's Vault token | Server memory, for one submission | No; never stored |
+| Fetched secrets, rendered template values, a task's Vault token | Server memory, for one submission | No; never stored |
 | Rendered files | Sent to the agent with the workload; on containerd under the agent's data directory at `files/<execution>/`, in a microVM in its root snapshot | On the node until the execution is released |
 | Capability snapshots and health | Server memory (registry) | No; rebuilt by the startup refresh |
 | Signing keys last read | Server memory (keyring) | No; re-read from the store at startup |

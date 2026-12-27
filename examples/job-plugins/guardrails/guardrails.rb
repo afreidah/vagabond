@@ -10,7 +10,8 @@
 # policy.rb decides from guardrails.yml: Docker Hub images pulled through a
 # mirror and default task timeouts as changes; checkouts from foreign
 # repositories, credentials in a job, unpinned images and private networks as
-# refusals. Run with bundle exec ruby guardrails.rb; --help lists its flags.
+# refusals. Fetch answers with the secrets each namespace may read. Run with
+# bundle exec ruby guardrails.rb; --help lists its flags.
 # -------------------------------------------------------------------------------
 
 $LOAD_PATH.unshift(File.join(__dir__, 'lib'))
@@ -41,9 +42,9 @@ module Guardrails
       @logger = logger
     end
 
-    # --- both hooks, for every operation, so no operations are listed ---
+    # --- every hook, for every operation, so no operations are listed ---
     def describe(_request, _call)
-      V1::DescribeResponse.new(name: 'guardrails', version: VERSION, hooks: %i(HOOK_MUTATE HOOK_VALIDATE))
+      V1::DescribeResponse.new(name: 'guardrails', version: VERSION, hooks: %i(HOOK_MUTATE HOOK_VALIDATE HOOK_FETCH))
     end
 
     # --- the policy's changes as one patch, with a note on each for the submitter ---
@@ -63,6 +64,15 @@ module Guardrails
       log(request, job, "refused: #{violations.map(&:code).uniq.join(', ')}") unless violations.empty?
 
       V1::ValidateResponse.new(violations: violations.map { |v| V1::Violation.new(code: v.code, message: v.message) })
+    end
+
+    # --- the secret at the request's path, refused when its namespace may not read one there ---
+    def fetch(request, _call)
+      values = @policy.secret(request.namespace, request.path)
+      raise GRPC::PermissionDenied, "#{request.namespace} may not read #{request.path}" if values.nil?
+
+      @logger.info("fetch #{request.namespace}/#{request.job}/#{request.task} read #{request.path}")
+      V1::FetchResponse.new(values: values)
     end
 
     private

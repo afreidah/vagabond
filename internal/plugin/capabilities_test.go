@@ -173,13 +173,13 @@ func TestCloudContainer_SharesNothing(t *testing.T) {
 // Has asks for every feature named at once: a set carries all of them or does
 // not, and asking for none is always met.
 func TestFeatures_Has(t *testing.T) {
-	set := FeatureInternetEgress | FeatureVault
+	set := FeatureInternetEgress | FeatureFiles
 
-	if !set.Has(FeatureInternetEgress|FeatureVault) || !set.Has(0) {
+	if !set.Has(FeatureInternetEgress|FeatureFiles) || !set.Has(0) {
 		t.Errorf("%b does not have what it carries", set)
 	}
 
-	if set.Has(FeatureVault | FeaturePrivateNetwork) {
+	if set.Has(FeatureFiles | FeaturePrivateNetwork) {
 		t.Errorf("%b has a feature it lacks", set)
 	}
 }

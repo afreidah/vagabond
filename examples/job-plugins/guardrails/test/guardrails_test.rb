@@ -54,13 +54,30 @@ class PluginTest < Minitest::Test
     V1::HookRequest.new(operation: :OPERATION_REGISTER, namespace: 'ci', caller: 'ci-runner', job: JSON.generate(job))
   end
 
-  # --- both hooks, and no operations so the server calls it for all of them ---
+  # --- every hook, and no operations so the server calls it for all of them ---
   def test_describe
     resp = @stub.describe(V1::DescribeRequest.new)
 
     assert_equal ['guardrails', Guardrails::VERSION], [resp.name, resp.version]
-    assert_equal %i(HOOK_MUTATE HOOK_VALIDATE), resp.hooks.to_a
+    assert_equal %i(HOOK_MUTATE HOOK_VALIDATE HOOK_FETCH), resp.hooks.to_a
     assert_empty resp.operations.to_a
+  end
+
+  # --- a fetch answers with the values ci may read at the path, and logs the read ---
+  def test_fetch
+    resp = @stub.fetch(V1::FetchRequest.new(namespace: 'ci', job: 'lint', task: 'golangci', path: 'ci/registry'))
+
+    assert_equal({ 'username' => 'ci-bot', 'token' => 'demo-registry-token' }, resp.values.to_h)
+    assert_match %r{fetch ci/lint/golangci read ci/registry}, @log.string
+  end
+
+  # --- a namespace with no secret at the path is refused ---
+  def test_fetch_refused
+    error = assert_raises(GRPC::PermissionDenied) do
+      @stub.fetch(V1::FetchRequest.new(namespace: 'default', path: 'ci/registry'))
+    end
+
+    assert_match 'default may not read ci/registry', error.details
   end
 
   # --- mutate answers with a JSON patch and a warning per change, and logs them ---

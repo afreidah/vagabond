@@ -30,7 +30,6 @@ const (
 	ReasonDurationExceeded   Reason = "duration-exceeded"
 	ReasonNetworkUnsupported Reason = "network-unsupported"
 	ReasonImageUnsupported   Reason = "image-unsupported"
-	ReasonVaultUnsupported   Reason = "vault-unsupported"
 	ReasonFilesUnsupported   Reason = "files-unsupported"
 	ReasonServiceUnsupported Reason = "service-unsupported"
 	ReasonAttributeUnknown   Reason = "attribute-unknown"

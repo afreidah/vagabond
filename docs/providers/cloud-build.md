@@ -104,7 +104,6 @@ count.
 | `provider.internet` | `true` | `Features`, `FeatureInternetEgress` |
 | `provider.private_network` | `false` | `Features`, `FeaturePrivateNetwork` |
 | `provider.arbitrary_images` | `true` | `Features`, `FeatureArbitraryImages` |
-| `provider.vault` | `true` when the provider block sets `vault = true` | `Features`, `FeatureVault` |
 | `provider.files` | `false` | `Features`, `FeatureFiles` |
 | `provider.isolation` | `container` | `Isolation` |
 | `provider.estimated_cost` | `0` | `EstimatedCost` |
@@ -146,12 +145,12 @@ build has no source: an image that needs code fetches it itself, as the
 example in [CI on free quota](https://vagabond.munchbox.cc/guides/ci-on-free-quota/)
 does.
 
-**Secrets:** a rendered Vault secret is a literal value in `steps[0].env`,
+**Secrets:** a rendered secret is a literal value in `steps[0].env`,
 which stays in the build's record: the Cloud Build API has no method to
 delete a build, and the provider releases nothing. Anyone who can read the
-project's builds can read it, for as long as Google keeps the build. Set
-`vault = true` on the provider only where that is acceptable
-([Configuration](../configuration.md#vault-secrets)).
+project's builds can read it, for as long as Google keeps the build. Keep
+tasks with secrets off this provider where that is not acceptable
+([Dispatch](../dispatch.md#where-the-values-end-up)).
 
 ## Operations
 

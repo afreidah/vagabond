@@ -192,7 +192,7 @@ traced ([Telemetry](telemetry.md#proxy)).
 `component=render` writes one message, at `warn`: `revoking a task's Vault
 token failed; it lasts until it expires`, with the Vault error in `error` and
 the dispatch's and execution's context fields
-([Dispatch: templates and Vault](dispatch.md#templates-and-vault)).
+([Dispatch: Secrets and templates](dispatch.md#secrets-and-templates)).
 
 `component=telemetry` writes `serving telemetry` at `info`, with
 `listen_addr` and `pprof`, and `serving telemetry failed` at `error`, on the

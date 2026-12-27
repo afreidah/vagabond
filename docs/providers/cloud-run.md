@@ -166,7 +166,6 @@ Returned from constants on every refresh. No API call is made, so a
 | `provider.internet` | `true` | `Features`, `FeatureInternetEgress` |
 | `provider.private_network` | `false` | `Features`, `FeaturePrivateNetwork` |
 | `provider.arbitrary_images` | `true` | `Features`, `FeatureArbitraryImages` |
-| `provider.vault` | `true` when the provider block sets `vault = true` | `Features`, `FeatureVault` |
 | `provider.files` | `false` | `Features`, `FeatureFiles` |
 | `provider.estimated_cost` | `0` | `EstimatedCost` |
 
@@ -246,14 +245,14 @@ rendered over both. Validation refuses an `env` value that is not a string; one 
 still fails to evaluate fails the submission as `internal`, never a container
 with no environment.
 
-**Secrets:** a rendered Vault secret is a literal value in the execution's
+**Secrets:** a rendered secret is a literal value in the execution's
 Job, as every variable is. Google's documentation says environment variables
 are visible to anyone with project Viewer permissions or more, and
 `gcloud run jobs describe` prints them. The Job is deleted by `Release`, or
 by a cancel ([Cleanup](#cleanup)). Creating it is an Admin Activity audit log
 entry, kept 400 days; Google does not document whether that entry records the
-container's environment. Set `vault = true` on the provider only where that
-is acceptable ([Configuration](../configuration.md#vault-secrets)).
+container's environment. Keep tasks with secrets off this provider where
+that is not acceptable ([Dispatch](../dispatch.md#where-the-values-end-up)).
 
 **Retries:** `maxRetries` is always `0`. Cloud Run's default of 3 would run a
 failing task up to four times and bill each run while the ledger records one

@@ -81,7 +81,7 @@ One container per execution, on the node's containerd.
   `VAGABOND_META_*` variables from `meta` and what its
   [templates](job-specification.md#template-block) rendered; the task's
   values win on the same name. See [`env` block](job-specification.md#env-block).
-- **Secrets:** a rendered Vault secret is in the container's spec, kept in
+- **Secrets:** a rendered secret is in the container's spec, kept in
   containerd's metadata on the node and readable by root there, as with
   `ctr containers info`, until `Release` deletes the container
   ([Release](#release)).

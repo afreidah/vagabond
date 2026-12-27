@@ -59,9 +59,7 @@ type Registry struct {
 // switch and a failed check are different rejections with different fixes.
 // credentials is where the credential comes from, resolved again when the
 // platform rejects it; recredentialed is when that last happened, under
-// recredential. vault is the operator letting the provider take tasks that
-// read Vault secrets, added to what admission reads rather than told to the
-// plugin.
+// recredential.
 type entry struct {
 	name     string
 	provider plugin.Provider
@@ -70,7 +68,6 @@ type entry struct {
 	tier     int
 	enabled  bool
 	healthy  bool
-	vault    bool
 
 	capabilities plugin.Capabilities
 
@@ -209,7 +206,6 @@ func newEntry(
 		limits:      limits,
 		tier:        cfg.TierOf(),
 		enabled:     cfg.IsEnabled(),
-		vault:       cfg.Vault,
 		credentials: cfg.Credentials,
 
 		// Healthy until a refresh says otherwise, so all are usable before one.
@@ -366,9 +362,9 @@ func (r *Registry) placer(name string) func(service *job.Job) []string {
 }
 
 // snapshot is what e can take and whether it is healthy, read now from a
-// provider made of nodes, with what the registry adds: the Vault feature, on
-// the provider and each node, and each node an operator turned off. Called
-// with r.mu held.
+// provider made of nodes, with what the registry adds: the services feature
+// only for a provider implementing the contract, and each node an operator
+// turned off. Called with r.mu held.
 func (r *Registry) snapshot(e *entry) (plugin.Capabilities, bool) {
 	caps, healthy := e.capabilities.Clone(), e.healthy
 
@@ -380,22 +376,14 @@ func (r *Registry) snapshot(e *entry) (plugin.Capabilities, bool) {
 		healthy = err == nil
 	}
 
-	if e.vault {
-		caps.Features |= plugin.FeatureVault
-	}
-
 	// Only a provider that implements the contract can be handed a service
 	if _, ok := e.provider.(plugin.Service); !ok {
 		caps.Features &^= plugin.FeatureServices
 	}
 
-	// Set on each node, which admission judges alone; the snapshot is this call's own to change.
+	// Marked on each node, which admission judges alone; the snapshot is this call's own to change.
 	for i := range caps.Members {
 		m := &caps.Members[i]
-
-		if e.vault {
-			m.Capabilities.Features |= plugin.FeatureVault
-		}
 
 		if d, ok := r.disabled[state.Ref{Kind: state.KindNode, Name: m.Name}]; ok {
 			m.Disabled = &d

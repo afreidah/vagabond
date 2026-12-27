@@ -23,9 +23,10 @@ import (
 )
 
 // Plugin is a job plugin that describes Hooks and Operations, answers its
-// mutate hook with Patch and its validate hook with Violations, and both with
-// Warnings. Each hook call waits Delay, then fails with Err when it is set.
-// Set the fields before Serve.
+// mutate hook with Patch and its validate hook with Violations, both with
+// Warnings, and a fetch with the values Secrets holds at its path. Each hook
+// call waits Delay, then fails with Err when it is set. Set the fields before
+// Serve.
 type Plugin struct {
 	jobpluginv1.UnimplementedJobPluginServer
 
@@ -34,12 +35,14 @@ type Plugin struct {
 	Patch      string
 	Violations []*jobpluginv1.Violation
 	Warnings   []string
+	Secrets    map[string]map[string]string
 	Delay      time.Duration
 	Err        error
 
 	mu        sync.Mutex
 	describes int
 	requests  map[jobpluginv1.Hook][]*jobpluginv1.HookRequest
+	fetched   []*jobpluginv1.FetchRequest
 }
 
 // Serve serves p on a free loopback port with opts until the test ends or
@@ -105,6 +108,20 @@ func (p *Plugin) Validate(ctx context.Context, req *jobpluginv1.HookRequest) (*j
 	return &jobpluginv1.ValidateResponse{Violations: p.Violations, Warnings: p.Warnings}, nil
 }
 
+// Fetch answers with the values Secrets holds at the request's path, once the
+// call is kept.
+func (p *Plugin) Fetch(ctx context.Context, req *jobpluginv1.FetchRequest) (*jobpluginv1.FetchResponse, error) {
+	p.mu.Lock()
+	p.fetched = append(p.fetched, req)
+	p.mu.Unlock()
+
+	if err := p.wait(ctx); err != nil {
+		return nil, err
+	}
+
+	return &jobpluginv1.FetchResponse{Values: p.Secrets[req.GetPath()]}, nil
+}
+
 // took keeps req as a call to hook, waits out Delay or the call's end, and
 // returns Err.
 func (p *Plugin) took(ctx context.Context, hook jobpluginv1.Hook, req *jobpluginv1.HookRequest) error {
@@ -117,6 +134,11 @@ func (p *Plugin) took(ctx context.Context, hook jobpluginv1.Hook, req *jobplugin
 	p.requests[hook] = append(p.requests[hook], req)
 	p.mu.Unlock()
 
+	return p.wait(ctx)
+}
+
+// wait waits out Delay or the call's end, and returns Err.
+func (p *Plugin) wait(ctx context.Context) error {
 	select {
 	case <-time.After(p.Delay):
 	case <-ctx.Done():
@@ -135,6 +157,14 @@ func (p *Plugin) Requests(hook jobpluginv1.Hook) []*jobpluginv1.HookRequest {
 	defer p.mu.Unlock()
 
 	return append([]*jobpluginv1.HookRequest(nil), p.requests[hook]...)
+}
+
+// Fetched is what each fetch was sent, in order.
+func (p *Plugin) Fetched() []*jobpluginv1.FetchRequest {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	return append([]*jobpluginv1.FetchRequest(nil), p.fetched...)
 }
 
 // Describes is how many times the plugin was asked to describe itself.

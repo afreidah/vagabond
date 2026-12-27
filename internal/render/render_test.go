@@ -7,14 +7,15 @@
 // their lines become the environment or a file, what env reads, and that every
 // failure says where it happened without quoting what was rendered. Identities
 // are signed with a keyring over the memory store and handed over as variables
-// and files. Reading Vault is tested against a real one in the integration
-// suite.
+// and files, and plugin secrets are fetched from a job plugin served over real
+// gRPC. Reading Vault is tested against a real one in the integration suite.
 // -------------------------------------------------------------------------------
 
 package render
 
 import (
 	"errors"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -22,10 +23,18 @@ import (
 	"github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/google/go-cmp/cmp"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
+	"github.com/afreidah/vagabond/internal/config"
 	"github.com/afreidah/vagabond/internal/identity"
 	"github.com/afreidah/vagabond/internal/job"
+	"github.com/afreidah/vagabond/internal/jobspec"
 	"github.com/afreidah/vagabond/internal/state/memory"
+	"github.com/afreidah/vagabond/internal/submission"
+	"github.com/afreidah/vagabond/internal/submission/submissiontest"
+	"github.com/afreidah/vagabond/internal/telemetry"
+	jobpluginv1 "github.com/afreidah/vagabond/jobplugin/v1"
 )
 
 // -------------------------------------------------------------------------
@@ -33,7 +42,37 @@ import (
 // -------------------------------------------------------------------------
 
 // noVault is a renderer on a server with no vault block.
-var noVault = New(nil, nil, nil)
+var noVault = New(nil, nil, nil, nil)
+
+// taskOf is the one task of the job file src, parsed as register would.
+func taskOf(t *testing.T, src string) *job.Task {
+	t.Helper()
+
+	parsed, diags := jobspec.Parse(jobspec.Config{Filename: "test.vagabond.hcl", Source: []byte(src)})
+	if diags.HasErrors() {
+		t.Fatalf("Parse() = %s", diags.Error())
+	}
+
+	return &parsed.Spec.Jobs[0].Tasks[0]
+}
+
+// withPlugin is a renderer with no Vault whose secrets come from plugin,
+// served as the job plugin named store.
+func withPlugin(t *testing.T, plugin *submissiontest.Plugin) *Renderer {
+	t.Helper()
+
+	addr, _ := submissiontest.Serve(t, plugin)
+
+	plugins, _, err := submission.New([]config.JobPluginBlock{{Name: "store", Address: addr}},
+		telemetry.Of(slog.New(slog.DiscardHandler), nil))
+	if err != nil {
+		t.Fatalf("submission.New() = %v", err)
+	}
+
+	t.Cleanup(func() { _ = plugins.Close() })
+
+	return New(nil, nil, plugins, telemetry.Of(slog.New(slog.DiscardHandler), nil))
+}
 
 // taskWith is a task with one env template per text, and a vault block when
 // login is set.
@@ -63,7 +102,7 @@ func signing(t *testing.T) *Renderer {
 		t.Fatalf("Refresh() = %v", err)
 	}
 
-	return New(nil, keys, nil)
+	return New(nil, keys, nil, nil)
 }
 
 // claims are what token says, read without checking its signature, which the
@@ -229,11 +268,107 @@ func TestRender_Identities(t *testing.T) {
 func TestRender_IdentityWithoutAKey(t *testing.T) {
 	t.Parallel()
 
-	r := New(nil, identity.New(memory.NewSigningKeys(), "", time.Now), nil)
+	r := New(nil, identity.New(memory.NewSigningKeys(), "", time.Now), nil, nil)
 	task := &job.Task{Identities: []job.Identity{{Name: "aws", Aud: []string{"sts.amazonaws.com"}, Env: true}}}
 
 	if _, err := r.Render(t.Context(), workload, task); !errors.Is(err, identity.ErrNoKey) {
 		t.Errorf("Render() = %v, want ErrNoKey", err)
+	}
+}
+
+// -------------------------------------------------------------------------
+// PLUGIN SECRETS
+// -------------------------------------------------------------------------
+
+// pluginJob reads two secrets from the store plugin, the second sent the
+// first's token, into its env, in a task with a vault block it never logs in
+// with.
+const pluginJob = `
+job "build" {
+  meta {
+    region = "us-east"
+  }
+
+  task "compile" {
+    driver = "container"
+    vault {}
+
+    config {
+      image = "golang:1.27"
+    }
+
+    secret "registry" {
+      provider = "store"
+      path     = "ci/registry"
+
+      env {
+        REGION = "${meta.region}"
+      }
+    }
+
+    secret "mirror" {
+      provider = "store"
+      path     = "ci/mirror"
+
+      env {
+        LOGIN = "${secret.registry.token}"
+      }
+    }
+
+    env {
+      PASS = "${secret.mirror.pass}"
+    }
+  }
+}
+`
+
+// Plugin secrets are fetched in order for the workload, each sent its env as
+// it reads with the metadata and the secrets before it, and their values
+// reach the task's env and its scrubbing. Vault is not logged in to, since no
+// secret or template reads it.
+func TestRender_PluginSecrets(t *testing.T) {
+	t.Parallel()
+
+	plugin := &submissiontest.Plugin{
+		Hooks: []jobpluginv1.Hook{jobpluginv1.Hook_HOOK_FETCH},
+		Secrets: map[string]map[string]string{
+			"ci/registry": {"token": "t0ken"},
+			"ci/mirror":   {"pass": "p4ssword"},
+		},
+	}
+
+	got, err := withPlugin(t, plugin).Render(t.Context(), workload, taskOf(t, pluginJob))
+	if err != nil {
+		t.Fatalf("Render() = %v", err)
+	}
+
+	if pass := environment(t, got)["PASS"]; pass != "p4ssword" {
+		t.Errorf("Render() PASS = %q, want the mirror's password", pass)
+	}
+
+	sent := plugin.Fetched()
+	if len(sent) != 2 || sent[0].GetPath() != "ci/registry" || sent[0].GetEnv()["REGION"] != "us-east" ||
+		sent[0].GetExecution() != "e1" || sent[1].GetEnv()["LOGIN"] != "t0ken" {
+		t.Errorf("Fetched() = %v, want the registry sent the region, then the mirror sent its token", sent)
+	}
+
+	if err := got.Scrub(errors.New("t0ken p4ssword")); err.Error() != job.Redacted+" "+job.Redacted {
+		t.Errorf("Scrub() = %q, want both values replaced", err)
+	}
+}
+
+// A plugin's failed fetch fails the render, naming the secret.
+func TestRender_PluginSecretFails(t *testing.T) {
+	t.Parallel()
+
+	plugin := &submissiontest.Plugin{
+		Hooks: []jobpluginv1.Hook{jobpluginv1.Hook_HOOK_FETCH},
+		Err:   status.Error(codes.NotFound, "nothing at ci/registry"),
+	}
+
+	_, err := withPlugin(t, plugin).Render(t.Context(), workload, taskOf(t, pluginJob))
+	if err == nil || !strings.Contains(err.Error(), `secret "registry"`) || !strings.Contains(err.Error(), "nothing at ci/registry") {
+		t.Errorf("Render() = %v, want the registry secret's failure", err)
 	}
 }
 

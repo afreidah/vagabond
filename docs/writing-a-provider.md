@@ -334,8 +334,9 @@ provider.
 - For capabilities that change between refreshes and cost nothing to read.
 - A live provider is skipped by `Refresh`. `LiveCapabilities` is read on every
   plan; an error marks the provider unhealthy for that plan.
-- Each call returns a snapshot of its own, since the registry may add
-  `FeatureVault` to it.
+- Each call returns a snapshot of its own, since the registry changes it:
+  it clears `FeatureServices` from a provider without `plugin.Service` and
+  marks the nodes an operator disabled.
 - It must not do I/O or block: the registry calls it under its read lock while
   building admission inputs.
 
@@ -528,12 +529,8 @@ decides without calling the provider.
 | `FeatureInternetEgress` | `provider.internet` | `network-unsupported` | No egress |
 | `FeaturePrivateNetwork` | `provider.private_network` | `network-unsupported` | No private network |
 | `FeatureArbitraryImages` | `provider.arbitrary_images` | `image-unsupported` for a task naming `image` | Runs only its own images |
-| `FeatureVault` | `provider.vault` | `vault-unsupported` for a task with a `vault` block | Takes no task that reads Vault secrets |
 | `FeatureFiles` | `provider.files` | `files-unsupported` for a task whose templates write files | Takes no task with a file template |
 | `FeatureServices` | `provider.services` | `service-unsupported` for a service's task | Hosts no services |
-
-A plugin never sets `FeatureVault`. The registry adds it to the snapshot, and
-to each member's, when the provider block sets `vault = true`.
 
 A plugin sets `FeatureFiles` only when it places `plugin.Container.Files` in
 the task's `/local` and `/secrets`, as the pools do. A plugin without it is

@@ -95,8 +95,8 @@ window.vagabondDiagram = {
     },
     QCHECK: {
       title: 'Admission Quota Check',
-      badge: 'check', badgeText: 'check 17',
-      body: '<p>The <code>quota</code> checker, last of the 17 admission checks, finds the first pool where <code>used + charge &gt; limit</code>: the provider&rsquo;s pools in configured order, then the namespace&rsquo;s share. Exactly reaching the limit fits.</p><p>It applies only when <code>max_cost_usd</code> is unset or 0. A job with <code>max_cost_usd &gt; 0</code> passes at any usage. It reads the usage snapshot, not the store. A service is checked for one block: a provider without room for it is rejected, and the proxy routes the service no requests there until the reason clears, while its deployment stays.</p><p><a href="../admission/">Admission and ranking diagram &rarr;</a></p>'
+      badge: 'check', badgeText: 'check 16',
+      body: '<p>The <code>quota</code> checker, last of the 16 admission checks, finds the first pool where <code>used + charge &gt; limit</code>: the provider&rsquo;s pools in configured order, then the namespace&rsquo;s share. Exactly reaching the limit fits.</p><p>It applies only when <code>max_cost_usd</code> is unset or 0. A job with <code>max_cost_usd &gt; 0</code> passes at any usage. It reads the usage snapshot, not the store. A service is checked for one block: a provider without room for it is rejected, and the proxy routes the service no requests there until the reason clears, while its deployment stays.</p><p><a href="../admission/">Admission and ranking diagram &rarr;</a></p>'
     },
     EXHAUSTED: {
       title: 'quota-exhausted',

@@ -5,8 +5,9 @@
 #
 # mirror applies to every job: Docker Hub images are pulled through it instead,
 # away from Docker Hub's pull limits. Credentials in a job and unpinned images
-# are refused everywhere. Each namespace listed adds its own rules; a namespace
-# not listed gets only those.
+# are refused everywhere. Each namespace listed adds its own rules, and the
+# secrets its tasks may fetch; a namespace not listed gets only those, and no
+# secrets. The values here are for the demo: a real plugin reads its store.
 # -------------------------------------------------------------------------------
 
 mirror: registry.internal:5000
@@ -20,3 +21,8 @@ namespaces:
       - https://github.com/afreidah/
     # --- tasks may not ask for the nodes' private networks ---
     deny_private_network: true
+    # --- what a secret block naming guardrails reads, by its path ---
+    secrets:
+      ci/registry:
+        username: ci-bot
+        token: demo-registry-token
