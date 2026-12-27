@@ -90,7 +90,7 @@ window.vagabondDiagram = {
     SINK: {
       title: 'Log: Chunks, Stored Every 1 s',
       badge: 'process', badgeText: 'logSink',
-      body: '<p>What the provider writes is cut into 256 KiB chunks. A chunk is stored as it fills, and the one filling is stored again at least every second while output arrives, so the store is never more than a second behind. Past <code>max_log_mib</code> (16 MiB) the front is dropped a chunk at a time.</p><p>A store write that fails keeps the output for the next one. A write the dispatch&rsquo;s lease refused ends the capture, since another server now holds the execution. However the capture ends, what arrived is stored.</p>'
+      body: '<p>What the provider writes has the task&rsquo;s secret values masked, each byte a <code>*</code>, the end that could begin one held back until what follows decides, then is cut into 256 KiB chunks. A chunk is stored as it fills, and the one filling is stored again at least every second while output arrives, so the store is never more than a second behind. Past <code>max_log_mib</code> (16 MiB) the front is dropped a chunk at a time.</p><p>A store write that fails keeps the output for the next one. A write the dispatch&rsquo;s lease refused ends the capture, since another server now holds the execution. However the capture ends, what arrived is stored.</p>'
     },
     CHUNKS: {
       title: 'execution_logs',
@@ -115,7 +115,7 @@ window.vagabondDiagram = {
     TAKEOVER: {
       title: 'Dispatch Claimed by Another Server',
       badge: 'background', badgeText: 'resume',
-      body: '<p>A server that claims a dispatch whose holder died restores a runner for each execution, and a running one gets a new capture. It reads the stored chunks back first: the first one stored is where the output now starts, and a last chunk not yet full is the one filling. The provider is then asked from <code>log.Len()</code>, so the capture carries on where the last server&rsquo;s stopped.</p><p>A follower on the old server sees its response end and asks again, reaching a server that reads the same store.</p><p><a href="../../docs/dispatch/#resuming">Resuming &rarr;</a></p>'
+      body: '<p>A server that claims a dispatch whose holder died restores a runner for each execution, and a running one gets a new capture. It reads the stored chunks back first: the first one stored is where the output now starts, and a last chunk not yet full is the one filling. The provider is then asked from <code>log.Len()</code>, so the capture carries on where the last server&rsquo;s stopped.</p><p>The secret values the last server rendered were never stored, so this capture masks nothing.</p><p>A follower on the old server sees its response end and asks again, reaching a server that reads the same store.</p><p><a href="../../docs/dispatch/#resuming">Resuming &rarr;</a></p>'
     },
     POOLCAP: {
       title: 'Node Stream from log.Len()',

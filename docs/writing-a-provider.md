@@ -263,8 +263,10 @@ provider.
   `log` holds what an earlier call, or another server before it took the
   dispatch over, already captured. A byte stream skips those bytes with
   `plugin.SkipWriter(log, log.Len())`. Cloud Logging has no byte positions,
-  so its capture matches the lines it lists against `log.WriteTo` instead
-  ([Cloud Run](providers/cloud-run.md#output)).
+  so its capture matches the lines it lists against `log.WriteTo` instead,
+  each through `log.Mask` first, since `log` holds the task's secret values
+  masked ([Cloud Run](providers/cloud-run.md#output),
+  [Dispatch](dispatch.md#secret-values-in-output)).
 - Return `nil` only once `ended` has closed and `log` holds all of the output.
   `ended` closes when the runner sees the execution terminal. A platform whose
   stream ends exactly when the workload does may then wait for `ended`, as

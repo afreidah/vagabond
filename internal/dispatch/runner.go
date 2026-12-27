@@ -54,6 +54,7 @@ type runner struct {
 	task     *job.Task
 
 	submitted  *execution.Result // the answer Submit carried, from a synchronous provider
+	mask       *job.Masker       // masks the rendered task's secret values in its output, nil once restored
 	logs       *capture          // the output being copied into the store, nil when it came with the answer
 	ranNothing bool              // the provider turned the work down or never got it
 	unanswered bool              // nothing says what ran, so it is charged as reserved
@@ -146,7 +147,7 @@ func (r *runner) drive(ctx, work context.Context) error {
 
 	// Once the provider has the work, its output is copied while it runs, until collect
 	if r.rec.LogsAt.IsZero() && r.submitted == nil {
-		r.logs = r.d.startCapture(work, r.provider, r.rec.ID, r.lease.key)
+		r.logs = r.d.startCapture(work, r.provider, r.rec.ID, r.lease.key, r.mask)
 		defer r.logs.stop()
 	}
 
@@ -186,7 +187,9 @@ func (r *runner) submit(ctx, work context.Context) (bool, error) {
 		return false, r.save(work)
 	}
 
-	sub, err := r.d.submit(ctx, r.provider, &r.rec, r.task)
+	sub, mask, err := r.d.submit(ctx, r.provider, &r.rec, r.task)
+	r.mask = mask
+
 	if err == nil {
 		if invalid := sub.Validate(); invalid != nil {
 			err = plugin.Internal(invalid)
@@ -396,7 +399,7 @@ func (r *runner) collect(work context.Context) error {
 		}
 	}
 
-	r.d.collectLogs(work, r.logs, &r.rec, result, r.lease.key)
+	r.d.collectLogs(work, r.logs, &r.rec, result, r.lease.key, r.mask)
 
 	if result != nil {
 		r.rec.Result = result

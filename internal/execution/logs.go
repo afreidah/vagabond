@@ -61,11 +61,15 @@ func (p *PlacedWriter) StartsAt(offset int64) error {
 // Log is an execution's stored output as a capture writes it while the
 // execution runs. A write appends, and Len is where the next one begins,
 // counted from the first byte the task printed, so a capture taken over from
-// another server resumes there. WriteTo writes what the log holds so far.
+// another server resumes there. WriteTo writes what the log holds so far. The
+// log masks the task's secret values as they are written, keeping their
+// length, and Mask is text as the log would hold it, for a capture matching
+// what it would write against what the log holds.
 type Log interface {
 	LogWriter
 	io.WriterTo
 	Len() int64
+	Mask(text string) string
 }
 
 // Place returns what each stored chunk of a read from byte offset goes through

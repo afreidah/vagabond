@@ -329,6 +329,11 @@ func (l *MemoryLog) WriteTo(w io.Writer) (int64, error) {
 	return int64(n), err
 }
 
+// Mask is text unchanged, since a MemoryLog masks nothing.
+func (*MemoryLog) Mask(text string) string {
+	return text
+}
+
 // String is what the log holds.
 func (l *MemoryLog) String() string {
 	l.mu.Lock()
