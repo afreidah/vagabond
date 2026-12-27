@@ -239,7 +239,8 @@ bytes in its text, a file's contents included, is replaced with `[redacted]`,
 longest first, so a value inside a longer one never leaves the rest of it
 behind. Shorter values are left as they are, since they would garble any
 message they happen to appear in. The error keeps its class, so it reroutes or
-stops as it would have. Only `Submit` errors are scrubbed.
+stops as it would have. Only `Submit` errors are scrubbed; the run's output is
+masked instead ([Secret values in output](#secret-values-in-output)).
 
 ### Revoking the Vault token
 
@@ -506,6 +507,37 @@ waiting client the output is whole, and releasing may destroy it.
   with `?follow=true` ([API](api.md#read-execution-logs)), or with
   `vagabond execution logs` ([CLI](cli.md)). `vagabond job run` follows each
   task's output that way.
+
+### Secret values in output
+
+Before output is stored, each value a [provider error](#provider-errors) would
+have replaced with `[redacted]` is masked instead: each of its bytes becomes
+`*`, newlines kept. That is every value of 4 bytes or more that the run's
+secrets fetched or its templates and identities rendered, a file's contents
+included, and every
+[secret metadata](job-specification.md#secret-metadata) value. Masked output
+is as long as what the task printed, so offsets still count from its first
+byte, and it shows how long each value is:
+
+```text
+$ vagabond execution logs 01a2b701-6ba4-76b7-813e-de6c4c2151b0
+logging in to registry.example.com as ci-bot with ************************
+Login Succeeded
+```
+
+- A value split across two writes, or across the end of a 256 KiB chunk, is
+  masked whole. The server holds back the end of what arrived while it could
+  begin a value, until what follows shows whether it does, and stores the rest
+  at once.
+- Shorter values are left as they are, since masking them would garble any
+  output they appear in.
+- A value printed in part, or encoded or escaped (base64, URL escaping, a JSON
+  string), does not match and is stored as printed. So is the start of a value
+  held back when the output ends without the rest of it.
+- Only the server that rendered the values masks with them. A runner restored
+  on another server ([Resuming](#resuming)), as when the server holding a
+  running execution restarts, holds none, since nothing stores them, and
+  stores the rest of the output as printed.
 
 ## Release
 

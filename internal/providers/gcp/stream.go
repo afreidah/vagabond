@@ -173,8 +173,8 @@ func backlog(ctx context.Context, body io.Reader, why *error) (<-chan *logEntry,
 // -------------------------------------------------------------------------
 
 // catchUp lists the entries filter matches and appends to log each whose line
-// log does not hold, a line held twice counting as two, returning the key of
-// every entry listed. A log ending part way through a line, as a server that
+// log does not hold, masked as log would hold it, a line held twice counting
+// as two, returning the key of every entry listed. A log ending part way through a line, as a server that
 // stopped mid-write leaves one, is ended first, so no line is joined to it.
 func (a *API) catchUp(ctx context.Context, filter string, log execution.Log) (map[entryKey]bool, error) {
 	var held bytes.Buffer
@@ -190,7 +190,7 @@ func (a *API) catchUp(ctx context.Context, filter string, log execution.Log) (ma
 	err := a.listEntries(ctx, filter, func(entry *logEntry) error {
 		listed[entry.key()] = true
 
-		if entry.TextPayload == "" || lines.take(entry.TextPayload) {
+		if entry.TextPayload == "" || lines.take(log.Mask(entry.TextPayload)) {
 			return nil
 		}
 

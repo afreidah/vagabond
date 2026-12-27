@@ -374,6 +374,9 @@ appends each whose line the log does not hold:
 - Lines are matched by their text and counted, so a line the log holds twice
   matches two entries. Nothing lives only in one server's memory: a capture
   another server began, as after a takeover, is finished from the log alone.
+- An entry's text is matched as the log would hold it, with the task's secret
+  values masked ([Dispatch](../dispatch.md#secret-values-in-output)), so a
+  line holding one is not appended again.
 - The tail's copies of what the catch-up listed, matched by `timestamp` and
   `insertId`, are dropped.
 - A log ending part way through a line, as a server that stopped mid-write

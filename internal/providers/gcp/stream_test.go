@@ -5,7 +5,8 @@
 //
 // A capture has to hold every line once however its pieces fall: the catch-up
 // before the tail, the tail's copies of what was listed, a line logged too late
-// for the tail, a log another capture began, and a line printed twice. The
+// for the tail, a log another capture began, a line printed twice, and a line
+// the log holds masked. The
 // decoder has to hand entries over as each chunk arrives, and say why a tail
 // ended, since a tail never ends of its own accord.
 // -------------------------------------------------------------------------------
@@ -103,6 +104,19 @@ func holding(text string) *plugin.MemoryLog {
 	return log
 }
 
+// maskingLog is a memory log masking secret, as the log of a task given it
+// does.
+type maskingLog struct {
+	*plugin.MemoryLog
+
+	secret string
+}
+
+// Mask is text with secret masked.
+func (l maskingLog) Mask(text string) string {
+	return strings.ReplaceAll(text, l.secret, strings.Repeat("*", len(l.secret)))
+}
+
 // -------------------------------------------------------------------------
 // CAPTURING
 // -------------------------------------------------------------------------
@@ -185,6 +199,20 @@ func TestCaptureEntries_ResumesFromTheLog(t *testing.T) {
 				t.Errorf("made %d lists and %d tails, want one list and no tail", lists, tails)
 			}
 		})
+	}
+}
+
+// A line the log holds masked matches its entry as the log would hold it, so
+// a capture made again does not write it twice.
+func TestCaptureEntries_MatchesMaskedLines(t *testing.T) {
+	t.Parallel()
+
+	log := maskingLog{MemoryLog: holding("TOKEN=**********\n"), secret: "tok-123456"}
+	_, a := newLogging(t, page("", keyed("TOKEN=tok-123456", "1"), keyed("next", "2")))
+
+	if err := a.CaptureEntries(t.Context(), testFilter, log, plugin.Finished()); err != nil ||
+		log.String() != "TOKEN=**********\nnext\n" {
+		t.Errorf("CaptureEntries() = %q, %v; want the masked line once, then the next", log.String(), err)
 	}
 }
 

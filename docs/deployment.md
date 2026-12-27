@@ -443,8 +443,11 @@ refused with Vault's 403, and the run fails without rerouting
   lease is left unrevoked, and Vault ends it and its leases at `token_ttl`,
   so a role for jobs reading database or cloud credentials needs one longer
   than their runs.
-- **What a task prints is its output.** A task that echoes a secret has it
-  stored with its output and shown by `execution logs`.
+- **A secret a task prints is masked, by one server.** The server that
+  submitted the run masks its secret values in the output it stores. One that
+  takes the run over after a restart has no values to mask with, and a value
+  printed in part or encoded never matches
+  ([Dispatch: Secret values in output](dispatch.md#secret-values-in-output)).
 
 ## Running agents
 

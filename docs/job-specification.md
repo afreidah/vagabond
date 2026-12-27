@@ -240,11 +240,12 @@ Vagabond keeps:
 - A provider error quoting the value has it replaced with `[redacted]` before
   it is recorded or returned, as for rendered template values (see
   [Provider errors](dispatch.md#provider-errors)).
+- Output the task prints has the value masked, each byte a `*`, before it is
+  stored ([Secret values in output](dispatch.md#secret-values-in-output)).
 
 The provider still receives the value in the task's environment and keeps it
 where it keeps the rest of the request, as it does rendered template values
-([Where the values end up](dispatch.md#where-the-values-end-up)). Output the
-task itself writes is not scrubbed.
+([Where the values end up](dispatch.md#where-the-values-end-up)).
 
 The `-meta` flag itself rejects a pair without `=` (`expected key=value, got "a"`),
 an empty key, and a key given twice (`key "a" was given more than once`).
@@ -1183,8 +1184,9 @@ secret "registry" {
 4. Render the templates, then sign the [identities](#identity-block).
 
 - The values reach only that submission's copy of the task, are kept out of
-  every record, and are scrubbed from errors: every string and number among
-  them of 4 characters or more. A task that prints one puts it in its output.
+  every record, are scrubbed from errors, and are masked in the task's output:
+  every string and number among them of 4 characters or more
+  ([Dispatch: Secret values in output](dispatch.md#secret-values-in-output)).
 - A failure fails the run without rerouting it, as a template's does
   ([Dispatch: Render failures](dispatch.md#render-failures)).
 - Every provider takes a task with secrets. Which platforms see the values
@@ -1278,8 +1280,8 @@ identity {
 - `file = true` places a file, so admission sends the task only to the
   `containerd` and `firecracker` pools, as for a file template. The file is
   `0644` and belongs to root inside the task.
-- The token is kept out of every record and scrubbed from errors, as a
-  rendered template is. A task that prints it puts it in its output.
+- The token is kept out of every record, scrubbed from errors and masked in
+  the task's output, as a rendered template is.
 - Any other attribute, such as Nomad's `change_mode`, is `Unsupported
   argument`, at its line.
 

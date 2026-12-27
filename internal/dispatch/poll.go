@@ -88,23 +88,23 @@ func boundedErr(ctx context.Context, call func(ctx context.Context) error) error
 // -------------------------------------------------------------------------
 
 // submit renders the task's templates for rec, once, then hands that
-// submission's copy of the task to provider. The execution ID is the
-// submission's idempotency key, so retrying it on a refreshed credential is
-// safe. A render that fails is internal: nothing ran, and rerouting would fail
-// the same way.
+// submission's copy of the task to provider, returning what masks its secret
+// values in its output. The execution ID is the submission's idempotency key,
+// so retrying it on a refreshed credential is safe. A render that fails is
+// internal: nothing ran, and rerouting would fail the same way.
 func (d *Dispatcher) submit(
 	ctx context.Context, provider plugin.Provider, rec *execution.Record, task *job.Task,
-) (plugin.Submission, error) {
+) (plugin.Submission, *job.Masker, error) {
 	task, err := d.render(ctx, rec, task)
 	if err != nil {
-		return plugin.Submission{}, plugin.Internal(err)
+		return plugin.Submission{}, nil, plugin.Internal(err)
 	}
 
 	sub, err := authorized(ctx, d, provider, "submit", func(ctx context.Context) (plugin.Submission, error) {
 		return provider.Submit(ctx, rec.ID, task)
 	})
 
-	return sub, task.Scrub(err)
+	return sub, task.Masker(), task.Scrub(err)
 }
 
 // errNoRenderer reports a task with templates or identities on a dispatcher

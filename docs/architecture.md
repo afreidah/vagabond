@@ -388,8 +388,8 @@ token; the Vault login is the `vault_default` identity.
 
 Without an `iss` claim, Vault's auth method sets no `bound_issuer`. The Vault
 login's token is sent to Vault once and is neither stored nor logged. A token
-handed to a task is in its environment or a file and is scrubbed from errors,
-as a rendered template is.
+handed to a task is in its environment or a file, and is scrubbed from errors
+and masked in the task's output, as a rendered template is.
 
 ```json
 {

@@ -5,9 +5,10 @@
 //
 // Where an execution's output ends up: copied from a provider that holds it
 // while the run goes, the call made again when it returns early, or taken from
-// the answer that carried it; cut into chunks with the front dropped past the
-// ceiling; resumed from what is stored; and marked truncated when it cannot
-// all be had, never failing the run.
+// the answer that carried it; masked of the task's secret values; cut into
+// chunks with the front dropped past the ceiling; resumed from what is
+// stored; and marked truncated when it cannot all be had, never failing the
+// run.
 // -------------------------------------------------------------------------------
 
 package dispatch
@@ -27,6 +28,7 @@ import (
 	"time"
 
 	"github.com/afreidah/vagabond/internal/execution"
+	"github.com/afreidah/vagabond/internal/job"
 	"github.com/afreidah/vagabond/internal/plugin"
 )
 
@@ -252,6 +254,64 @@ func TestCapture_TakesTheAnswer(t *testing.T) {
 	}
 }
 
+// A task's secret values are masked before its output is stored: one split
+// over two writes and a chunk's end, and one in the output that came with the
+// answer.
+func TestCapture_MasksSecretValues(t *testing.T) {
+	t.Parallel()
+
+	head := strings.Repeat("a", execution.LogChunk-5)
+
+	t.Run("captured", func(t *testing.T) {
+		t.Parallel()
+
+		_, reg := capturing(func(ctx context.Context, _ int, _ execution.ID, log execution.Log, ended <-chan struct{}) error {
+			for _, part := range []string{head + "tok-1", "23456\n"} {
+				if _, err := io.WriteString(log, part); err != nil {
+					return err
+				}
+			}
+
+			return awaitEnd(ctx, ended)
+		})
+
+		outcome, err := newDispatcher(t, reg).runTaskIn(t, secretTask(t, "tok-123456"), nil)
+		if err != nil {
+			t.Fatalf("RunTask() = %v", err)
+		}
+
+		if got := stored(t, reg, outcome.ID); got != head+"**********\n" {
+			t.Errorf("stored %d bytes ending %q, want the token masked", len(got), got[max(0, len(got)-16):])
+		}
+	})
+
+	t.Run("with the answer", func(t *testing.T) {
+		t.Parallel()
+
+		reg := newRegistry(&scriptedProvider{name: "a", pollsToFinish: 1, finalState: execution.StateSucceeded})
+
+		outcome, err := newDispatcher(t, reg).runTaskIn(t, secretTask(t, "scripted"), nil)
+		if err != nil {
+			t.Fatalf("RunTask() = %v", err)
+		}
+
+		if got := stored(t, reg, outcome.ID); got != "******** output\n" {
+			t.Errorf("stored %q, want the value masked", got)
+		}
+	})
+}
+
+// secretTask is a container task given value as secret metadata.
+func secretTask(t *testing.T, value string) *job.Task {
+	t.Helper()
+
+	task := containerTask(t, nil)
+	task.Meta = map[string]string{"token": value}
+	task.SecretMeta = []string{"token"}
+
+	return task
+}
+
 // Output past the ceiling loses its front a chunk at a time, and the record
 // says where what is kept begins.
 func TestCapture_DropsTheFrontPastTheCeiling(t *testing.T) {
@@ -381,7 +441,7 @@ func TestCapture_StoreDown(t *testing.T) {
 	store.failLogs = true
 
 	rec := &execution.Record{}
-	d.collectLogs(t.Context(), nil, rec, &execution.Result{Logs: []byte("output")}, execution.Lease{})
+	d.collectLogs(t.Context(), nil, rec, &execution.Result{Logs: []byte("output")}, execution.Lease{}, nil)
 
 	if !rec.LogsTruncated || rec.LogsAt.IsZero() {
 		t.Errorf("record truncated %t at %s, want truncated and captured", rec.LogsTruncated, rec.LogsAt)
@@ -564,26 +624,69 @@ func TestLogSink_FailedWrites(t *testing.T) {
 	}
 }
 
-// A chunk that fills while the store is down is stored by the next write,
-// which then carries on.
+// A chunk that fills while the store is down is stored by the next write, the
+// output past it kept and counted until then.
 func TestLogSink_FullChunkWaitsForTheStore(t *testing.T) {
 	t.Parallel()
 
 	store := &chunkStore{chunks: map[int64][]byte{}, fail: errors.New("store unreachable")}
 	s := store.sink(execution.DefaultMaxLogBytes)
 
-	if _, err := s.Write(full('a')); err == nil {
-		t.Fatal("Write() filling a chunk the store refused succeeded")
+	if _, err := s.Write(append(full('a'), 'b')); err == nil || s.Len() != execution.LogChunk+1 {
+		t.Fatalf("Write() filling a chunk the store refused = %v at %d, want the refusal with every byte counted", err, s.Len())
+	}
+
+	if s.flush() == nil || s.finish() == nil || s.Len() != execution.LogChunk+1 {
+		t.Fatalf("flush() and finish() while the store is down succeeded or lost output, at %d", s.Len())
 	}
 
 	store.fail = nil
 
-	if _, err := s.Write([]byte("b")); err != nil || s.flush() != nil {
+	if _, err := s.Write([]byte("c")); err != nil || s.flush() != nil {
 		t.Fatalf("Write() once the store is back = %v", err)
 	}
 
-	if len(store.chunks[0]) != execution.LogChunk || string(store.chunks[1]) != "b" {
-		t.Errorf("stored chunks of %d and %q, want the full chunk, then b", len(store.chunks[0]), store.chunks[1])
+	if len(store.chunks[0]) != execution.LogChunk || string(store.chunks[1]) != "bc" {
+		t.Errorf("stored chunks of %d and %q, want the full chunk, then bc", len(store.chunks[0]), store.chunks[1])
+	}
+}
+
+// A sink masking a secret holds back only what could begin it, counting it in
+// Len so a provider never writes it again and showing it to WriteTo, stores it
+// masked or as it was once what follows decides, and drops it when the output
+// is placed past a gap.
+func TestLogSink_Masks(t *testing.T) {
+	t.Parallel()
+
+	store := &chunkStore{chunks: map[int64][]byte{}}
+	s := store.sink(execution.DefaultMaxLogBytes)
+	s.mask = secretTask(t, "tok-123456").Masker()
+
+	_, _ = s.Write([]byte("out tok-1"))
+
+	if err := s.flush(); err != nil || string(store.chunks[0]) != "out " || s.Len() != 9 {
+		t.Fatalf("flush() = %v storing %q at %d, want the possible start held and counted", err, store.chunks[0], s.Len())
+	}
+
+	var held strings.Builder
+	if _, err := s.WriteTo(&held); err != nil || held.String() != "out tok-1" {
+		t.Errorf("WriteTo() = %v writing %q, want what was held too", err, held.String())
+	}
+
+	_, _ = s.Write([]byte("23456 end tok"))
+
+	if err := s.finish(); err != nil || string(store.chunks[0]) != "out ********** end tok" {
+		t.Errorf("finish() = %v storing %q, want the token masked and the rest released", err, store.chunks[0])
+	}
+
+	if got := s.Mask("TOKEN=tok-123456"); got != "TOKEN=**********" {
+		t.Errorf("Mask() = %q, want the token masked", got)
+	}
+
+	_, _ = s.Write([]byte(" tok-12"))
+
+	if err := s.StartsAt(execution.LogChunk); err != nil || s.Len() != execution.LogChunk {
+		t.Errorf("StartsAt() = %v at %d, want what was held dropped", err, s.Len())
 	}
 }
 

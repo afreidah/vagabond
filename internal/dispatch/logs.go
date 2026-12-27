@@ -10,12 +10,15 @@
 // the last stopped. The result is recorded only after the capture ends, since
 // recording it tells a waiting client the output is whole, and nothing is
 // released before then, since releasing may destroy it. A capture that cannot
-// finish leaves the record marked truncated, never failed.
+// finish leaves the record marked truncated, never failed. The task's secret
+// values are masked before anything is stored, by the server that rendered
+// them; a server that takes a capture over has no values to mask.
 // -------------------------------------------------------------------------------
 
 package dispatch
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -25,6 +28,7 @@ import (
 
 	"github.com/afreidah/vagabond/internal/backoff"
 	"github.com/afreidah/vagabond/internal/execution"
+	"github.com/afreidah/vagabond/internal/job"
 	"github.com/afreidah/vagabond/internal/panics"
 	"github.com/afreidah/vagabond/internal/plugin"
 	"github.com/afreidah/vagabond/internal/telemetry"
@@ -57,11 +61,12 @@ type capture struct {
 	err    error
 }
 
-// startCapture begins copying id's output into the store under key, from what
-// is stored already, when its provider holds the output. Otherwise it returns
-// nil, and collect writes the output that came with the result.
+// startCapture begins copying id's output into the store under key, masked by
+// mask, from what is stored already, when its provider holds the output.
+// Otherwise it returns nil, and collect writes the output that came with the
+// result.
 func (d *Dispatcher) startCapture(
-	ctx context.Context, provider plugin.Provider, id execution.ID, key execution.Lease,
+	ctx context.Context, provider plugin.Provider, id execution.ID, key execution.Lease, mask *job.Masker,
 ) *capture {
 	capturer, ok := provider.(plugin.LogCapturer)
 	if !ok {
@@ -73,7 +78,7 @@ func (d *Dispatcher) startCapture(
 
 	// Output is stored every second while it arrives, too often to trace
 	c := &capture{
-		sink:   d.newSink(telemetry.Untraced(ctx), id, key),
+		sink:   d.newSink(telemetry.Untraced(ctx), id, key, mask),
 		ended:  ended,
 		end:    sync.OnceFunc(func() { close(ended) }),
 		cancel: cancel,
@@ -108,7 +113,7 @@ func (c *capture) run(
 
 	// However the capture ends, what arrived is stored
 	defer func() {
-		if err := c.sink.flush(); c.err == nil {
+		if err := c.sink.finish(); c.err == nil {
 			c.err = err
 		}
 	}()
@@ -118,7 +123,7 @@ func (c *capture) run(
 			return capturer.CaptureLogs(ctx, id, c.sink, c.ended)
 		})
 		if err == nil {
-			err = c.sink.flush()
+			err = c.sink.finish()
 		}
 
 		return err
@@ -228,9 +233,11 @@ func (c *capture) stop() {
 
 // collectLogs records on rec where its output stands once nothing more of it
 // can come. A capture is told the workload has ended and waited for, within
-// captureTimeout; with none, the output that came with result is stored.
+// captureTimeout; with none, the output that came with result is stored,
+// masked by mask.
 func (d *Dispatcher) collectLogs(
 	ctx context.Context, c *capture, rec *execution.Record, result *execution.Result, key execution.Lease,
+	mask *job.Masker,
 ) {
 	var (
 		sink *logSink
@@ -254,10 +261,10 @@ func (d *Dispatcher) collectLogs(
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), captureTimeout)
 		defer cancel()
 
-		sink = d.newSink(ctx, rec.ID, key)
+		sink = d.newSink(ctx, rec.ID, key, mask)
 
 		if _, err = sink.Write(result.Logs); err == nil {
-			err = sink.flush()
+			err = sink.finish()
 		}
 	}
 
@@ -277,30 +284,34 @@ func (d *Dispatcher) collectLogs(
 // SINK
 // -------------------------------------------------------------------------
 
-// logSink is an execution's log as a capture writes it. What is written is cut
-// into chunks, each stored through store as it fills and the one filling at
-// least every flushInterval, the front dropped once more than limit has been
-// written. keep is the first chunk still stored and seq the one filling. A
-// store write that fails keeps what it would have stored for the next one,
-// unless the lease moved, which fails every write after it.
+// logSink is an execution's log as a capture writes it. What is written is
+// masked by mask, then cut into chunks, each stored through store as it fills
+// and the one filling at least every flushInterval, the front dropped once
+// more than limit has been written. keep is the first chunk still stored and
+// seq the one filling. A store write that fails keeps what it would have
+// stored for the next one, unless the lease moved, which fails every write
+// after it.
 type logSink struct {
 	store func(seq int64, data []byte, keepFrom int64) error
 	read  func(fromSeq int64, each func(seq int64, data []byte) error) error
 	limit int64
+	mask  *job.Masker // nil masks nothing
 
-	mu    sync.Mutex
-	buf   []byte
-	seq   int64
-	end   int64
-	keep  int64
-	dirty bool // buf holds output not yet stored
-	err   error
+	mu      sync.Mutex
+	buf     []byte
+	pending []byte // masked output left over when a full chunk could not be stored
+	seq     int64
+	end     int64
+	keep    int64
+	dirty   bool // buf holds output not yet stored
+	err     error
 }
 
-// newSink returns an empty sink storing id's output under key.
-func (d *Dispatcher) newSink(ctx context.Context, id execution.ID, key execution.Lease) *logSink {
+// newSink returns an empty sink storing id's output under key, masked by mask.
+func (d *Dispatcher) newSink(ctx context.Context, id execution.ID, key execution.Lease, mask *job.Masker) *logSink {
 	return &logSink{
 		limit: d.maxLogBytes,
+		mask:  mask,
 		store: func(seq int64, data []byte, keepFrom int64) error {
 			ctx, cancel := context.WithTimeout(ctx, recordTimeout)
 			defer cancel()
@@ -338,37 +349,50 @@ func (s *logSink) resume() error {
 	})
 }
 
-// Write appends p, storing every chunk it fills.
+// Write masks p and appends it, storing every chunk it fills. All of p is
+// taken even when a store write fails: what the masker holds back and what
+// could not be stored yet wait for the next write, and Len counts them, so a
+// provider never writes them again.
 func (s *logSink) Write(p []byte) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	written := 0
+	if s.err != nil {
+		return 0, s.err
+	}
 
-	for len(p) > 0 {
-		if s.err != nil {
-			return written, s.err
-		}
+	return len(p), s.fillLocked(s.mask.Mask(p))
+}
 
+// fillLocked appends what was pending, then data, storing every chunk it
+// fills. A store write that fails leaves the rest pending. The caller holds
+// mu.
+func (s *logSink) fillLocked(data []byte) error {
+	if len(s.pending) > 0 {
+		data, s.pending = append(s.pending, data...), nil
+	}
+
+	for len(data) > 0 {
 		if s.buf == nil {
 			s.buf = make([]byte, 0, execution.LogChunk)
 		}
 
-		take := min(execution.LogChunk-len(s.buf), len(p))
-		s.buf = append(s.buf, p[:take]...)
+		take := min(execution.LogChunk-len(s.buf), len(data))
+		s.buf = append(s.buf, data[:take]...)
 		s.end += int64(take)
 		s.dirty = true
-		p = p[take:]
-		written += take
+		data = data[take:]
 
 		if len(s.buf) == execution.LogChunk {
-			if err := s.flushLocked(); err != nil {
-				return written, err
+			if err := s.storeLocked(); err != nil {
+				s.pending = bytes.Clone(data)
+
+				return err
 			}
 		}
 	}
 
-	return written, nil
+	return nil
 }
 
 // StartsAt places what is written next at offset, the provider having dropped
@@ -378,11 +402,14 @@ func (s *logSink) StartsAt(offset int64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if offset%execution.LogChunk != 0 || offset < s.end {
-		return fmt.Errorf("output cannot be placed at byte %d after %d bytes", offset, s.end)
+	if end := s.lenLocked(); offset%execution.LogChunk != 0 || offset < end {
+		return fmt.Errorf("output cannot be placed at byte %d after %d bytes", offset, end)
 	}
 
-	s.buf, s.dirty = s.buf[:0], true
+	// Nothing written later continues what was held, so it is dropped with the rest
+	s.mask.Release()
+
+	s.buf, s.pending, s.dirty = s.buf[:0], nil, true
 	s.seq, s.end, s.keep = offset/execution.LogChunk, offset, offset/execution.LogChunk
 
 	return nil
@@ -393,7 +420,18 @@ func (s *logSink) Len() int64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	return s.end
+	return s.lenLocked()
+}
+
+// lenLocked is where what is written next begins: past what is in chunks, then
+// what is pending, then what the masker holds back. The caller holds mu.
+func (s *logSink) lenLocked() int64 {
+	return s.end + int64(len(s.pending)) + int64(len(s.mask.Held()))
+}
+
+// Mask is text with the task's secret values masked, as the log would hold it.
+func (s *logSink) Mask(text string) string {
+	return s.mask.Text(text)
 }
 
 // start is where what the log holds begins.
@@ -405,7 +443,7 @@ func (s *logSink) start() int64 {
 }
 
 // WriteTo writes what the log holds to w, after storing what has not been, so
-// the store holds all of it.
+// the store holds all of it, then what the masker holds back.
 func (s *logSink) WriteTo(w io.Writer) (int64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -422,16 +460,35 @@ func (s *logSink) WriteTo(w io.Writer) (int64, error) {
 
 		return err
 	})
+	if err != nil {
+		return written, err
+	}
 
-	return written, err
+	n, err := w.Write(s.mask.Held())
+
+	return written + int64(n), err
 }
 
-// flush stores what has arrived since the last store write, if anything has.
+// flush stores what has arrived since the last store write, if anything has,
+// leaving what the masker holds back for what follows it.
 func (s *logSink) flush() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	return s.flushLocked()
+}
+
+// finish stores everything written, what the masker held back included, once
+// no more output follows it.
+func (s *logSink) finish() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if err := s.fillLocked(s.mask.Release()); err != nil {
+		return err
+	}
+
+	return s.storeLocked()
 }
 
 // failed is the store write the lease refused, if one was.
@@ -460,9 +517,19 @@ func (s *logSink) flushEvery(ctx context.Context, d *Dispatcher) {
 	}
 }
 
-// flushLocked stores the chunk filling, moving on to the next once it is full.
-// The caller holds mu.
+// flushLocked stores what is pending and the chunk filling. The caller holds
+// mu.
 func (s *logSink) flushLocked() error {
+	if err := s.fillLocked(nil); err != nil {
+		return err
+	}
+
+	return s.storeLocked()
+}
+
+// storeLocked stores the chunk filling, moving on to the next once it is full.
+// The caller holds mu.
+func (s *logSink) storeLocked() error {
 	if s.err != nil || !s.dirty {
 		return s.err
 	}
