@@ -162,13 +162,16 @@ func (p *Provider) Capabilities(context.Context) (plugin.Capabilities, error) {
 }
 
 // LiveCapabilities builds the provider from its connected nodes: one member
-// per node, sized by the room it has left and in placement order. No nodes is
-// an error, which marks the provider unhealthy. An instance is billed while it
-// waits out its idle time, to the millisecond.
+// per node whose agent can reach the executor, sized by the room it has left
+// and in placement order. No such node is an error, which marks the provider
+// unhealthy. An instance is billed while it waits out its idle time, to the
+// millisecond.
 func (p *Provider) LiveCapabilities() (plugin.Capabilities, error) {
-	conns := p.conns.InPool(p.cfg.Pool, p.executor)
+	conns := slices.DeleteFunc(p.conns.InPool(p.cfg.Pool, p.executor), func(conn *nodes.Conn) bool {
+		return conn.Node.Executor(p.executor).GetUnavailable() != ""
+	})
 	if len(conns) == 0 {
-		return plugin.Capabilities{}, fmt.Errorf("no nodes running %s have joined pool %q", p.executor, p.cfg.Pool)
+		return plugin.Capabilities{}, fmt.Errorf("no node in pool %q has %s available", p.cfg.Pool, p.executor)
 	}
 
 	out := plugin.Capabilities{

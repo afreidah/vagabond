@@ -190,6 +190,11 @@ func TestNamed_NilDiscards(t *testing.T) {
 	if err := Discard().Listen(t.Context()); err != nil {
 		t.Errorf("Discard().Listen() = %v, want nothing served", err)
 	}
+
+	// Dropped, so adding the same route twice does not panic
+	for range 2 {
+		Discard().Handle("GET /added", http.NotFoundHandler())
+	}
 }
 
 // -------------------------------------------------------------------------
@@ -241,6 +246,30 @@ func TestListen(t *testing.T) {
 
 			return err == nil
 		})
+	}
+}
+
+// A route added once the listener is up is served beside /metrics.
+func TestHandle(t *testing.T) {
+	t.Parallel()
+
+	addr := testkit.FreeAddress(t)
+
+	tel, err := New(t.Context(), io.Discard, Options{Bind: addr}, "test")
+	if err != nil {
+		t.Fatalf("New() = %v", err)
+	}
+
+	if err := tel.Listen(t.Context()); err != nil {
+		t.Fatalf("Listen() = %v", err)
+	}
+
+	tel.Handle("GET /added", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusTeapot)
+	}))
+
+	if status, _ := fetch(t, "http://"+addr+"/added"); status != http.StatusTeapot {
+		t.Errorf("/added = %d, want the added route's %d", status, http.StatusTeapot)
 	}
 }
 

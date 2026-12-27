@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -300,6 +301,8 @@ func (c *AgentCommand) Run(args []string) int {
 	if err != nil {
 		return c.Errorf("%s", err)
 	}
+
+	tel.Handle("GET /v1/health", http.HandlerFunc(a.Health))
 
 	if err := ended(ctx, a.Run(ctx)); err != nil {
 		return c.Errorf("%s", err)

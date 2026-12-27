@@ -41,11 +41,7 @@ func instanceRequest(id, dep string, port int) *agentrpc.SubmitRequest {
 func deploymentsHeld(t *testing.T, ep *executions) map[string]string {
 	t.Helper()
 
-	held, err := ep.exec.Held(t.Context())
-	if err != nil {
-		t.Fatalf("Held() = %v", err)
-	}
-
+	held := ep.exec.Held(t.Context())
 	ep.instances.mark(held)
 
 	out := make(map[string]string, len(held))

@@ -1233,7 +1233,7 @@ the [client flags](#connecting-to-the-server).
 | `SERVER` | The server the agent is connected to, `server:<hostname>:<pid>` |
 | `ADDRESS` | Address the agent connected from |
 | `ARCH` | Node architecture |
-| `EXECUTORS` | What the node runs workloads with: `containerd`, and `firecracker` with `-firecracker` |
+| `EXECUTORS` | What the node runs workloads with: `containerd`, and `firecracker` with `-firecracker`. One the agent cannot reach reads `<name>(unavailable)` and takes no new work ([Executor health](agent.md#executor-health)) |
 | `CPU USED` | Millicores used by running workloads / capacity |
 | `MEMORY USED` | MiB used by running workloads / capacity |
 | `WORKLOADS` | Running workloads |
@@ -1247,6 +1247,17 @@ pi-02   homelab  enabled   server:vagabond-2:790  10.0.4.35:40118  arm64  contai
 
 $ vagabond node status
 No agent nodes are connected.
+```
+
+Under the table, one line per unavailable executor gives the error its last
+check failed with:
+
+```shell
+$ vagabond node status
+NAME    POOL     STATUS   SERVER                 ADDRESS          ARCH   EXECUTORS                            CPU USED    MEMORY USED    WORKLOADS  CONNECTED
+nuc-01  homelab  enabled  server:vagabond-1:812  10.0.4.21:51432  amd64  containerd,firecracker(unavailable)  1000/4000m  1024/15872MiB  1          2026-09-28 09:14:03Z
+
+nuc-01: firecracker is unavailable: asking containerd at /run/containerd/containerd.sock for its plugins: ... timeout
 ```
 
 | Exit | Meaning |

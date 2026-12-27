@@ -69,13 +69,13 @@ func (e *executions) Submit(ctx context.Context, req *agentrpc.SubmitRequest) (*
 	id, w := req.GetExecutionId(), req.GetWorkload()
 
 	// The executor first, so a workload for one the node lacks reserves nothing.
-	exec, info, err := e.exec.named(w.GetExecutor())
+	exec, err := e.exec.named(w.GetExecutor())
 	if err != nil {
 		return nil, failure(err)
 	}
 
 	// Reserved under the lock, so racing submissions cannot share the last room.
-	release, err := e.reserve(ctx, id, agentrpc.Charge(w.GetResources(), info.GetOverhead()))
+	release, err := e.reserve(ctx, id, agentrpc.Charge(w.GetResources(), exec.info.GetOverhead()))
 	if err != nil {
 		return nil, err
 	}
@@ -109,10 +109,7 @@ func (e *executions) reserve(ctx context.Context, id string, need *agentrpc.Reso
 		e.mu.Unlock()
 
 		// Read outside the lock, so a slow executor holds up no other call.
-		held, err := e.exec.Held(ctx)
-		if err != nil {
-			return nil, failure(err)
-		}
+		held := e.exec.Held(ctx)
 
 		// Neither claimed nor waiting: one settled while held was read, so read again.
 		done, wait, err := e.tryClaim(id, need, held, seen)

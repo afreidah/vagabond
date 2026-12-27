@@ -172,3 +172,77 @@ func TestSubmit_ReadsAgainWhenOneSettlesMeanwhile(t *testing.T) {
 		t.Errorf("Submit() of the second = %v, want ResourceExhausted once the first is seen", err)
 	}
 }
+
+// An executor that stops answering is reported unavailable with its error,
+// and changed only on the report that first sees it; what it held when last
+// read is still reported, so its room stays counted. Answering again, it is
+// reported available, and changed once more.
+func TestReport_AnExecutorThatStopsAnswering(t *testing.T) {
+	containerd, vm := &executortest.Fake{}, firecracker()
+
+	exec, err := newExecutors(t.Context(), containerd, vm)
+	if err != nil {
+		t.Fatalf("newExecutors() = %v", err)
+	}
+
+	if err := vm.Submit(t.Context(), "vm-1", on("vm-1", agentrpc.ExecutorFirecracker, 512).GetWorkload()); err != nil {
+		t.Fatalf("Submit() = %v", err)
+	}
+
+	if _, changed, held := exec.report(t.Context()); len(changed) != 0 || len(held) != 1 {
+		t.Fatalf("report() while both answer = %d changed, %d held; want none changed and vm-1 held", len(changed), len(held))
+	}
+
+	// Stopped answering: unavailable, changed once, and its workload still counted
+	vm.Down(errSilent)
+
+	execs, changed, held := exec.report(t.Context())
+	if execs[1].GetUnavailable() != errSilent.Error() || execs[0].GetUnavailable() != "" {
+		t.Errorf("report() executors = %v, want firecracker alone unavailable", execs)
+	}
+
+	if len(changed) != 1 || changed[0].GetName() != agentrpc.ExecutorFirecracker || len(held) != 1 {
+		t.Errorf("report() = %v changed, %d held; want firecracker changed and vm-1 still held", changed, len(held))
+	}
+
+	if got := exec.unavailable(); len(got) != 1 || got[agentrpc.ExecutorFirecracker] != errSilent.Error() {
+		t.Errorf("unavailable() = %v, want firecracker's error", got)
+	}
+
+	if got := exec.Held(t.Context()); len(got) != 1 {
+		t.Errorf("Held() = %d workloads, want vm-1 from the last read", len(got))
+	}
+
+	if _, changed, _ := exec.report(t.Context()); len(changed) != 0 {
+		t.Errorf("report() again while down = %v changed, want none", changed)
+	}
+
+	// Answering again
+	vm.Down(nil)
+
+	execs, changed, _ = exec.report(t.Context())
+	if len(changed) != 1 || changed[0].GetUnavailable() != "" || execs[1].GetUnavailable() != "" {
+		t.Errorf("report() once answering = %v changed, %v; want firecracker changed back to available", changed, execs)
+	}
+
+	if got := exec.unavailable(); len(got) != 0 {
+		t.Errorf("unavailable() once answering = %v, want empty", got)
+	}
+}
+
+// An executor that never answered what it holds reports nothing held, rather
+// than failing the node's report.
+func TestHeld_NeverReadIsEmpty(t *testing.T) {
+	vm := firecracker()
+
+	exec, err := newExecutors(t.Context(), vm)
+	if err != nil {
+		t.Fatalf("newExecutors() = %v", err)
+	}
+
+	vm.Down(errSilent)
+
+	if got := exec.Held(t.Context()); len(got) != 0 {
+		t.Errorf("Held() = %v, want nothing", got)
+	}
+}

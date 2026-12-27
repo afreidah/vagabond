@@ -180,10 +180,16 @@ func (s *Server) nodeStub(conn *nodes.Conn) api.NodeListStub {
 		}
 	}
 
-	// What the node runs workloads with, by name.
+	// What the node runs workloads with, by name, and why the agent cannot reach any of them.
 	executors := make([]string, 0, len(node.GetExecutors()))
+	unavailable := map[string]string{}
+
 	for _, e := range node.GetExecutors() {
 		executors = append(executors, e.GetName())
+
+		if reason := e.GetUnavailable(); reason != "" {
+			unavailable[e.GetName()] = reason
+		}
 	}
 
 	return api.NodeListStub{
@@ -198,6 +204,7 @@ func (s *Server) nodeStub(conn *nodes.Conn) api.NodeListStub {
 		UsedCPU:      node.GetCapacity().GetCpu() - freeCPU,
 		UsedMemory:   node.GetCapacity().GetMemory() - freeMemory,
 		Executors:    executors,
+		Unavailable:  unavailable,
 		Version:      node.GetVersion(),
 		Executions:   running,
 		Connected:    conn.Established.UTC(),

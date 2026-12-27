@@ -17,7 +17,7 @@ Metrics and traces are off until a flag names where to serve or send them.
 
 | Flag | Default | Description |
 |---|---|---|
-| `-telemetry-bind <addr>` | off | Serve Prometheus metrics at `/metrics` on this address, apart from the API and the agent listener |
+| `-telemetry-bind <addr>` | off | Serve Prometheus metrics at `/metrics` on this address, apart from the API and the agent listener. An agent also serves its health at `/v1/health` there ([Health endpoint](agent.md#health-endpoint)) |
 | `-pprof` | off | Serve Go's profiles under `/debug/pprof/` on the `-telemetry-bind` address too |
 | `-trace-endpoint <url>` | off | Send traces to this OTLP gRPC collector. `http://` sends plain text; `https://` sends TLS, verified against the system's roots |
 | `-trace-sample-rate <rate>` | `1` | The share of traces kept, from 0 to 1 |

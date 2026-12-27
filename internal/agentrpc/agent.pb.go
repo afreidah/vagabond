@@ -147,11 +147,14 @@ func (x *NodeRegisterRequest) GetExecutors() []*NodeExecutor {
 // NodeExecutor is an executor a node runs workloads with, what each of its
 // workloads takes of the node beyond its declared resources, and whether its
 // workloads have an address of their own, so they can serve requests.
+// unavailable is why the agent cannot reach the executor right now, empty
+// while it can; no new workload is placed on it until it is empty again.
 type NodeExecutor struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
 	Overhead      *Resources             `protobuf:"bytes,2,opt,name=overhead,proto3" json:"overhead,omitempty"`
 	Serves        bool                   `protobuf:"varint,3,opt,name=serves,proto3" json:"serves,omitempty"`
+	Unavailable   string                 `protobuf:"bytes,4,opt,name=unavailable,proto3" json:"unavailable,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -205,6 +208,13 @@ func (x *NodeExecutor) GetServes() bool {
 		return x.Serves
 	}
 	return false
+}
+
+func (x *NodeExecutor) GetUnavailable() string {
+	if x != nil {
+		return x.Unavailable
+	}
+	return ""
 }
 
 // Held is one workload on a node: what it takes of the node, its declared
@@ -1446,11 +1456,12 @@ const file_internal_agentrpc_agent_proto_rawDesc = "" +
 	"\texecutors\x18\t \x03(\v2\x1f.vagabond.agent.v1.NodeExecutorR\texecutors\x1a9\n" +
 	"\vLabelsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01J\x04\b\x06\x10\aR\bruntimes\"t\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01J\x04\b\x06\x10\aR\bruntimes\"\x96\x01\n" +
 	"\fNodeExecutor\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x128\n" +
 	"\boverhead\x18\x02 \x01(\v2\x1c.vagabond.agent.v1.ResourcesR\boverhead\x12\x16\n" +
-	"\x06serves\x18\x03 \x01(\bR\x06serves\"\xa4\x01\n" +
+	"\x06serves\x18\x03 \x01(\bR\x06serves\x12 \n" +
+	"\vunavailable\x18\x04 \x01(\tR\vunavailable\"\xa4\x01\n" +
 	"\x04Held\x12!\n" +
 	"\fexecution_id\x18\x01 \x01(\tR\vexecutionId\x12:\n" +
 	"\tresources\x18\x02 \x01(\v2\x1c.vagabond.agent.v1.ResourcesR\tresources\x12\x18\n" +

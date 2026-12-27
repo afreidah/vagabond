@@ -80,7 +80,7 @@ vagabond agent -server 10.0.0.5:4748 -pool homelab -label gpu=no -memory 12288 \
 | `-read-only-root` | off | Make each container's root filesystem read-only, with `/tmp` writable. |
 | `-log-level <level>` | `info` | `debug`, `info`, `warn` or `error`, for the agent and its vagabond-firecracker. |
 | `-log-json` | off | Write each log line as JSON in place of text, to stderr. vagabond-firecracker's own lines stay text ([Logging](logging.md)). |
-| `-telemetry-bind <addr>` | off | Serve the agent's Prometheus metrics at `/metrics` on this address ([Telemetry](telemetry.md#agent)). |
+| `-telemetry-bind <addr>` | off | Serve the agent's Prometheus metrics at `/metrics` on this address ([Telemetry](telemetry.md#agent)), and its health at `/v1/health` ([Health endpoint](#health-endpoint)). |
 | `-pprof` | off | Serve Go's profiles on the `-telemetry-bind` address too. |
 | `-trace-endpoint <url>` | off | Send the agent's spans for the server's calls to this OTLP gRPC collector, so they join the dispatch's trace. |
 | `-trace-sample-rate <rate>` | `1` | The share of traces kept. The agent starts no trace of its own: each of its spans continues a call from the server and follows the server's decision. |
@@ -477,6 +477,101 @@ List every server joined together, so that each can reach the node whichever
 one it is connected to ([Multiple servers](deployment.md#multiple-servers)).
 Without `join`, the node is used only by the server it is connected to.
 
+### Executor health
+
+Every report first checks each executor the agent runs, then asks it what it
+holds. The two calls together have 5 seconds.
+
+| Executor | Check |
+|---|---|
+| `containerd` | containerd answers, and its snapshotter can mount images ID-mapped, unless `-no-userns` |
+| `firecracker` | containerd's devmapper snapshotter is loaded, and vagabond-firecracker answers |
+
+An executor that fails either call is reported unavailable, with the error as
+the reason:
+
+- The server places no new workload on it. The node stays a member of its
+  pool's other providers, so a node running both executors keeps taking work
+  on the one that answers.
+- Workloads already on it are left alone. Calls about them still go to the
+  executor, and fail while it cannot be reached.
+- What it held when last read stays in the report, so its room stays counted
+  and the server releases none of its workloads.
+- `node status` marks it ([Node status](#node-status)), and the agent's health
+  answers 503 ([Health endpoint](#health-endpoint)).
+- The agent logs it once when the executor stops answering and once when it
+  answers again, not on every report:
+
+```text
+level=WARN msg="executor unavailable, no new workloads are placed on it" component=agent node=box1 executor=firecracker error="asking containerd at /run/containerd/containerd.sock for its plugins: ... timeout"
+level=INFO msg="executor available again" component=agent node=box1 executor=firecracker
+```
+
+The check runs with each report, so every 10 seconds at most, and only while
+the agent is connected to a server. While it is not, nothing is placed on the
+node, and the health endpoint keeps the last check's answer. An executor that
+does not answer at startup stops the agent instead
+([Startup errors](#startup-errors)).
+
+#### Health endpoint
+
+With `-telemetry-bind`, the agent serves `GET /v1/health` on that address,
+beside `/metrics`, with no token or certificate.
+
+```shell
+$ curl -s http://10.0.0.21:4750/v1/health
+{"Unavailable":{}}
+```
+
+With an executor unavailable, the same request answers 503:
+
+```shell
+$ curl -s http://10.0.0.21:4750/v1/health
+{"Unavailable":{"firecracker":"asking containerd at /run/containerd/containerd.sock for its plugins: ... timeout"}}
+```
+
+| Status | When |
+|---|---|
+| 200 | Every executor passed its last check |
+| 503 | One or more did not; `Unavailable` names each with its reason |
+
+Restarting the agent is left to its supervisor. An agent that has lost its
+view of containerd's socket, or the mounts of its container, recovers only on
+a restart, so point a check at this route. Under Nomad, a `check_restart` on
+the agent's service restarts the task once the check has failed `limit`
+times in a row, here after about a minute:
+
+```hcl
+group "agent" {
+  network {
+    port "telemetry" {
+      static = 4750
+    }
+  }
+
+  task "agent" {
+    service {
+      name = "vagabond-agent"
+      port = "telemetry"
+
+      check {
+        type     = "http"
+        path     = "/v1/health"
+        interval = "15s"
+        timeout  = "2s"
+
+        check_restart {
+          limit = 4
+          grace = "1m"
+        }
+      }
+    }
+  }
+}
+```
+
+The agent's args then include `"-telemetry-bind", "0.0.0.0:4750"`.
+
 ## Pools
 
 ![A task needing amd64 and 4 GiB is admitted against each node of the homelab pool on its own. box2 is arm64 and is rejected. box1 and box3 are admitted, and the task is placed on box3, which has the most free memory.](assets/pool.svg)
@@ -527,9 +622,10 @@ provider "homelab-vm" {
   `Provider "<name>" runs on agent nodes, which only vagabond server can reach.`
 - `pool` defaults to the label, so a second provider on one pool, as
   `homelab-vm` above, sets it.
-- With no connected nodes in its pool running its executor, the provider is
-  unhealthy (`no nodes running <type> have joined pool "<pool>"`) and
-  admission rejects it with `provider-unhealthy`. At server start this appears as
+- With no connected node in its pool that runs its executor and can reach it
+  (see [Executor health](#executor-health)), the provider is unhealthy
+  (`no node in pool "<pool>" has <type> available`) and admission rejects it
+  with `provider-unhealthy`. At server start this appears as
   `Some providers did not answer: ...`, which does not stop the server.
 - An agent whose `-pool` no provider draws on still connects and appears in
   `node status`, but receives no work.
@@ -849,10 +945,16 @@ box3  homelab  enabled  10.0.0.23:40112  arm64  containerd              0/8000m 
 |---|---|
 | `STATUS` | `enabled`, `disabled`, or `draining`; see [Draining a node](#draining-a-node) |
 | `ADDRESS` | Where the agent connected from |
-| `EXECUTORS` | What the node runs workloads with |
+| `EXECUTORS` | What the node runs workloads with; one the agent cannot reach reads `<name>(unavailable)` ([Executor health](#executor-health)) |
 | `CPU USED`, `MEMORY USED` | What running workloads take and the server's reservations / capacity |
 | `WORKLOADS` | Running workloads |
 | `CONNECTED` | When this connection registered, UTC |
+
+Under the table, one line per unavailable executor gives its reason:
+
+```text
+box1: firecracker is unavailable: asking containerd at /run/containerd/containerd.sock for its plugins: ... timeout
+```
 
 With no nodes it prints `No agent nodes are connected.`. Used figures are as
 of the node's last report, plus the server's reservations not yet in it. The
@@ -1041,6 +1143,7 @@ vagabond agent -server 10.0.0.5:4748 -pool homelab \
 | Submissions fail with `attaching <id> to its network: ...` | The agent in a container without `--pid host`, or the pool used up | Run it with `--pid host`; widen `-container-pool`. |
 | Node absent from `node status` | Agent not connected; see its log | |
 | Node listed, jobs never placed on it; plan shows `provider-unhealthy` or no node | `-pool` does not match the provider's `pool`, or the node does not run the provider's executor (see `EXECUTORS` in `node status`) | Match the names; start the agent with `-firecracker` for a `firecracker` provider. |
+| Agent logs `executor unavailable ...`; `node status` shows `<name>(unavailable)` and no new work goes to that executor | The agent cannot reach containerd or vagabond-firecracker: a stopped daemon, or an agent container that has lost its mounts, so its socket path is gone | Check the daemon answers on the host; if it does, restart the agent, or let a check on its [health](#health-endpoint) restart it. |
 | Agent exits at startup: `vagabond-firecracker at <socket> does not answer` | The daemon not running, or not yet serving | Start vagabond-firecracker first; under systemd, order the agent after it. |
 | Agent exits at startup: `has no devmapper snapshotter` or `devmapper snapshotter did not load` | containerd lacks a working devmapper thin pool | Configure one ([containerd's devmapper guide](https://github.com/containerd/containerd/blob/main/docs/snapshotters/devmapper.md)). |
 | `closest node <name>: ...` in plan | No node passes admission | Read the reason; check `node.label.*` constraints and free room. |

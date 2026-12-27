@@ -277,8 +277,9 @@ type Billed struct {
 // the server the agent is connected to. CPU is millicores and Memory MiB,
 // what the agent may use; UsedCPU and UsedMemory are what its running
 // workloads take, and Executions how many there are, as the agent last
-// reported. Executors names what it runs workloads with. Disabled is set when
-// an operator turned it off through the API.
+// reported. Executors names what it runs workloads with, and Unavailable
+// those of them the agent cannot reach, with why, which take no new work.
+// Disabled is set when an operator turned it off through the API.
 type NodeListStub struct {
 	Name         string
 	Pool         string
@@ -291,6 +292,7 @@ type NodeListStub struct {
 	UsedCPU      int64
 	UsedMemory   int64
 	Executors    []string
+	Unavailable  map[string]string `json:",omitempty"`
 	Version      string
 	Executions   int
 	Connected    time.Time

@@ -47,7 +47,7 @@ make push DOCKER_REGISTRY=registry.internal   # linux/amd64 and linux/arm64, tag
 | User | `appuser`, UID 10001 |
 | Entrypoint | `vagabond`; pass `server ...` or `agent ...` |
 | Ports | `EXPOSE 4747 4748 4750` |
-| Health check | None; use `GET /v1/health` for a server |
+| Health check | None; use `GET /v1/health` for a server, and on its `-telemetry-bind` address for an agent |
 | Registry | `REGISTRY`, else `$DOCKER_REGISTRY`, else `registry.example.com` |
 
 - `bind` and `agent_bind` default to loopback; set a non-loopback address to
@@ -746,6 +746,10 @@ $ curl -s http://127.0.0.1:4747/v1/health/live
 ```
 
 Both routes need no token or certificate.
+
+An agent serves its own `GET /v1/health` on its `-telemetry-bind` address,
+answering 503 while it cannot reach one of its executors; point its
+supervisor's restart check there ([Health endpoint](agent.md#health-endpoint)).
 
 ## Logs
 
