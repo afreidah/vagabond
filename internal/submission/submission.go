@@ -7,7 +7,9 @@
 // before it left it, then every plugin taking the validate hook on the final
 // job, all of them asked so a refusal lists every reason. A plugin that gets
 // no usable answer fails the submission unless its policy skips it; a refusal,
-// and a change that renames the job or does not load, always fail it.
+// and a change that renames the job or does not load, always fail it. A plugin
+// taking the fetch hook is also the provider of the secrets that name it,
+// which no policy skips, since nothing else can supply their values.
 // -------------------------------------------------------------------------------
 
 package submission
@@ -17,7 +19,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -26,9 +30,11 @@ import (
 	"google.golang.org/grpc/connectivity"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 
 	"github.com/afreidah/vagabond/internal/config"
 	"github.com/afreidah/vagabond/internal/hclx"
+	"github.com/afreidah/vagabond/internal/identity"
 	"github.com/afreidah/vagabond/internal/job"
 	"github.com/afreidah/vagabond/internal/jobs"
 	"github.com/afreidah/vagabond/internal/ptr"
@@ -59,6 +65,15 @@ const (
 	callDescribe = "describe"
 	callMutate   = "mutate"
 	callValidate = "validate"
+	callFetch    = "fetch"
+)
+
+// The bounds on a fetch, whatever its plugin's timeout: how long it may take,
+// how large its answer may be, and how much of a plugin's error is shown.
+const (
+	fetchTimeout  = 60 * time.Second
+	maxFetchBytes = 1 << 20
+	maxFetchError = 256
 )
 
 // -------------------------------------------------------------------------
@@ -201,39 +216,49 @@ func (p *Plugins) Close() error {
 
 // Submit passes j, submitted as req says, through every plugin taking the
 // mutate hook and then every plugin taking the validate hook, leaving out
-// those that skip req's namespace. What the plugins refuse, and a change that
-// does not load, come back as diagnostics; a plugin that got no usable answer
-// under the fail policy, as an error. A nil p has no plugins.
+// those that skip req's namespace, then checks that a plugin fetches each
+// secret Vault does not. What the plugins refuse, a change that does not load,
+// and a secret no plugin fetches come back as diagnostics; a plugin that got
+// no usable answer under the fail policy, or did not describe itself as a
+// secret's provider, as an error. A nil p has no plugins.
 func (p *Plugins) Submit(ctx context.Context, req Request, j *job.Job) (*Result, hcl.Diagnostics, error) {
 	res := &Result{Job: j}
 
-	plugins := p.applying(req.Namespace)
-	if len(plugins) == 0 {
-		return res, nil, nil
-	}
-
-	doc, diags := jobs.DocumentOf(j)
-	if diags.HasErrors() {
-		return nil, diags, nil
-	}
-
-	if mutates(req, j) {
-		var err error
-		if doc, diags, err = p.mutate(ctx, plugins, &req, doc, res); err != nil || diags.HasErrors() {
+	if plugins := p.applying(req.Namespace); len(plugins) > 0 {
+		if diags, err := p.hooks(ctx, plugins, &req, res); err != nil || diags.HasErrors() {
 			return nil, diags, err
+		}
+	}
+
+	// Checked on the job the plugins left, since a change can add a secret
+	if diags, err := p.providers(ctx, res.Job); err != nil || diags.HasErrors() {
+		return nil, diags, err
+	}
+
+	return res, nil, nil
+}
+
+// hooks passes res's job through plugins: those taking the mutate hook, then
+// those taking the validate hook.
+func (p *Plugins) hooks(ctx context.Context, plugins []*plugin, req *Request, res *Result) (hcl.Diagnostics, error) {
+	doc, diags := jobs.DocumentOf(res.Job)
+	if diags.HasErrors() {
+		return diags, nil
+	}
+
+	if mutates(*req, res.Job) {
+		var err error
+		if doc, diags, err = p.mutate(ctx, plugins, req, doc, res); err != nil || diags.HasErrors() {
+			return diags, err
 		}
 	}
 
 	sent, err := json.Marshal(doc)
 	if err != nil {
-		return nil, nil, fmt.Errorf("encoding job %s: %w", j.Name, err)
+		return nil, fmt.Errorf("encoding job %s: %w", res.Job.Name, err)
 	}
 
-	if diags, err = p.validate(ctx, plugins, &req, sent, res); err != nil || diags.HasErrors() {
-		return nil, diags, err
-	}
-
-	return res, nil, nil
+	return p.validate(ctx, plugins, req, sent, res)
 }
 
 // applying is every plugin that does not skip namespace, in order.
@@ -441,6 +466,124 @@ func (p *Plugins) failed(ctx context.Context, k *plugin, name string, err error,
 }
 
 // -------------------------------------------------------------------------
+// SECRETS
+// -------------------------------------------------------------------------
+
+// providers refuses each secret in j whose provider is neither vault nor a
+// declared plugin taking the fetch hook. A plugin that does not describe
+// itself fails the submission, since its secrets could not be read.
+func (p *Plugins) providers(ctx context.Context, j *job.Job) (hcl.Diagnostics, error) {
+	var diags hcl.Diagnostics
+
+	for i := range j.Tasks {
+		task := &j.Tasks[i]
+
+		for n := range task.Secrets {
+			s := &task.Secrets[n]
+			if s.Vault() {
+				continue
+			}
+
+			k := p.named(s.Provider)
+			if k == nil {
+				diags = append(diags, hclx.Error("Unknown secret provider", fmt.Sprintf("Secret %q in task %q "+
+					"names provider %q, which is neither %s nor a job plugin this server declares.", s.Name,
+					task.Name, s.Provider, job.SecretProviderVault)))
+
+				continue
+			}
+
+			fetches, err := p.fetches(ctx, k)
+			if err != nil {
+				return nil, fmt.Errorf("job plugin %q, the provider of secret %q, did not describe itself: %w",
+					k.Name, s.Name, err)
+			}
+
+			if !fetches {
+				diags = append(diags, hclx.Error("Secret provider does not fetch secrets", fmt.Sprintf("Secret %q "+
+					"in task %q names job plugin %q, which does not take the fetch hook.", s.Name, task.Name,
+					k.Name)))
+			}
+		}
+	}
+
+	return diags, nil
+}
+
+// Fetch asks the job plugin named name for the secret at path, for the
+// workload w, sending it env. A plugin that is not declared, does not take the
+// fetch hook, or gets no usable answer fails the fetch whatever its policy;
+// its error is redacted of env's values and shortened.
+func (p *Plugins) Fetch(
+	ctx context.Context, name string, w identity.Workload, path string, env map[string]string,
+) (map[string]string, error) {
+	k := p.named(name)
+	if k == nil {
+		return nil, fmt.Errorf("no job plugin is named %q", name)
+	}
+
+	fetches, err := p.fetches(ctx, k)
+	switch {
+	case err != nil:
+		return nil, fmt.Errorf("job plugin %q did not describe itself: %w", name, err)
+	case !fetches:
+		return nil, fmt.Errorf("job plugin %q does not take the fetch hook", name)
+	}
+
+	req := &jobpluginv1.FetchRequest{
+		Namespace: w.Namespace, Job: w.Job, Task: w.Task, Execution: w.Execution, Path: path, Env: env,
+	}
+
+	answer, err := call(ctx, p, k, callFetch, func(ctx context.Context) (*jobpluginv1.FetchResponse, error) {
+		return k.client.Fetch(ctx, req, grpc.MaxCallRecvMsgSize(maxFetchBytes))
+	})
+	if err != nil {
+		return nil, fmt.Errorf("job plugin %q could not fetch %s: %s", name, path, fetchError(err, env))
+	}
+
+	return answer.GetValues(), nil
+}
+
+// named is the plugin declared as name, nil when none is.
+func (p *Plugins) named(name string) *plugin {
+	if p == nil {
+		return nil
+	}
+
+	i := slices.IndexFunc(p.plugins, func(k *plugin) bool { return k.Name == name })
+	if i < 0 {
+		return nil
+	}
+
+	return p.plugins[i]
+}
+
+// fetches reports whether k takes the fetch hook, for every operation and
+// namespace, since a secret names its provider itself.
+func (p *Plugins) fetches(ctx context.Context, k *plugin) (bool, error) {
+	d, err := p.describe(ctx, k)
+	if err != nil {
+		return false, err
+	}
+
+	return slices.Contains(d.GetHooks(), jobpluginv1.Hook_HOOK_FETCH), nil
+}
+
+// fetchError is a failed fetch's status, redacted of the values the plugin
+// was sent before it is cut to maxFetchError bytes, so no cut leaves part of
+// a value behind.
+func fetchError(err error, env map[string]string) string {
+	s := status.Convert(err)
+
+	text := job.Redact(s.Code().String()+": "+s.Message(), slices.Collect(maps.Values(env)))
+	if len(text) > maxFetchError {
+		text = strings.ToValidUTF8(text[:maxFetchError], "") + "..."
+	}
+
+	return text
+}
+
+// -------------------------------------------------------------------------
 // DESCRIBING
 // -------------------------------------------------------------------------
 
@@ -480,7 +623,8 @@ func (p *Plugins) describe(ctx context.Context, k *plugin) (*jobpluginv1.Describ
 		"plugin_version", d.GetVersion(), "hooks", fmt.Sprint(d.GetHooks()), "operations", fmt.Sprint(d.GetOperations()))
 
 	for _, hook := range d.GetHooks() {
-		if hook != jobpluginv1.Hook_HOOK_MUTATE && hook != jobpluginv1.Hook_HOOK_VALIDATE {
+		if hook != jobpluginv1.Hook_HOOK_MUTATE && hook != jobpluginv1.Hook_HOOK_VALIDATE &&
+			hook != jobpluginv1.Hook_HOOK_FETCH {
 			p.tel.WarnContext(ctx, "job plugin named a hook this server does not take", "plugin", k.Name,
 				"hook", hook.String())
 		}
@@ -495,10 +639,15 @@ func (p *Plugins) describe(ctx context.Context, k *plugin) (*jobpluginv1.Describ
 // CALLS
 // -------------------------------------------------------------------------
 
-// call makes one call to k, named name, within k's timeout, under a span and
-// counted.
+// call makes one call to k, named name, within k's timeout, or fetchTimeout
+// for a fetch, under a span and counted.
 func call[T any](ctx context.Context, p *Plugins, k *plugin, name string, fn func(context.Context) (T, error)) (T, error) {
-	ctx, cancel := context.WithTimeout(ctx, k.CallTimeout())
+	timeout := k.CallTimeout()
+	if name == callFetch {
+		timeout = fetchTimeout
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	op := telemetry.Op{Name: "job_plugin." + name, Peer: k.Name, Record: p.record(k.Name, name)}

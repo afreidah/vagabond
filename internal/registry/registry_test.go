@@ -35,7 +35,6 @@ import (
 	"github.com/afreidah/vagabond/internal/providers/gcp/cloudrun"
 	"github.com/afreidah/vagabond/internal/providers/pool"
 	"github.com/afreidah/vagabond/internal/quota"
-	"github.com/afreidah/vagabond/internal/scheduler"
 	"github.com/afreidah/vagabond/internal/state"
 	"github.com/afreidah/vagabond/internal/testkit"
 )
@@ -531,39 +530,6 @@ func TestInputsAreIndependent(t *testing.T) {
 
 	if got := r.Inputs(job.DefaultNamespace, nil)[0].Capabilities.Drivers[0]; got != job.DriverContainer {
 		t.Errorf("mutating one input changed the registry: driver = %q", got)
-	}
-}
-
-// vault = true admits a task with a vault block on the provider and on each
-// node of a pool, which admission judges alone; without it the task is refused.
-func TestInputsCarryTheVaultOptIn(t *testing.T) {
-	t.Parallel()
-
-	r := joined(t, []config.Provider{
-		{Name: "cloud", Type: TypeFakeContainer, Vault: true},
-		{Name: "homelab", Type: pool.TypeContainerd, Vault: true},
-		{Name: "plain", Type: TypeFakeContainer},
-	}, "box1")
-
-	if err := r.Refresh(t.Context()); err != nil {
-		t.Fatalf("refresh failed: %s", err)
-	}
-
-	req := &scheduler.Request{Task: &job.Task{Name: "deploy", Driver: job.DriverContainer, Vault: &job.Vault{}}}
-	result := scheduler.Admit(req, r.Inputs(job.DefaultNamespace, nil))
-
-	var admitted []string
-	for i := range result.Candidates {
-		admitted = append(admitted, result.Candidates[i].Provider+"/"+result.Candidates[i].Node)
-	}
-
-	if diff := cmp.Diff([]string{"cloud/", "homelab/box1"}, admitted); diff != "" {
-		t.Errorf("candidates mismatch (-want +got):\n%s", diff)
-	}
-
-	if len(result.Rejections) != 1 || result.Rejections[0].Provider != "plain" ||
-		result.Rejections[0].Reason != scheduler.ReasonVaultUnsupported {
-		t.Errorf("rejections = %+v, want plain refused with %s", result.Rejections, scheduler.ReasonVaultUnsupported)
 	}
 }
 

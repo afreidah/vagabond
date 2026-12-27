@@ -72,13 +72,12 @@ type Features uint64
 
 // The features. InternetEgress reaches the internet; PrivateNetwork reaches the
 // provider's private networks; ArbitraryImages runs any container image, not
-// only its own; Vault takes tasks reading secrets from Vault; Files places the
-// files a task's templates write; Services hosts a service job's task.
+// only its own; Files places the files a task's templates write; Services
+// hosts a service job's task.
 const (
 	FeatureInternetEgress Features = 1 << iota
 	FeaturePrivateNetwork
 	FeatureArbitraryImages
-	FeatureVault
 	FeatureFiles
 	FeatureServices
 )
@@ -110,7 +109,7 @@ type Capabilities struct {
 
 	DefaultResources Resources // the size of a task declaring none; zero if unset
 
-	Features Features // FeatureVault is set by the registry, never by a plugin
+	Features Features // FeatureServices is cleared by the registry for a provider without the contract
 
 	Isolation string // how a workload is kept from others: an Isolation value, empty if unknown
 

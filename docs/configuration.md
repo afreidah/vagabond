@@ -170,7 +170,6 @@ provider "aws-lambda" {
   type    = "lambda"   # which plugin implements it
   enabled = true       # default; false keeps it configured but unused
   tier    = 1          # preference, lower first; default 0
-  vault   = false      # default; true takes tasks that read Vault secrets
 
   config {             # plugin-specific settings
     region = "us-east-1"
@@ -198,7 +197,6 @@ provider "aws-lambda" {
 | `type` | string | yes | | Plugin, from [Types](#types) |
 | `enabled` | bool | no | `true` | `false` keeps the provider registered but never selected |
 | `tier` | int | no | `0` | Preference, lower first; see [Tiers](#tiers) |
-| `vault` | bool | no | `false` | Takes tasks with a `vault` block; see [Vault secrets](#vault-secrets) |
 | `config` | block | per type | | [`config` block](#config-block) |
 | `credentials` | block | no | | [`credentials` block](#credentials-block) |
 | `meta` | block | no | | [`meta` block](#meta-block) |
@@ -224,35 +222,6 @@ startup and every minute. One that does not answer within 30 seconds is marked
 unhealthy and rejected as `provider-unhealthy` until a later refresh succeeds.
 At startup this prints `Some providers did not answer: ...` and the server
 starts anyway. See [background services](background-services.md).
-
-### Vault secrets
-
-`vault = true` lets the provider take a task with a
-[`vault` block](job-specification.md#vault-block), whose templates read
-secrets from Vault into its environment. The server renders them at submit,
-so the provider receives the values as ordinary environment variables.
-
-```hcl
-provider "homelab" {
-  type  = "containerd"
-  vault = true
-}
-```
-
-- Admission rejects a task with a `vault` block on every provider without
-  `vault = true` as `vault-unsupported`
-  ([Scheduling](scheduling.md#checkers)). A task with templates and no
-  `vault` block reads nothing from Vault and runs anywhere, unless a template
-  writes a file, which only the `containerd` and `firecracker` pools place.
-- The provider publishes `provider.vault`, `true` or `false`. On a
-  `containerd` or `firecracker` provider every node publishes it too, since
-  admission judges each node.
-- No provider type refuses `vault = true`. Each platform keeps a task's
-  environment somewhere, in its own records or its audit logs, for as long as
-  it keeps them; which platforms get secrets is the operator's decision. Where
-  each keeps it: [Dispatch: Where the values end up](dispatch.md#where-the-values-end-up).
-- `vault = true` without a [`vault` block](#vault-block) in the `server` block
-  is `Provider takes Vault secrets with no vault block`.
 
 ### Tiers
 
@@ -920,7 +889,7 @@ a task, and each start of a service's instance, the server signs it an
 identity token, logs in at Vault's JWT auth method with it, fetches the
 task's secrets and renders its templates, and revokes the Vault token unless
 a read took out a lease
-([Dispatch: Templates and Vault](dispatch.md#templates-and-vault)). Setting
+([Dispatch: Secrets and templates](dispatch.md#secrets-and-templates)). Setting
 up Vault: [Deployment: Reading secrets from Vault](deployment.md#reading-secrets-from-vault).
 
 ```hcl
@@ -987,7 +956,6 @@ unit or container.
 | `ca` with an `http://` address | `Vault CA without TLS` |
 | `auth_path = ""`, or only slashes | `Empty Vault auth_path` |
 | `default_identity` `ttl` not a duration, zero, or longer than `12h` | `Invalid default_identity ttl` |
-| A provider sets `vault = true` and the `server` block has no `vault` block | `Provider takes Vault secrets with no vault block` |
 | `ca` missing, or holding no PEM certificate | `vault ca: loading the CA from <path>: ...`, exit 1 |
 | A malformed `VAULT_*` variable | `vault client for <address>: ...`, exit 1 |
 
@@ -995,8 +963,8 @@ unit or container.
 
 One job plugin: a gRPC server outside Vagabond that a job passes through when
 it is registered, dispatched, run or planned, which may change the job or
-refuse it. The block says where the plugin listens and how it is called; the
-plugin says which hooks it takes. What a plugin is sent, what it answers and
+refuse it, and which may serve tasks' secrets. The block says where the
+plugin listens and how it is called; the plugin says which hooks it takes. What a plugin is sent, what it answers and
 when it is called: [Job plugins](job-plugins.md).
 
 ```hcl
@@ -1021,16 +989,16 @@ job_plugin "images" {
 | Name | Type | Required | Default | Description |
 |---|---|---|---|---|
 | `address` | string | yes | none | `host:port` the plugin serves gRPC on |
-| `timeout` | duration | no | `"5s"` | How long each call may take, above zero |
-| `failure_policy` | string | no | `"fail"` | What a call that gets no usable answer does: `fail` refuses the submission with a 503, `ignore` skips the plugin with a warning |
-| `skip_namespaces` | list of strings | no | `[]` | Namespaces whose jobs are never sent to the plugin |
+| `timeout` | duration | no | `"5s"` | How long each call may take, above zero. A fetch has 60s |
+| `failure_policy` | string | no | `"fail"` | What a call that gets no usable answer does: `fail` refuses the submission with a 503, `ignore` skips the plugin with a warning. A failed fetch always fails the run |
+| `skip_namespaces` | list of strings | no | `[]` | Namespaces whose jobs are never sent to the plugin. A secret naming the plugin is fetched in any namespace |
 | `tls` | block | unless `address` is loopback | plain text | The `cert` and `key` the server presents to the plugin, and the `ca` the plugin's certificate must chain to, the system trust store when unset |
 
 - Plugins are called in the order declared.
 - The label names the plugin in log lines, metrics, warnings and refusals, so
   two plugins may not share one.
 - A plugin is sent every job submitted to the namespaces it covers, secret
-  metadata included, so only an address on this machine (`localhost`,
+  metadata included, and may serve secrets, so only an address on this machine (`localhost`,
   `127.0.0.0/8` or `::1`) may be called without `tls`. The plugin's
   certificate must name the host in `address`.
 - The server connects at the first call, not at startup, so a plugin that is
@@ -1290,8 +1258,7 @@ provider "aws-lambda" {
 }
 
 provider "homelab" {
-  type  = "containerd"
-  vault = true # the only provider tasks with a vault block run on
+  type = "containerd"
 
   meta {
     kind = "homelab"

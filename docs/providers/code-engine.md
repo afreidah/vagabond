@@ -157,7 +157,6 @@ Returned from constants on every refresh. No API call is made, so a
 | `provider.internet` | `true` | `Features`, `FeatureInternetEgress` |
 | `provider.private_network` | `false` | `Features`, `FeaturePrivateNetwork` |
 | `provider.arbitrary_images` | `true` | `Features`, `FeatureArbitraryImages` |
-| `provider.vault` | `true` when the provider block sets `vault = true` | `Features`, `FeatureVault` |
 | `provider.files` | `false` | `Features`, `FeatureFiles` |
 | `provider.estimated_cost` | `0` | `EstimatedCost` |
 
@@ -241,13 +240,13 @@ per job `meta` key, and what its
 [Cloud Run](cloud-run.md#job-spec-fields). One that fails to evaluate fails
 the submission as `internal`.
 
-**Secrets:** a rendered Vault secret is a literal value in the job run's
+**Secrets:** a rendered secret is a literal value in the job run's
 `run_env_variables`, readable through the Code Engine API until `Release`, or
 a cancel, deletes the run ([Cleanup](#cleanup)). IBM's documentation says the
 `requestData` of Code Engine's activity tracking events includes the request
 body, so an event for the request that created the run may hold it as well.
-Set `vault = true` on the provider only
-where that is acceptable ([Configuration](../configuration.md#vault-secrets)).
+Keep tasks with secrets off this provider where that is not acceptable
+([Dispatch](../dispatch.md#where-the-values-end-up)).
 
 **Not translated:** `source`, `working_directory`, `network` and `execution`
 blocks are not sent. `network` and `execution.architecture` are enforced by

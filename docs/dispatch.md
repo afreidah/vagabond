@@ -1,7 +1,7 @@
 ---
 title: "Dispatch"
 seoTitle: "Dispatch: Execution Records, Leases and Retries"
-description: "How the server runs a job: execution records and states, rendering templates from Vault, rerouting, retries, polling, output, release, cancellation, leases and store outages."
+description: "How the server runs a job: execution records and states, fetching secrets and rendering templates, rerouting, retries, polling, output, release, cancellation, leases and store outages."
 weight: 330
 ---
 
@@ -124,7 +124,7 @@ the execution through five steps, each leaving a mark on the record:
 
 | Step | Does | Leaves |
 |---|---|---|
-| Submit | Renders the task's [templates](#templates-and-vault), then `Submit`; for a [restored](#resuming) runner one `Status` call | A state past `pending` |
+| Submit | Renders the task's [secrets and templates](#secrets-and-templates), then `Submit`; for a [restored](#resuming) runner one `Status` call | A state past `pending` |
 | Watch | Polls `Status` until a terminal state | Each state before the terminal one |
 | Collect | `Result`, then the output ([Output](#output)), recorded in one write | The terminal state, the result, `logs_at` |
 | Settle | Replaces the quota reservation with what the run cost ([Quotas](quotas.md#settlement)) | No `quota_reservations` rows |
@@ -141,25 +141,27 @@ the execution through five steps, each leaving a mark on the record:
 - The dispatch's lease is held until every runner under it has released its
   execution ([Leases](#leases)).
 
-## Templates and Vault
+## Secrets and templates
 
 A task's [`secret` blocks](job-specification.md#secret-block) are fetched and
 its [`template` blocks](job-specification.md#template-block) rendered by the
 server, in the runner's submit step, before the provider's `Submit`. No
-provider, agent or platform talks to Vault. A service's instances render the
-same way, once per instance ([Services: Secrets](services.md#secrets)).
+provider, agent or platform talks to Vault or a job plugin. A service's
+instances render the same way, once per instance
+([Services: Secrets](services.md#secrets)).
 
 For each submission of a task with secrets, templates or
 [identities](job-specification.md#identity-block) handed over:
 
-1. With a [`vault` block](job-specification.md#vault-block) and secrets or
-   templates: sign an identity token for the execution
+1. With a [`vault` block](job-specification.md#vault-block) and `vault`
+   secrets or templates: sign an identity token for the execution
    ([Workload identity](architecture.md#workload-identity)) and log in with it
    at `auth/<auth_path>/login`, as the task's `role`, else the server's, else
    the auth method's `default_role`.
-2. Fetch each secret in declaration order as that login, then evaluate the
-   task's `config` and `env` with the values, so a key a secret lacks fails
-   here.
+2. Fetch each `vault` secret in declaration order as that login, then each
+   [job plugin](job-plugins.md#fetch) secret in declaration order, its `env`
+   evaluated with the secrets fetched before it. Then evaluate the task's
+   `config` and `env` with the values, so a key a secret lacks fails here.
 3. Render each template in declaration order, `secret` reading Vault as that
    login and `env` reading the task's environment, secrets filled in, as it
    stood before any template rendered. An `env` template's output is read as
@@ -195,12 +197,12 @@ For each submission of a task with secrets, templates or
 A render that fails is an `internal` failure. The provider is not called; the
 execution is recorded `failed`, `Failure` `internal`, with nothing to
 collect; its reservation is dropped; and the task stops without rerouting,
-since every provider would render the same way. A Vault that is down or
-refuses the login fails the run: it does not move to another provider.
+since every provider would render the same way. A Vault or job plugin that is
+down or refuses fails the run: it does not move to another provider.
 
 Errors name the secret or the template and its line, the Vault path or login
-and Vault's status, and never a fetched or rendered value. `n` is the
-template's number, from 1:
+and Vault's status, or the plugin's gRPC status, and never a fetched or
+rendered value. `n` is the template's number, from 1:
 
 | Failure | Error |
 |---|---|
@@ -208,6 +210,8 @@ template's number, from 1:
 | Login answered without a token | `logging in at auth/jwt-vagabond/login: Vault issued no token` |
 | Secret refused | `secret "db": reading kv/data/db: Vault answered 403: <Vault's messages>` |
 | Nothing at a secret's path, or a KV version 2 answer with no values | `secret "db": reading kv/data/db: Vault holds nothing there`, or `secret "db": Vault holds no values at kv/data/db` |
+| Job plugin refused, or failed | `secret "registry": job plugin "store" could not fetch ci/registry: PermissionDenied: <the plugin's message>`, the message cut to 256 bytes with the `env` values sent redacted |
+| Job plugin unreachable, or 60s gone by | The same, `Unavailable` or `DeadlineExceeded` with the connection's error |
 | A key a secret lacks | `<file>:<line>,<column>: Unsupported attribute; This object does not have an attribute named "<key>".` |
 | Read refused | `template <n>, line <l>: reading secret/data/x: Vault answered 403: <Vault's messages>` |
 | Nothing at the path | `template <n>, line <l>: reading secret/data/x: Vault holds nothing there` |
@@ -259,8 +263,10 @@ nothing renews or revokes it later.
 
 The provider receives the rendered values as environment variables, as it
 does the `env` block, and the platform keeps them where it keeps the rest of
-the request. `vault = true` on a provider
-([Configuration](configuration.md#vault-secrets)) accepts that.
+the request. Every provider takes a task with secrets, so which platforms see
+them is the operator's decision: leave a provider out of the configuration,
+or keep tasks with secrets off it with a job plugin that refuses them or adds
+a [constraint](job-specification.md#constraint-block).
 
 | Provider | Kept in | For |
 |---|---|---|
@@ -329,7 +335,7 @@ the provider is retried or rerouted.
 | Provider reports `failed` with a result (a non-zero exit, a function error) | Ends the task and the job. Never retried |
 | `infrastructure` | Next ranked provider, if the retry budget allows |
 | `internal` | Stops the task immediately. When `Submit` fails this way the provider ran nothing, so the quota reservation is dropped at zero |
-| A template does not render, or Vault refuses or does not answer | `internal`, before `Submit` is called: the task stops and the reservation is dropped ([Render failures](#render-failures)) |
+| A template does not render, or Vault or a job plugin refuses or does not answer | `internal`, before `Submit` is called: the task stops and the reservation is dropped ([Render failures](#render-failures)) |
 | Unclassified error | Treated as not reroutable, and recorded with `Failure` `internal`. From `Submit` the run may exist; see [Failed submissions](#failed-submissions) |
 | Credential rejected (HTTP 401 or 403) | The credential is resolved again and the same call is made once more on the same provider. A second rejection is `internal`. See [`credentials` block](configuration.md#credentials-block) |
 | `Result` fails | Classified like any error. `infrastructure` reroutes; the terminal state is recorded without a result and charged for the time it was seen running |

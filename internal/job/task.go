@@ -149,9 +149,10 @@ func MetaEnv(key string) string {
 	}, key)
 }
 
-// CheckReferences evaluates the task's config and env attributes against Vars,
-// so a misspelled ${meta.key}, or a key a fetched secret lacks, fails here
-// rather than leaving a value unset when a provider reads it.
+// CheckReferences evaluates the task's config and env attributes, and its
+// secrets' env, against Vars, so a misspelled ${meta.key}, or a key a fetched
+// secret lacks, fails here rather than leaving a value unset when a provider
+// or a job plugin reads it.
 func (t *Task) CheckReferences() hcl.Diagnostics {
 	var diags hcl.Diagnostics
 
@@ -166,9 +167,16 @@ func (t *Task) CheckReferences() hcl.Diagnostics {
 		}
 	}
 
-	// Read as providers read it, so a non-string value fails here, not at run
-	if _, envDiags := t.Env.Attributes(t.Vars); envDiags.HasErrors() {
-		diags = append(diags, envDiags...)
+	envs := []*RawBlock{t.Env}
+	for i := range t.Secrets {
+		envs = append(envs, t.Secrets[i].Env)
+	}
+
+	// Read as providers and plugins read it, so a non-string value fails here, not at run
+	for _, env := range envs {
+		if _, envDiags := env.Attributes(t.Vars); envDiags.HasErrors() {
+			diags = append(diags, envDiags...)
+		}
 	}
 
 	return diags
@@ -277,7 +285,7 @@ func (t *Task) configValue(name string, want cty.Type) (cty.Value, bool) {
 // SCRUBBING
 // -------------------------------------------------------------------------
 
-// minScrubbed is the shortest secret value Scrub replaces, since shorter ones
+// minScrubbed is the shortest secret value Redact replaces, since shorter ones
 // would garble any message they happen to appear in.
 const minScrubbed = 4
 
@@ -294,23 +302,17 @@ func (s *scrubbed) Error() string { return s.text }
 // Unwrap reaches the original error, so its class and sentinels still match.
 func (s *scrubbed) Unwrap() error { return s.err }
 
-// Scrub is err with each of the task's secret values of at least minScrubbed
-// characters replaced by Redacted, since a platform may quote a request it
-// refused, values and all. Errors without any value come back unchanged.
+// Scrub is err with the task's secret values redacted, since a platform may
+// quote a request it refused, values and all. Errors without any value come
+// back unchanged.
 func (t *Task) Scrub(err error) error {
 	if err == nil {
 		return nil
 	}
 
 	text := err.Error()
-	clean := text
 
-	for _, value := range t.secrets() {
-		if len(value) >= minScrubbed {
-			clean = strings.ReplaceAll(clean, value, Redacted)
-		}
-	}
-
+	clean := Redact(text, t.secrets())
 	if clean == text {
 		return err
 	}
@@ -318,10 +320,24 @@ func (t *Task) Scrub(err error) error {
 	return &scrubbed{text: clean, err: err}
 }
 
+// Redact is text with each of values of at least minScrubbed characters
+// replaced by Redacted, longest first, so replacing them in turn never leaves
+// part of a longer one behind.
+func Redact(text string, values []string) string {
+	longest := slices.SortedFunc(slices.Values(values), func(a, b string) int { return cmp.Compare(len(b), len(a)) })
+
+	for _, value := range longest {
+		if len(value) >= minScrubbed {
+			text = strings.ReplaceAll(text, value, Redacted)
+		}
+	}
+
+	return text
+}
+
 // secrets is every value no record or message may show: the secret metadata,
 // what the secrets fetched, then what the templates rendered, the files'
-// contents included. Longest first, so replacing them in turn never leaves
-// part of a longer one behind.
+// contents included.
 func (t *Task) secrets() []string {
 	values := make([]string, 0, len(t.SecretMeta)+len(t.rendered.Env)+len(t.rendered.Files))
 
@@ -340,8 +356,6 @@ func (t *Task) secrets() []string {
 	for _, file := range t.rendered.Files {
 		values = append(values, file.Content)
 	}
-
-	slices.SortFunc(values, func(a, b string) int { return cmp.Compare(len(b), len(a)) })
 
 	return values
 }

@@ -47,7 +47,7 @@ does not use or require Nomad.
 ## Features
 
 - Nomad-style HCL job files, validated with line-and-column diagnostics.
-- Admission: 17 checks across policy, availability, capability and quota.
+- Admission: 16 checks across policy, availability, capability and quota.
   `max_cost_usd` defaults to 0; a job must raise it to run on a backend that
   bills.
 - Ranking: admitted providers are scored and one is selected. Tiers are
@@ -66,13 +66,13 @@ does not use or require Nomad.
   `VAGABOND_META_<KEY>`. Each dispatch keeps the metadata it ran with, a secret
   key's value withheld, and `GET /v1/dispatches` lists a job's dispatches by
   state.
-- Vault secrets: a task's `secret` blocks read Vault into its config and
-  environment as `${secret.<name>.<key>}`, and its `template` blocks with
-  `{{ with secret "..." }}` into its environment, or into files under
-  `/local` and `/secrets` on the agent pools. The server signs the task an
-  identity token, logs in to Vault's JWT auth method with it at submit, and
-  publishes its rotating signing keys at `/.well-known/jwks.json`. Only
-  providers with `vault = true` take such tasks.
+- Secrets: a task's `secret` blocks read Vault, or a job plugin's fetch
+  hook, into its config and environment as `${secret.<name>.<key>}`, and its
+  `template` blocks with `{{ with secret "..." }}` read Vault into its
+  environment, or into files under `/local` and `/secrets` on the agent
+  pools. For Vault the server signs the task an identity token, logs in to
+  Vault's JWT auth method with it at submit, and publishes its rotating
+  signing keys at `/.well-known/jwks.json`.
 - Workload identity: a task's `identity` blocks ask the server for signed
   tokens naming the task, for the audiences they list, handed over in its
   environment or as files. With `oidc_issuer` set, the server answers OpenID
@@ -243,7 +243,7 @@ job "go-test" {
   |                                                |
   |  jobspec   parse, validate, substitute meta.*  |
   |     |                                          |
-  |  admission 17 checks, 4 tiers                  |
+  |  admission 16 checks, 4 tiers                  |
   |     |      --> rejections: reason, detail      |
   |  ranking   scorers in [0,1], score is the mean |
   |     |                                          |
@@ -309,7 +309,7 @@ Details: [architecture.md](docs/architecture.md).
 | AWS Lambda | [providers/lambda.md](docs/providers/lambda.md) |
 | OCI Functions | [providers/oci-functions.md](docs/providers/oci-functions.md) |
 | Writing a provider plugin | [writing-a-provider.md](docs/writing-a-provider.md) |
-| Job plugins: changing and refusing jobs before they run | [job-plugins.md](docs/job-plugins.md) |
+| Job plugins: changing and refusing jobs before they run, and serving secrets | [job-plugins.md](docs/job-plugins.md) |
 | Coding conventions | [style-guide.md](docs/style-guide.md) |
 | Build, test, contribute | [CONTRIBUTING.md](CONTRIBUTING.md) |
 

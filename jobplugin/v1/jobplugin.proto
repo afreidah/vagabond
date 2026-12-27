@@ -5,8 +5,9 @@
 //
 // What vagabond server asks a job plugin while a job is submitted. The server
 // calls Describe on every connection, then Mutate and Validate for the hooks
-// and operations the plugin described. Each call carries the job in its JSON
-// form, the one vagabond job validate -json prints.
+// and operations the plugin described, each carrying the job in its JSON form,
+// the one vagabond job validate -json prints. Fetch reads a secret a task
+// names the plugin as the provider of, as each run or service instance starts.
 // -----------------------------------------------------------------------------
 
 syntax = "proto3";
@@ -30,6 +31,9 @@ service JobPlugin {
 
   // Validate answers with what the plugin refuses the job for.
   rpc Validate(HookRequest) returns (ValidateResponse);
+
+  // Fetch answers with the values of the secret at a path.
+  rpc Fetch(FetchRequest) returns (FetchResponse);
 }
 
 // -----------------------------------------------------------------------------
@@ -37,11 +41,13 @@ service JobPlugin {
 // -----------------------------------------------------------------------------
 
 // Hook is a call a plugin takes. A hook this server does not know is ignored,
-// with a warning in its log.
+// with a warning in its log. A plugin taking FETCH can be named as a secret's
+// provider.
 enum Hook {
   HOOK_UNSPECIFIED = 0;
   HOOK_MUTATE = 1;
   HOOK_VALIDATE = 2;
+  HOOK_FETCH = 3;
 }
 
 // Operation is what the submitter asked the server to do with the job. PLAN is
@@ -102,4 +108,28 @@ message ValidateResponse {
 message Violation {
   string code = 1;
   string message = 2;
+}
+
+// -----------------------------------------------------------------------------
+// SECRETS
+// -----------------------------------------------------------------------------
+
+// FetchRequest asks for one secret: the workload it is for (its namespace, job
+// and task, and the execution's ID or the service instance's), the path the
+// secret block names, and its env block's values, which may hold metadata and
+// secrets the task declares before it.
+message FetchRequest {
+  string namespace = 1;
+  string job = 2;
+  string task = 3;
+  string execution = 4;
+  string path = 5;
+  map<string, string> env = 6;
+}
+
+// FetchResponse is the secret's values, each key read in the task as
+// ${secret.<name>.<key>}. A refusal or a failure is answered as an error
+// status, whose message the server shortens and redacts of the values sent.
+message FetchResponse {
+  map<string, string> values = 1;
 }

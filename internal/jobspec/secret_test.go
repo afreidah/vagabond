@@ -92,9 +92,10 @@ func TestParse_UndeclaredSecret(t *testing.T) {
 	}
 }
 
-// A secret needs a name a reference can read, the vault provider with a vault
-// block, a path and a KV version Vagabond knows; two may not share a name, and
-// the image may not read one.
+// A secret needs a name a reference can read, a provider, a path, and the
+// settings its provider takes: a vault block and a KV version Vagabond knows
+// for Vault, an env block reading only earlier secrets for a plugin. Two may
+// not share a name, and the image may not read one.
 func TestValidate_Secrets(t *testing.T) {
 	tests := map[string]struct {
 		src  string
@@ -126,13 +127,79 @@ func TestValidate_Secrets(t *testing.T) {
     }`),
 			want: []string{"Invalid secret name", `"1db"`},
 		},
-		"unknown provider": {
+		"plugin provider": {
+			src: withTask(`secret "db" {
+      provider = "store"
+      path     = "ci/db"
+      env {
+        REGION = "us-east"
+      }
+    }`),
+		},
+		"no provider": {
+			src: withTask(`secret "db" {
+      provider = ""
+      path     = "ci/db"
+    }`),
+			want: []string{"Secret without a provider", `"db"`},
+		},
+		"env on a vault secret": {
 			src: withTask(`vault {}
     secret "db" {
-      provider = "nomad"
-      path     = "nomad/jobs/x"
+      provider = "vault"
+      path     = "kv/x"
+      env {
+        REGION = "us-east"
+      }
     }`),
-			want: []string{"Unknown secret provider", `"nomad"`},
+			want: []string{"Env block on a vault secret", `"db"`},
+		},
+		"config on a plugin secret": {
+			src: withTask(`secret "db" {
+      provider = "store"
+      path     = "ci/db"
+      config {
+        engine = "kv_v2"
+      }
+    }`),
+			want: []string{"Config block on a plugin secret", `"store"`},
+		},
+		"env reading an earlier secret": {
+			src: withTask(`secret "registry" {
+      provider = "store"
+      path     = "ci/registry"
+    }
+    secret "mirror" {
+      provider = "store"
+      path     = "ci/mirror"
+      env {
+        LOGIN = "${secret.registry.token}"
+      }
+    }`),
+		},
+		"env reading a later secret": {
+			src: withTask(`secret "mirror" {
+      provider = "store"
+      path     = "ci/mirror"
+      env {
+        LOGIN = "${secret.registry.token}"
+      }
+    }
+    secret "registry" {
+      provider = "store"
+      path     = "ci/registry"
+    }`),
+			want: []string{"Secret reads a later secret", `"registry"`},
+		},
+		"env reading itself": {
+			src: withTask(`secret "mirror" {
+      provider = "store"
+      path     = "ci/mirror"
+      env {
+        LOGIN = "${secret.mirror.token}"
+      }
+    }`),
+			want: []string{"Secret reads a later secret", `"mirror"`},
 		},
 		"no vault block": {
 			src: withTask(`secret "db" {

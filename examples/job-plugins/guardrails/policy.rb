@@ -7,8 +7,9 @@
 #
 # Judges one job's JSON form, as vagabond job validate -json prints it, against
 # the policy file. Changes are RFC 6902 patch operations, each with a note for
-# the submitter; refusals are a stable code and a message. No gRPC here, so the
-# rules test on their own.
+# the submitter; refusals are a stable code and a message. It also holds the
+# secrets each namespace may fetch. No gRPC here, so the rules test on their
+# own.
 # -------------------------------------------------------------------------------
 
 require 'yaml'
@@ -69,6 +70,11 @@ module Guardrails
           private_network(task, namespace, rules['deny_private_network']),
         ].compact
       end
+    end
+
+    # --- the values of the secret at path as strings, nil when namespace may not read one there ---
+    def secret(namespace, path)
+      rules(namespace).fetch('secrets', {})[path]&.transform_values(&:to_s)
     end
 
     private

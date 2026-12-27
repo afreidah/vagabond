@@ -339,7 +339,8 @@ node sees that much less room.
 
 ### Secrets
 
-A service's [`vault`](job-specification.md#vault-block) and
+A service's [`vault`](job-specification.md#vault-block),
+[`secret`](job-specification.md#secret-block) and
 [`template`](job-specification.md#template-block) blocks work as a batch
 task's, rendered once per instance instead of once per run:
 
@@ -371,32 +372,32 @@ task "web" {
 1. Before an instance starts, the server signs it an identity token whose
    `vagabond_execution` is the instance's ID
    ([Workload identity](architecture.md#workload-identity)), and logs in to
-   Vault with it.
-2. The [secrets](job-specification.md#secret-block) are fetched and the
-   templates render, and the Vault token is revoked unless a read took out a
-   lease.
+   Vault with it when a `vault` secret or a template needs it.
+2. The [secrets](job-specification.md#secret-block) are fetched from Vault
+   or the job plugin each names, the templates render, and the Vault token
+   is revoked unless a read took out a lease.
 3. A token is signed for each [`identity` block](job-specification.md#identity-block)
    handed over, naming the instance too.
 4. The instance starts with the rendered variables and files, as a batch
    task's submission does
-   ([Dispatch: Templates and Vault](dispatch.md#templates-and-vault)).
+   ([Dispatch: Secrets and templates](dispatch.md#secrets-and-templates)).
 
-- Each instance renders again, so a secret changed in Vault reaches the next
-  instance, not the ones running.
+- Each instance renders again, so a secret changed in Vault or behind a job
+  plugin reaches the next instance, not the ones running.
 - Identity tokens are signed once, at the instance's start, and not renewed:
   an instance running longer than an identity's `ttl` holds an expired token.
 - A render that fails fails that start before anything is reserved on a node,
   and the request goes to the next provider. The server logs
   `a provider failed to answer for a service` with the render's error, which
-  names the secret or template and Vault's answer and never a value.
+  names the secret or template and Vault's or the plugin's answer and never
+  a value.
 - A dynamic secret lasts the Vault token's TTL, which an instance that keeps
   serving can outlive; nothing fetches it again until the next instance.
 - A node's refusal of an instance is scrubbed of the rendered values before it
   is logged.
-- Admission applies as for a batch task: a provider without `vault = true` is
-  rejected with `vault-unsupported`, and one that places no files, for a
-  `destination` template or an identity with `file = true`, with
-  `files-unsupported`.
+- Admission applies as for a batch task: a provider that places no files,
+  for a `destination` template or an identity with `file = true`, is
+  rejected with `files-unsupported`.
 
 ## Metering
 

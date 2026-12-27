@@ -186,15 +186,6 @@ provider "ibm" {
 `,
 			want: "Invalid provider tier",
 		},
-		"vault provider without a vault block": {
-			src: `
-provider "fn" {
-  type  = "fake-function"
-  vault = true
-}
-`,
-			want: "Provider takes Vault secrets with no vault block",
-		},
 		"vault address not a URL": {
 			src:  vaultServer(`address = "vault:8200"`),
 			want: "Invalid Vault address",
@@ -405,7 +396,7 @@ func vaultServer(body string) string {
 }
 
 // No server or vault block means no Vault, an unset auth_path is the default
-// mount, and a set one loses its slashes; a vault provider is then accepted.
+// mount, and a set one loses its slashes.
 func TestServerVault(t *testing.T) {
 	t.Parallel()
 
@@ -413,12 +404,7 @@ func TestServerVault(t *testing.T) {
 		t.Errorf("no server block: VaultConfig() = %+v, want nil", got)
 	}
 
-	vault := load(t, vaultServer(`address = "https://vault:8200"`)+`
-provider "fn" {
-  type  = "fake-function"
-  vault = true
-}
-`).Server.VaultConfig()
+	vault := load(t, vaultServer(`address = "https://vault:8200"`)).Server.VaultConfig()
 	if vault == nil || vault.AuthMount() != DefaultVaultAuthPath {
 		t.Fatalf("VaultConfig() = %+v, want the default auth mount", vault)
 	}

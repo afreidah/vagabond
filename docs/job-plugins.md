@@ -1,17 +1,20 @@
 ---
 title: "Job Plugins"
-seoTitle: "Job Plugins: Changing and Refusing Jobs Before They Run"
-description: "gRPC servers a job passes through when it is registered, dispatched, run or planned: the mutate and validate hooks, what a plugin describes, when each hook is called and with which form of the job, patches kept per version, failure policies, and what plugins log and count."
+seoTitle: "Job Plugins: Changing and Refusing Jobs, and Serving Secrets"
+description: "gRPC servers a job passes through when it is registered, dispatched, run or planned, and that serve tasks' secrets: the mutate, validate and fetch hooks, what a plugin describes, when each hook is called and with which form of the job, patches kept per version, failure policies, and what plugins log and count."
 weight: 250
 ---
 
 A job plugin is a gRPC server outside Vagabond that sees a job before the
-server accepts it. It takes one or both hooks:
+server accepts it, or serves its tasks' secrets. It takes any of three hooks:
 
 - **mutate** changes the job: points an image at a mirror, fills in a default.
   The answer is an RFC 6902 JSON patch.
 - **validate** refuses the job: a checkout from a repository nobody approved, a
   credential written into the job file. The answer is a list of violations.
+- **fetch** serves a secret: a task's [`secret` block](job-specification.md#secret-block)
+  that names the plugin as its provider is read through it at each
+  submission. The answer is the secret's keys and values.
 
 Plugins are declared in [`job_plugin` blocks](configuration.md#job_plugin-block),
 which say where each one listens and how it is called. Which hooks a plugin
@@ -30,13 +33,16 @@ job_plugin "guardrails" {
 
 The service is `vagabond.jobplugin.v1.JobPlugin`, defined in
 [`jobplugin/v1/jobplugin.proto`](https://github.com/afreidah/vagabond/blob/main/jobplugin/v1/jobplugin.proto).
-The server is the client; the plugin serves three methods:
+The server is the client; the plugin serves four methods:
 
 | Method | Request | Response |
 |---|---|---|
 | `Describe` | `DescribeRequest`, empty | The plugin's name and version, the hooks it takes, and the operations it is called for |
 | `Mutate` | `HookRequest` | A JSON patch against the job sent, and warnings |
 | `Validate` | `HookRequest` | Violations, and warnings |
+| `Fetch` | `FetchRequest` | The secret's values |
+
+The server calls only the hooks a plugin describes.
 
 The server calls a plugin concurrently, so a plugin answers several calls at
 once.
@@ -50,8 +56,8 @@ other hooks is asked again.
 | Field | Description |
 |---|---|
 | `name`, `version` | For the server's log. The plugin's declared name, the `job_plugin` label, is what logs, metrics and refusals show for its calls |
-| `hooks` | `HOOK_MUTATE`, `HOOK_VALIDATE`, or both. A plugin that names neither is never sent a job. A hook this server does not know is logged as a warning and ignored |
-| `operations` | `OPERATION_REGISTER`, `OPERATION_DISPATCH`, `OPERATION_RUN`, `OPERATION_PLAN`. Empty means every operation |
+| `hooks` | Any of `HOOK_MUTATE`, `HOOK_VALIDATE` and `HOOK_FETCH`. A plugin that names neither of the first two is never sent a job; one that does not name `HOOK_FETCH` cannot be a secret's provider. A hook this server does not know is logged as a warning and ignored |
+| `operations` | `OPERATION_REGISTER`, `OPERATION_DISPATCH`, `OPERATION_RUN`, `OPERATION_PLAN`, for mutate and validate. Empty means every operation. Fetch is not called by operation |
 
 The server logs `job plugin described` with what the plugin said. A
 `Describe` that fails is a call with no usable answer
@@ -99,9 +105,12 @@ the file and applies the patches in order.
 2. Every plugin taking `validate` for the operation, in the order declared, on
    the job as the last mutate left it. Every one is asked, so a refusal lists
    every plugin's reasons.
+3. Each task's secrets, on the job the plugins left: a provider must be
+   `vault` or a declared plugin that describes `HOOK_FETCH` ([Fetch](#fetch)).
 
-A plugin whose `skip_namespaces` names the job's namespace is left out of both,
-and is not described.
+A plugin whose `skip_namespaces` names the job's namespace is left out of the
+first two steps, and is not described for them. The third ignores
+`skip_namespaces`.
 
 ## The request
 
@@ -139,7 +148,13 @@ sends this `job`:
       "config": {
         "args": ["run", "./..."],
         "image": "golangci/golangci-lint:v2.1"
-      }
+      },
+      "env": {
+        "REGISTRY_TOKEN": "${secret.registry.token}"
+      },
+      "secret": [
+        {"name": "registry", "provider": "guardrails", "path": "ci/registry"}
+      ]
     }
   ]
 }
@@ -148,7 +163,8 @@ sends this `job`:
 A field the job file leaves unset is absent, not `null`. `meta` holds every
 metadata value the tasks see, secret values included, and the `parameterized`
 block marks which keys are secret. A plugin is trusted with them as the server
-is: keep the request out of its logs.
+is: keep the request out of its logs. A `secret` block's values are not in the
+job: each reference stands as its own text.
 
 ## Mutate answers
 
@@ -198,6 +214,49 @@ Error: Refused by job plugin "guardrails": Task build asks for private networks,
 The plugin's code for this refusal is private-network.
 ```
 
+## Fetch
+
+A task's `secret` block whose `provider` is a plugin's name is read through
+that plugin's `Fetch` at each submission of the task, and at each start of a
+service's instance, after the task's Vault secrets
+([Dispatch: Secrets and templates](dispatch.md#secrets-and-templates)). One
+call per secret, in declaration order.
+
+| `FetchRequest` field | Description |
+|---|---|
+| `namespace`, `job`, `task` | Whose secret it is |
+| `execution` | The execution's ID, or the service instance's |
+| `path` | The secret's `path` |
+| `env` | The secret's `env` block, evaluated: `${meta.*}` and earlier secrets filled in |
+
+| `FetchResponse` field | Description |
+|---|---|
+| `values` | The secret's keys and values, each a string, read as `${secret.<name>.<key>}` |
+
+The guardrails plugin answers `lint`'s `registry` secret, path `ci/registry`
+in namespace `ci`, with:
+
+```json
+{"values": {"username": "ci-bot", "token": "demo-registry-token"}}
+```
+
+- Which paths a namespace, job or task may read is the plugin's decision. It
+  refuses with a gRPC status error, such as `PERMISSION_DENIED` or
+  `NOT_FOUND`.
+- Each call has 60 seconds, whatever the block's `timeout`, and an answer of
+  at most 1 MiB.
+- Any failure fails the run as `internal`, without rerouting, whatever the
+  block's `failure_policy`: `secret "registry": job plugin "guardrails" could
+  not fetch ci/registry: PermissionDenied: <the plugin's message>`. The
+  message is cut to 256 bytes, and any `env` value sent in it is replaced
+  with `[redacted]`.
+- `operations` and `skip_namespaces` do not apply: a plugin serves every
+  secret that names it.
+- The values are scrubbed from every error and kept out of every record, as
+  Vault's are ([Job specification: `secret` block](job-specification.md#secret-block)).
+  A plugin is trusted with the request as with a job: keep `env` and its
+  answers out of its logs.
+
 ## Warnings
 
 Warnings from every plugin are returned with the register, dispatch, run and
@@ -210,11 +269,13 @@ Warning: Job plugin "guardrails": task golangci sets no timeout, so it is given 
 
 ## Failures
 
-A call gets no usable answer when the plugin:
+A describe, mutate or validate call gets no usable answer when the plugin:
 
 - cannot be reached, or answers with a gRPC error
 - does not answer within its `timeout`, `5s` unless set
 - answers `Mutate` with a patch that is not a patch or does not apply
+
+A fetch call that fails always fails the run ([Fetch](#fetch)).
 
 | `failure_policy` | Result |
 |---|---|
@@ -232,7 +293,7 @@ or planned in the namespaces it covers. To let work through, set
 ## Transport
 
 A plugin is sent every job submitted to the namespaces it covers, secret
-metadata included. A plugin on loopback may be called in plain text; any other
+metadata included, and serves secrets' values. A plugin on loopback may be called in plain text; any other
 address needs the block's `tls`, and the server calls it over mutual TLS:
 
 - The server presents the `cert` and `key` as its client certificate, and
@@ -248,7 +309,7 @@ The pair is read again on `SIGHUP`
 
 | Kind | Name | Description |
 |---|---|---|
-| Span | `job_plugin.describe`, `job_plugin.mutate`, `job_plugin.validate` | One per call, a client span whose `peer.service` is the plugin's name |
+| Span | `job_plugin.describe`, `job_plugin.mutate`, `job_plugin.validate`, `job_plugin.fetch` | One per call, a client span whose `peer.service` is the plugin's name |
 | Metric | `vagabond_job_plugin_call_seconds{plugin, call}` | How long calls took |
 | Metric | `vagabond_job_plugin_call_errors_total{plugin, call}` | Calls that got no usable answer, whatever the policy |
 | Metric | `vagabond_job_plugin_refusals_total{plugin}` | Jobs a plugin refused |

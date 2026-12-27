@@ -3,10 +3,11 @@
 //
 // Author: Alex Freidah
 //
-// A secret block names a value the server fetches at submit, read in the
-// task's config and env as ${secret.<name>.<key>}. Until a submit fetches it,
-// each reference stands as its own text, as metadata does before dispatch, and
-// the values reach only that submission's copy of the task.
+// A secret block names a value the server fetches at submit, from Vault or a
+// job plugin, read in the task's config and env as ${secret.<name>.<key>}.
+// Until a submit fetches it, each reference stands as its own text, as
+// metadata does before dispatch, and the values reach only that submission's
+// copy of the task.
 // -------------------------------------------------------------------------------
 
 package job
@@ -25,7 +26,7 @@ import (
 const SecretVar = "secret"
 
 // SecretProviderVault is the provider that reads Vault with the task's own
-// login, and the only one there is.
+// login. Any other provider names a job plugin taking the fetch hook.
 const SecretProviderVault = "vault"
 
 // EngineKV and EngineKV2 are the Vault KV versions a vault secret's path can
@@ -36,12 +37,20 @@ const (
 )
 
 // Secret is one secret block: the provider that fetches it, the path it
-// reads, and the provider's settings.
+// reads, a vault secret's settings, and the values a plugin secret sends its
+// plugin, which may read metadata and the secrets declared before it.
 type Secret struct {
 	Name     string        `hcl:"name,label" json:"name"`
 	Provider string        `hcl:"provider" json:"provider"`
 	Path     string        `hcl:"path" json:"path"`
 	Config   *SecretConfig `hcl:"config,block" json:"config,omitempty"`
+	Env      *RawBlock     `hcl:"env,block" json:"-"`
+}
+
+// Vault reports whether the secret is read from Vault rather than a job
+// plugin.
+func (s *Secret) Vault() bool {
+	return s.Provider == SecretProviderVault
 }
 
 // SecretConfig is a vault secret's settings: the KV version its path is on,

@@ -86,9 +86,9 @@ job "nightly" {
 }
 `
 
-// deployJob has vault, a secret read in config and env, templates whose text
-// HCL would read as interpolation, an optional key, and config values of every
-// JSON type.
+// deployJob has vault, a secret read in config and env, a plugin secret whose
+// env reads metadata and the first secret, templates whose text HCL would read
+// as interpolation, an optional key, and config values of every JSON type.
 const deployJob = `
 job "deploy" {
   meta {
@@ -132,6 +132,16 @@ job "deploy" {
     secret "db" {
       provider = "vault"
       path     = "kv/deploy/db"
+    }
+
+    secret "mirror" {
+      provider = "store"
+      path     = "ci/mirror"
+
+      env {
+        TEAM  = "${meta.team}"
+        LOGIN = "${secret.db.user}"
+      }
     }
 
     template {
@@ -266,12 +276,15 @@ func TestDocument_ReloadedJobKeepsSecrets(t *testing.T) {
 	}
 }
 
-// A document holds each secret as its own reference, and the reloaded job
-// reads the values once a submit fills them in, a key with a dot included.
+// A document holds each secret as its own reference, in a plugin secret's env
+// too, and the reloaded job reads the values once a submit fills them in, a
+// key with a dot included.
 func TestDocument_KeepsSecretReferences(t *testing.T) {
 	raw := encoded(t, loaded(t, deployJob, token))
-	if !strings.Contains(string(raw), `"DB_PASSWORD":"${secret.db.password}"`) {
-		t.Errorf("document = %s, want DB_PASSWORD as its reference", raw)
+	for _, want := range []string{`"DB_PASSWORD":"${secret.db.password}"`, `"env":{"LOGIN":"${secret.db.user}","TEAM":"ops"}`} {
+		if !strings.Contains(string(raw), want) {
+			t.Errorf("document = %s, want %s", raw, want)
+		}
 	}
 
 	parsed, diags := decoded(t, raw).Load("document")
@@ -293,6 +306,10 @@ func TestDocument_KeepsSecretReferences(t *testing.T) {
 		args[len(args)-1] != "--ca=PEM" {
 		t.Errorf("DB_PASSWORD = %q, dsn = %q, args = %q, %s; want the fetched values", env["DB_PASSWORD"], dsn, args,
 			envDiags.Error())
+	}
+
+	if sent, diags := task.Secrets[1].Env.Attributes(task.Vars); diags.HasErrors() || sent["LOGIN"] != "deployer" {
+		t.Errorf("mirror env = %v, %s; want LOGIN the fetched user", sent, diags.Error())
 	}
 }
 

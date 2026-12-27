@@ -78,13 +78,6 @@ var features = []struct {
 		func(*Request) string { return "The task requires private networking and this provider offers none." },
 	},
 	{
-		plugin.FeatureVault,
-		func(req *Request) bool { return req.Task.Vault != nil },
-		func(*Request) string {
-			return "The task reads secrets from Vault, and this provider is not set to take them."
-		},
-	},
-	{
 		plugin.FeatureFiles,
 		func(req *Request) bool { return req.Task.WritesFiles() },
 		func(*Request) string {

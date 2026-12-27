@@ -8,8 +8,9 @@
 #
 # What vagabond server asks a job plugin while a job is submitted. The server
 # calls Describe on every connection, then Mutate and Validate for the hooks
-# and operations the plugin described. Each call carries the job in its JSON
-# form, the one vagabond job validate -json prints.
+# and operations the plugin described, each carrying the job in its JSON form,
+# the one vagabond job validate -json prints. Fetch reads a secret a task
+# names the plugin as the provider of, as each run or service instance starts.
 # -----------------------------------------------------------------------------
 #
 
@@ -40,6 +41,8 @@ module Vagabond
           rpc :Mutate, ::Vagabond::Jobplugin::V1::HookRequest, ::Vagabond::Jobplugin::V1::MutateResponse
           # Validate answers with what the plugin refuses the job for.
           rpc :Validate, ::Vagabond::Jobplugin::V1::HookRequest, ::Vagabond::Jobplugin::V1::ValidateResponse
+          # Fetch answers with the values of the secret at a path.
+          rpc :Fetch, ::Vagabond::Jobplugin::V1::FetchRequest, ::Vagabond::Jobplugin::V1::FetchResponse
         end
 
         Stub = Service.rpc_stub_class

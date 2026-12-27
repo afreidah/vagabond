@@ -8,9 +8,10 @@
 // A real Vault in dev mode, its JWT auth method trusting the keyring's key: a
 // task logs in with its signed identity, the server's default or its own
 // vault_default, reads the secret its policy allows through a template or a
-// secret block, is refused one it does not without the refusal quoting
-// anything, and its token is revoked when the render ends, unless a read took
-// out a lease, which Vault's nomad engine does against a stub Nomad.
+// secret block, hands it to a plugin secret's env, is refused one it does not
+// without the refusal quoting anything, and its token is revoked when the
+// render ends, unless a read took out a lease, which Vault's nomad engine does
+// against a stub Nomad.
 // -------------------------------------------------------------------------------
 
 package render
@@ -36,9 +37,10 @@ import (
 	"github.com/afreidah/vagabond/internal/config"
 	"github.com/afreidah/vagabond/internal/identity"
 	"github.com/afreidah/vagabond/internal/job"
-	"github.com/afreidah/vagabond/internal/jobspec"
 	"github.com/afreidah/vagabond/internal/state/memory"
+	"github.com/afreidah/vagabond/internal/submission/submissiontest"
 	"github.com/afreidah/vagabond/internal/vault"
+	jobpluginv1 "github.com/afreidah/vagabond/jobplugin/v1"
 )
 
 // -------------------------------------------------------------------------
@@ -156,7 +158,7 @@ func configured(t *testing.T, hostPorts ...int) (*Renderer, *api.Client) {
 		t.Fatalf("vault.New() = %v", err)
 	}
 
-	return New(client, keys, nil), root
+	return New(client, keys, nil, nil), root
 }
 
 // tokens counts the tokens Vault holds, the root token among them.
@@ -285,20 +287,13 @@ func TestRender_TaskVaultIdentity(t *testing.T) {
 func parsedTask(t *testing.T, body string) *job.Task {
 	t.Helper()
 
-	src := `job "build" {
+	return taskOf(t, `job "build" {
   task "compile" {
     driver = "container"
     vault {}
-` + body + `
+`+body+`
   }
-}`
-
-	parsed, diags := jobspec.Parse(jobspec.Config{Filename: "test.vagabond.hcl", Source: []byte(src)})
-	if diags.HasErrors() {
-		t.Fatalf("Parse() = %s", diags.Error())
-	}
-
-	return &parsed.Spec.Jobs[0].Tasks[0]
+}`)
 }
 
 // stubNomad answers the two calls Vault's nomad secrets engine makes, creating
@@ -405,6 +400,49 @@ func TestRender_RefusedSecret(t *testing.T) {
 
 	if after := tokens(t, root); after != before {
 		t.Errorf("Vault holds %d tokens after a refused render, %d before", after, before)
+	}
+}
+
+// A plugin secret declared after a vault secret is sent the Vault value in its
+// env, and the token is still revoked once the render returns.
+func TestRender_VaultSecretFeedsPlugin(t *testing.T) {
+	r, root := configured(t)
+	before := tokens(t, root)
+
+	plugin := &submissiontest.Plugin{
+		Hooks:   []jobpluginv1.Hook{jobpluginv1.Hook_HOOK_FETCH},
+		Secrets: map[string]map[string]string{"ci/mirror": {"pass": "p4ssword"}},
+	}
+	r.plugins = withPlugin(t, plugin).plugins
+
+	got, err := r.Render(t.Context(), workload, parsedTask(t, `
+    secret "registry" {
+      provider = "vault"
+      path     = "secret/vagabond-jobs/ci/build/registry"
+      config {
+        engine = "kv_v2"
+      }
+    }
+    secret "mirror" {
+      provider = "store"
+      path     = "ci/mirror"
+      env {
+        LOGIN = "${secret.registry.token}"
+      }
+    }
+    env {
+      PASS = "${secret.mirror.pass}"
+    }`))
+	if err != nil {
+		t.Fatalf("Render() = %v", err)
+	}
+
+	if sent := plugin.Fetched(); len(sent) != 1 || sent[0].GetEnv()["LOGIN"] != "s3cret" || environment(t, got)["PASS"] != "p4ssword" {
+		t.Errorf("Fetched() = %v, env %v; want the plugin sent the Vault token and its answer in the env", sent, environment(t, got))
+	}
+
+	if after := tokens(t, root); after != before {
+		t.Errorf("Vault holds %d tokens after the render, %d before; the task's was not revoked", after, before)
 	}
 }
 

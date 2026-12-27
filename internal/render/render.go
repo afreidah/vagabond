@@ -3,13 +3,14 @@
 //
 // Author: Alex Freidah
 //
-// A task's secrets are fetched first, so its config and env read them and its
-// templates see them through env. Each template is parsed and executed with
-// the functions the task may call, then read as KEY=value lines, later
-// templates winning over earlier ones, or kept whole as a file. Vault is
-// logged in to only for a task with a vault block, and logged out of however
-// the render ends unless a read took out a lease. Each identity the task is
-// handed is signed last, into its environment or a file.
+// A task's secrets are fetched first, Vault's and then each job plugin's in
+// task order, so its config and env read them and its templates see them
+// through env. Each template is parsed and executed with the functions the
+// task may call, then read as KEY=value lines, later templates winning over
+// earlier ones, or kept whole as a file. Vault is logged in to only for a task
+// with a vault block, and logged out of however the render ends unless a read
+// took out a lease. Each identity the task is handed is signed last, into its
+// environment or a file.
 // -------------------------------------------------------------------------------
 
 package render
@@ -21,6 +22,7 @@ import (
 	"fmt"
 	"maps"
 	"regexp"
+	"slices"
 	"strings"
 	"text/template"
 	"time"
@@ -60,19 +62,27 @@ var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 // TYPES
 // -------------------------------------------------------------------------
 
+// Plugins is the job plugins a secret names as its provider.
+type Plugins interface {
+	Fetch(ctx context.Context, plugin string, w identity.Workload, path string, env map[string]string) (
+		map[string]string, error)
+}
+
 // Renderer fetches tasks' secrets, renders their templates and signs their
 // identities. Vault is nil on a server with no vault block, which still
 // renders templates that read nothing from it.
 type Renderer struct {
-	vault *vault.Client
-	keys  *identity.Keyring
-	tel   *telemetry.Telemetry
+	vault   *vault.Client
+	keys    *identity.Keyring
+	plugins Plugins
+	tel     *telemetry.Telemetry
 }
 
-// New is a renderer logging in to v with identities keys signs, logging a
-// token it could not revoke through tel under its own name.
-func New(v *vault.Client, keys *identity.Keyring, tel *telemetry.Telemetry) *Renderer {
-	return &Renderer{vault: v, keys: keys, tel: tel.Named("render")}
+// New is a renderer logging in to v with identities keys signs and fetching
+// plugin secrets from plugins, logging a token it could not revoke through tel
+// under its own name.
+func New(v *vault.Client, keys *identity.Keyring, plugins Plugins, tel *telemetry.Telemetry) *Renderer {
+	return &Renderer{vault: v, keys: keys, plugins: plugins, tel: tel.Named("render")}
 }
 
 // -------------------------------------------------------------------------
@@ -89,10 +99,12 @@ func (r *Renderer) Render(ctx context.Context, w identity.Workload, task *job.Ta
 
 	rendered := job.Rendered{Secrets: make(map[string]cty.Value), Env: make(map[string]string)}
 
-	// One login, made for w, serves the secrets and the templates; identities alone need none
+	// One login, made for w, serves the Vault secrets and the templates; nothing else needs one
 	var session *vault.Session
 
-	if task.Vault != nil && (len(task.Secrets) > 0 || len(task.Templates) > 0) {
+	if task.Vault != nil && (len(task.Templates) > 0 || slices.ContainsFunc(task.Secrets, func(s job.Secret) bool {
+		return s.Vault()
+	})) {
 		var err error
 		if session, err = r.login(ctx, w, task); err != nil {
 			return nil, err
@@ -101,7 +113,7 @@ func (r *Renderer) Render(ctx context.Context, w identity.Workload, task *job.Ta
 		defer r.revoke(ctx, session)
 	}
 
-	if err := fetch(ctx, session, task, rendered.Secrets); err != nil {
+	if err := r.fetch(ctx, session, w, task, rendered.Secrets); err != nil {
 		return nil, err
 	}
 
@@ -124,39 +136,89 @@ func (r *Renderer) Render(ctx context.Context, w identity.Workload, task *job.Ta
 	return task.WithRendered(rendered), nil
 }
 
-// fetch reads each of the task's secrets through session into values, each
-// Vault answer as one HCL object, so a number stays a number. Registration
-// refused every provider but vault, and a secret in a task with no vault
-// block.
-func fetch(ctx context.Context, session *vault.Session, task *job.Task, values map[string]cty.Value) error {
+// fetch reads the task's Vault secrets through session, then each secret a job
+// plugin provides for the workload w, one at a time in task order, into
+// values, so each plugin secret's env reads the secrets declared before it.
+// Registration refused a provider no plugin is, and a vault secret in a task
+// with no vault block.
+func (r *Renderer) fetch(
+	ctx context.Context, session *vault.Session, w identity.Workload, task *job.Task, values map[string]cty.Value,
+) error {
 	for i := range task.Secrets {
-		s := &task.Secrets[i]
+		if s := &task.Secrets[i]; s.Vault() {
+			value, err := readVault(ctx, session, s)
+			if err != nil {
+				return err
+			}
 
-		answer, err := session.Read(ctx, s.VaultPath())
-		if err != nil {
-			return fmt.Errorf("secret %q: %w", s.Name, err)
+			values[s.Name] = value
 		}
+	}
 
-		data := answer.Data
+	for i := range task.Secrets {
+		if s := &task.Secrets[i]; !s.Vault() {
+			value, err := r.readPlugin(ctx, w, task, s, values)
+			if err != nil {
+				return err
+			}
 
-		// A KV version 2 answer holds the secret under data, beside its metadata
-		if s.KV2() {
-			data, _ = data["data"].(map[string]any)
+			values[s.Name] = value
 		}
-
-		if data == nil {
-			return fmt.Errorf("secret %q: Vault holds no values at %s", s.Name, s.VaultPath())
-		}
-
-		value, err := valueOf(data)
-		if err != nil {
-			return fmt.Errorf("secret %q: Vault's answer at %s could not be read as values", s.Name, s.VaultPath())
-		}
-
-		values[s.Name] = value
 	}
 
 	return nil
+}
+
+// readVault reads the vault secret s through session, its answer as one HCL
+// object, so a number stays a number.
+func readVault(ctx context.Context, session *vault.Session, s *job.Secret) (cty.Value, error) {
+	answer, err := session.Read(ctx, s.VaultPath())
+	if err != nil {
+		return cty.NilVal, fmt.Errorf("secret %q: %w", s.Name, err)
+	}
+
+	data := answer.Data
+
+	// A KV version 2 answer holds the secret under data, beside its metadata
+	if s.KV2() {
+		data, _ = data["data"].(map[string]any)
+	}
+
+	if data == nil {
+		return cty.NilVal, fmt.Errorf("secret %q: Vault holds no values at %s", s.Name, s.VaultPath())
+	}
+
+	value, err := valueOf(data)
+	if err != nil {
+		return cty.NilVal, fmt.Errorf("secret %q: Vault's answer at %s could not be read as values", s.Name,
+			s.VaultPath())
+	}
+
+	return value, nil
+}
+
+// readPlugin asks the job plugin s names for it, for the workload w, sending
+// s's env as it reads with fetched, the secrets read so far. The answer is an
+// HCL object of strings.
+func (r *Renderer) readPlugin(
+	ctx context.Context, w identity.Workload, task *job.Task, s *job.Secret, fetched map[string]cty.Value,
+) (cty.Value, error) {
+	env, diags := s.Env.Attributes(job.SecretContext(task.Vars, fetched))
+	if diags.HasErrors() {
+		return cty.NilVal, diags
+	}
+
+	answer, err := r.plugins.Fetch(ctx, s.Provider, w, s.Path, env)
+	if err != nil {
+		return cty.NilVal, fmt.Errorf("secret %q: %w", s.Name, err)
+	}
+
+	values := make(map[string]cty.Value, len(answer))
+	for key, value := range answer {
+		values[key] = cty.StringVal(value)
+	}
+
+	return cty.ObjectVal(values), nil
 }
 
 // valueOf is data, the JSON Vault answered, as the HCL value the same JSON

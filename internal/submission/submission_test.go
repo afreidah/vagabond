@@ -7,7 +7,8 @@
 // and kept as patches, when a job is sent to the mutate hook at all, the
 // operations a plugin asks for, validations all asked on the final job, what a
 // change is refused for, each failure under both policies, skipped
-// namespaces, describing again on a new connection, and mutual TLS.
+// namespaces, secret providers and fetches, describing again on a new
+// connection, and mutual TLS.
 // -------------------------------------------------------------------------------
 
 package submission
@@ -22,14 +23,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hashicorp/hcl/v2"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/connectivity"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/afreidah/vagabond/internal/config"
+	"github.com/afreidah/vagabond/internal/identity"
 	"github.com/afreidah/vagabond/internal/job"
 	"github.com/afreidah/vagabond/internal/jobs"
 	"github.com/afreidah/vagabond/internal/ptr"
@@ -404,6 +408,185 @@ func TestSubmit_IgnorePolicy(t *testing.T) {
 
 			if !strings.Contains(logs.String(), "job plugin skipped") {
 				t.Errorf("logs = %s, want the plugin skipped", logs.String())
+			}
+		})
+	}
+}
+
+// -------------------------------------------------------------------------
+// SECRETS
+// -------------------------------------------------------------------------
+
+// fetchJob reads a secret the store plugin fetches, sending it the region.
+const fetchJob = `
+job "build" {
+  meta {
+    region = "us-east"
+  }
+
+  task "compile" {
+    driver = "container"
+
+    config {
+      image = "golang:1.27"
+    }
+
+    env {
+      TOKEN = "${secret.registry.token}"
+    }
+
+    secret "registry" {
+      provider = "store"
+      path     = "ci/registry"
+
+      env {
+        REGION = "${meta.region}"
+      }
+    }
+  }
+}
+`
+
+// fetching is a plugin taking only the fetch hook, holding a token at
+// ci/registry.
+func fetching() *submissiontest.Plugin {
+	return &submissiontest.Plugin{
+		Hooks:   []jobpluginv1.Hook{jobpluginv1.Hook_HOOK_FETCH},
+		Secrets: map[string]map[string]string{"ci/registry": {"token": "t0ken"}},
+	}
+}
+
+// A secret's provider must be a declared plugin taking the fetch hook, in
+// every namespace, even one the plugin's hooks skip; one that does not
+// describe itself fails the submission whatever its policy.
+func TestSubmit_SecretProviders(t *testing.T) {
+	gone, stop := submissiontest.Serve(t, &submissiontest.Plugin{})
+	stop()
+
+	skipping := served(t, "store", fetching())
+	skipping.SkipNamespaces = []string{job.DefaultNamespace}
+
+	tests := map[string]struct {
+		blocks []config.JobPluginBlock
+		diag   string
+		err    string
+	}{
+		"fetches":         {blocks: []config.JobPluginBlock{served(t, "store", fetching())}},
+		"skips namespace": {blocks: []config.JobPluginBlock{skipping}},
+		"no plugins":      {diag: "Unknown secret provider"},
+		"another plugin":  {blocks: []config.JobPluginBlock{served(t, "other", fetching())}, diag: "Unknown secret provider"},
+		"no fetch hook": {
+			blocks: []config.JobPluginBlock{served(t, "store", &submissiontest.Plugin{Hooks: both})},
+			diag:   `names job plugin "store", which does not take the fetch hook`,
+		},
+		"cannot be found": {
+			blocks: []config.JobPluginBlock{{Name: "store", Address: gone, FailurePolicy: config.FailurePolicyIgnore}},
+			err:    `job plugin "store", the provider of secret "registry", did not describe itself`,
+		},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			tel := telemetry.Of(slog.New(slog.DiscardHandler), nil)
+
+			var p *Plugins
+			if tt.blocks != nil {
+				p = pluginsOf(t, tel, tt.blocks...)
+			}
+
+			_, diags, err := p.Submit(t.Context(), register, loaded(t, fetchJob, nil))
+			checkSubmitted(t, diags, err, tt.diag, tt.err)
+		})
+	}
+}
+
+// checkSubmitted fails t unless Submit's answer is the error holding wantErr,
+// else the diagnostics holding wantDiag, else the job accepted.
+func checkSubmitted(t *testing.T, diags hcl.Diagnostics, err error, wantDiag, wantErr string) {
+	t.Helper()
+
+	switch {
+	case wantErr != "":
+		if err == nil || !strings.Contains(err.Error(), wantErr) {
+			t.Errorf("Submit() = %v, want %q", err, wantErr)
+		}
+	case wantDiag != "":
+		if err != nil || !strings.Contains(diags.Error(), wantDiag) {
+			t.Errorf("Submit() = %s, %v; want %q", diags.Error(), err, wantDiag)
+		}
+	case err != nil || diags.HasErrors():
+		t.Errorf("Submit() = %s, %v; want the job accepted", diags.Error(), err)
+	}
+}
+
+// A fetch sends the plugin the workload, the path and the env, and answers
+// with its values.
+func TestFetch(t *testing.T) {
+	plugin := fetching()
+	p := pluginsOf(t, telemetry.Of(slog.New(slog.DiscardHandler), nil), served(t, "store", plugin))
+
+	w := identity.Workload{Namespace: "ci", Job: "build", Task: "compile", Execution: "e1"}
+
+	values, err := p.Fetch(t.Context(), "store", w, "ci/registry", map[string]string{"REGION": "us-east"})
+	if err != nil || values["token"] != "t0ken" {
+		t.Fatalf("Fetch() = %v, %v; want the token", values, err)
+	}
+
+	want := &jobpluginv1.FetchRequest{
+		Namespace: "ci", Job: "build", Task: "compile", Execution: "e1", Path: "ci/registry",
+		Env: map[string]string{"REGION": "us-east"},
+	}
+
+	if sent := plugin.Fetched(); len(sent) != 1 || !proto.Equal(sent[0], want) {
+		t.Errorf("Fetched() = %v, want %v", sent, want)
+	}
+}
+
+// A fetch fails, under any policy, for a plugin that is not declared, does not
+// take the fetch hook, cannot be reached, fails, or answers with more than
+// maxFetchBytes; a plugin's error is redacted of the values it was sent, then
+// shortened, and the failed call is counted.
+func TestFetch_Failures(t *testing.T) {
+	gone, stop := submissiontest.Serve(t, &submissiontest.Plugin{})
+	stop()
+
+	refusing := fetching()
+	refusing.Err = status.Error(codes.PermissionDenied, "no reading ci/registry with hunter22 "+strings.Repeat("x", 400))
+
+	large := fetching()
+	large.Secrets["ci/registry"]["token"] = strings.Repeat("x", maxFetchBytes)
+
+	tests := map[string]struct {
+		block config.JobPluginBlock
+		want  string
+	}{
+		"not declared":    {block: served(t, "other", fetching()), want: `no job plugin is named "store"`},
+		"no fetch hook":   {block: served(t, "store", &submissiontest.Plugin{Hooks: both}), want: "does not take the fetch hook"},
+		"cannot be found": {block: config.JobPluginBlock{Name: "store", Address: gone}, want: "did not describe itself"},
+		"refused":         {block: served(t, "store", refusing), want: "PermissionDenied: no reading ci/registry with [redacted] xxx"},
+		"too large":       {block: served(t, "store", large), want: "ResourceExhausted"},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			tel := telemetry.Of(slog.New(slog.DiscardHandler), nil)
+
+			tt.block.FailurePolicy = config.FailurePolicyIgnore
+			p := pluginsOf(t, tel, tt.block)
+
+			_, err := p.Fetch(t.Context(), "store", identity.Workload{}, "ci/registry", map[string]string{"KEY": "hunter22"})
+			if err == nil || !strings.Contains(err.Error(), tt.want) || strings.Contains(err.Error(), "hunter22") {
+				t.Fatalf("Fetch() = %v, want %q and no value", err, tt.want)
+			}
+
+			if len(err.Error()) > maxFetchError+100 {
+				t.Errorf("Fetch() error is %d bytes, want the plugin's cut to %d", len(err.Error()), maxFetchError)
+			}
+
+			if name == "refused" {
+				if got := testutil.ToFloat64(tel.Metrics.JobPlugins.CallErrors.WithLabelValues("store", callFetch)); got != 1 {
+					t.Errorf("fetch call errors counted = %v, want 1", got)
+				}
 			}
 		})
 	}

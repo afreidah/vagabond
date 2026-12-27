@@ -37,7 +37,6 @@ func TestCapabilities_Attributes(t *testing.T) {
 		AttrInternetEgress:  "true",
 		AttrArbitraryImages: "false",
 		AttrPrivateNetwork:  "false",
-		AttrVault:           "false",
 	}
 
 	for name, wantValue := range want {

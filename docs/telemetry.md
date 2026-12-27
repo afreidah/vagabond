@@ -124,8 +124,8 @@ pools.
 
 | Name | Type | Labels | Meaning |
 |---|---|---|---|
-| `vagabond_job_plugin_call_seconds` | histogram | `plugin`, `call` | How long calls to a [job plugin](job-plugins.md) took, `call` being `describe`, `mutate` or `validate` |
-| `vagabond_job_plugin_call_errors_total` | counter | `plugin`, `call` | Calls that got no usable answer, under either `failure_policy` |
+| `vagabond_job_plugin_call_seconds` | histogram | `plugin`, `call` | How long calls to a [job plugin](job-plugins.md) took, `call` being `describe`, `mutate`, `validate` or `fetch` |
+| `vagabond_job_plugin_call_errors_total` | counter | `plugin`, `call` | Calls that got no usable answer, under either `failure_policy`, and fetches that failed |
 | `vagabond_job_plugin_refusals_total` | counter | `plugin` | Jobs a plugin refused |
 
 ### Store
@@ -238,7 +238,8 @@ dispatch                        vagabond.dispatch_id, vagabond.namespace, vagabo
 - A request that registers, dispatches, runs or plans a job holds a
   `job_plugin.describe`, `job_plugin.mutate` or `job_plugin.validate` client
   span for each call to a [job plugin](job-plugins.md), its `peer.service` the
-  plugin's declared name, with the gRPC client span beneath it.
+  plugin's declared name, with the gRPC client span beneath it. A submission
+  reading a plugin's secret holds a `job_plugin.fetch` span the same way.
 - A span that ends in an error is marked failed with it. A panic ends its
   span failed as `panicked`.
 - Each span is sent when it ends. A run's steps show up while it runs; the

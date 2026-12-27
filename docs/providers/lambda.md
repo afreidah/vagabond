@@ -137,7 +137,6 @@ Returned from constants; no API call is made on refresh.
 | `provider.internet` | `true` | `Features`, `FeatureInternetEgress` |
 | `provider.private_network` | `false` | `Features`, `FeaturePrivateNetwork` |
 | `provider.arbitrary_images` | `false` | `Features`, `FeatureArbitraryImages` |
-| `provider.vault` | `true` when the provider block sets `vault = true` | `Features`, `FeatureVault` |
 | `provider.files` | `false` | `Features`, `FeatureFiles` |
 | `provider.estimated_cost` | `0` | `EstimatedCost` |
 

@@ -147,4 +147,23 @@ class PolicyTest < Minitest::Test
     assert_equal ['private-network'], refusals(private)
     assert_empty refusals(private, namespace: 'default')
   end
+
+  # -------------------------------------------------------------------------
+  # Secrets  --  What each namespace may fetch
+  # -------------------------------------------------------------------------
+
+  # --- ci reads the registry secret; another path, or another namespace, reads nothing ---
+  def test_secrets
+    assert_equal({ 'username' => 'ci-bot', 'token' => 'demo-registry-token' }, @policy.secret('ci', 'ci/registry'))
+    assert_nil @policy.secret('ci', 'ci/other')
+    assert_nil @policy.secret('default', 'ci/registry')
+  end
+
+  # --- a value the file holds as a number is answered as text ---
+  def test_secret_values_are_strings
+    secrets = { 'ci/port' => { 'port' => 5432 } }
+    policy = Guardrails::Policy.new({ 'namespaces' => { 'ci' => { 'secrets' => secrets } } })
+
+    assert_equal({ 'port' => '5432' }, policy.secret('ci', 'ci/port'))
+  end
 end

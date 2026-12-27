@@ -2,7 +2,7 @@
 title: "Job Specification"
 linkTitle: "Job specification"
 seoTitle: "Job Specification: Job File Reference"
-description: "Every block and attribute a job file accepts: job types, routing, constraints, tasks, drivers, environment, Vault secrets and templates, workload identities, resources, retry, services, parameters and schedules, with defaults and validation."
+description: "Every block and attribute a job file accepts: job types, routing, constraints, tasks, drivers, environment, secrets from Vault or job plugins, templates, workload identities, resources, retry, services, parameters and schedules, with defaults and validation."
 weight: 210
 ---
 
@@ -43,6 +43,7 @@ job "<name>" {
     config { ... }        # driver-specific
     env { ... }
     vault { ... }         # log in to Vault at submit
+    secret "db" { ... }   # repeatable, fetched from Vault or a job plugin at submit
     template { ... }      # repeatable, rendered into the environment
     source { ... }
     resources { ... }
@@ -620,7 +621,6 @@ Published attributes:
 | `provider.internet` | bool | Always | `true` when the provider offers outbound internet |
 | `provider.private_network` | bool | Always | `true` when the provider offers private network access |
 | `provider.arbitrary_images` | bool | Always | `true` when any container image may be run |
-| `provider.vault` | bool | Always | `true` when the operator set `vault = true` on the provider, so it takes tasks with a `vault` block |
 | `provider.files` | bool | Always | `true` when the provider places the files a task's templates write: the `containerd` and `firecracker` pools |
 | `provider.services` | bool | Always | `true` when the provider hosts a service job's task: a `firecracker` node, or a `containerd` node whose agent runs without `-host-network` |
 | `provider.isolation` | string | When the provider states it | How a workload is kept from others on the same machine: `vm` for its own virtual machine (`firecracker`, Cloud Run jobs, Lambda), `container` for a container on a shared kernel (`containerd`, Code Engine) |
@@ -910,10 +910,11 @@ Where each platform keeps them afterwards:
 
 Asks for a Vault login for the task. At each submission, and at each start of
 a service's instance, the server signs the task an identity token, logs in at
-Vault's JWT auth method with it, fetches the task's [secrets](#secret-block)
-and renders its [templates](#template-block) as that login, and revokes the
+Vault's JWT auth method with it, fetches the task's `vault`
+[secrets](#secret-block) and renders its [templates](#template-block) as that
+login, and revokes the
 Vault token unless a read took out a lease
-([Dispatch: Templates and Vault](dispatch.md#templates-and-vault),
+([Dispatch: Secrets and templates](dispatch.md#secrets-and-templates),
 [Services: Secrets](services.md#secrets)).
 
 ```hcl
@@ -930,9 +931,6 @@ vault {
   ([`vault` block](configuration.md#vault-block)).
 - The block puts nothing in the environment by itself; its secrets and
   templates do.
-- **Admission:** a provider without `vault = true` in its configuration is
-  rejected with `vault-unsupported`
-  ([Configuration: Vault secrets](configuration.md#vault-secrets)).
 - What Vault sees: an RS256 token whose `sub` is `<namespace>:<job>:<task>`,
   with `vagabond_namespace`, `vagabond_job`, `vagabond_task` and
   `vagabond_execution` claims
@@ -1001,8 +999,7 @@ template {
   `missingkey=error`.
 - `secret` reads with the task's login, so a template calling it in a task
   with no `vault` block fails validation: `Template reads Vault without a
-  vault block in "<job>" task "<task>"`. A template that calls nothing from
-  Vault renders on any provider.
+  vault block in "<job>" task "<task>"`.
 - `env` never reads the server's own environment, and sees nothing a
   template rendered, an earlier one included.
 - `env` picks a secret by dispatch, still only within what the task's Vault
@@ -1116,9 +1113,10 @@ task "api" {
 | Name | Type | Required | Default | Description |
 |---|---|---|---|---|
 | label | string | yes | - | The name references read it by: up to 128 letters, digits and underscores, not starting with a digit |
-| `provider` | string | yes | - | Where it is fetched from: `vault` |
+| `provider` | string | yes | - | Where it is fetched from: `vault`, or the name of a [`job_plugin`](configuration.md#job_plugin-block) that takes the fetch hook |
 | `path` | string | yes | - | Where the provider reads it |
-| `config` | block | no | - | The provider's settings |
+| `config` | block | no | - | The `vault` provider's settings |
+| `env` | block | no | - | Values a job plugin is sent with the path |
 
 **The `vault` provider** reads `path` with the task's Vault login, so the task
 needs a [`vault` block](#vault-block) and its role's policies must allow the
@@ -1130,8 +1128,31 @@ path. One login serves every secret and template of the submission.
 
 - With the wrong engine the read succeeds and the keys a reference names are
   missing: `kv` on a version 2 mount gives keys `data` and `metadata`.
-- **Admission:** a provider without `vault = true` is rejected with
-  `vault-unsupported`, as for the `vault` block.
+
+**A job plugin provider** is asked through its
+[fetch hook](job-plugins.md#fetch) with the path, the `env` values, and the
+namespace, job, task and execution the secret is for. What the plugin answers
+is the secret's keys, each a string. Which paths a namespace may read is the
+plugin's decision.
+
+```hcl
+secret "registry" {
+  provider = "store"
+  path     = "ci/registry"
+
+  env {
+    REGION = "${meta.region}"
+    LOGIN  = "${secret.db.user}"
+  }
+}
+```
+
+- `env` values may read `${meta.*}` and the secrets declared before this
+  one, as `${secret.<name>.<key>}`. They are sent to the plugin alone and
+  are not set in the task's environment.
+- The provider is checked when the job is submitted, after the job plugins'
+  hooks, so a plugin's change is checked too. `job validate` does not know
+  the server's plugins and accepts any name.
 
 **Reading a secret:**
 
@@ -1139,8 +1160,9 @@ path. One login serves every secret and template of the submission.
   longer string too: `"postgres://${secret.db.user}@db"`.
 - A key that is not an HCL name is read with an index:
   `${secret.db["tls.crt"]}`.
-- Values keep their JSON types. A number converts to a string in `env`; an
-  object or list there fails the submission with `must be a string`.
+- A `vault` secret's values keep their JSON types. A number converts to a
+  string in `env`; an object or list there fails the submission with
+  `must be a string`. A job plugin's values are strings.
 - `image` may not read a secret: admission picks providers by the image
   before any secret is fetched.
 - `template` `data` does not read secrets, since it is evaluated when the job
@@ -1152,8 +1174,9 @@ path. One login serves every secret and template of the submission.
 
 **At each submission:**
 
-1. Log in to Vault, once.
-2. Fetch each secret in declaration order.
+1. Log in to Vault, once, when a `vault` secret or a template needs it.
+2. Fetch each `vault` secret in declaration order, then each job plugin
+   secret in declaration order.
 3. Evaluate `config` and `env` with the values. A key a secret lacks fails
    here, naming it: `This object does not have an attribute named
    "passwrd".`
@@ -1164,6 +1187,9 @@ path. One login serves every secret and template of the submission.
   them of 4 characters or more. A task that prints one puts it in its output.
 - A failure fails the run without rerouting it, as a template's does
   ([Dispatch: Render failures](dispatch.md#render-failures)).
+- Every provider takes a task with secrets. Which platforms see the values
+  is the operator's decision
+  ([Dispatch: Where the values end up](dispatch.md#where-the-values-end-up)).
 
 **Dynamic secrets:** a read that takes out a lease, such as database
 credentials from a secrets engine, leaves the task's Vault token unrevoked,
@@ -1179,15 +1205,29 @@ renews the lease.
 |---|---|
 | `Invalid secret name in "<job>" task "<task>"` | A name with anything but letters, digits and underscores, starting with a digit, or past 128 characters |
 | `Duplicate secret name in "<job>" task "<task>"` | Two secrets with one name |
-| `Unknown secret provider in "<job>" task "<task>"` | A provider other than `vault` |
+| `Secret without a provider in "<job>" task "<task>"` | `provider = ""` |
 | `Secret without a vault block in "<job>" task "<task>"` | A `vault` secret in a task with no `vault` block |
+| `Env block on a vault secret in "<job>" task "<task>"` | A `vault` secret with an `env` block |
+| `Config block on a plugin secret in "<job>" task "<task>"` | A job plugin secret with a `config` block |
+| `Secret reads a later secret in "<job>" task "<task>"` | An `env` value reading a secret declared after this one, or this one |
 | `Secret without a path in "<job>" task "<task>"` | An empty `path`, or one of slashes alone |
 | `Invalid secret engine in "<job>" task "<task>"` | An `engine` other than `kv` and `kv_v2` |
 | `Secret in image in "<job>" task "<task>"` | `image` reads `${secret...}` |
 | `Unsupported attribute` | A reference to a secret the task does not declare, at its line |
 | `Unknown variable` | A `${secret...}` reference in a task with no secrets, at its line |
 | `Missing required argument` | No `provider` or no `path` |
-| `Unsupported argument` | Any other attribute, such as Nomad's `env`, in the block or its `config`, at its line |
+| `Unsupported argument` | Any other attribute, in the block or its `config`, at its line |
+
+At submit, after the job plugins' hooks, with a 400:
+
+| Diagnostic | Cause |
+|---|---|
+| `Unknown secret provider` | A provider that is neither `vault` nor a `job_plugin` the server declares |
+| `Secret provider does not fetch secrets` | A job plugin that does not take the fetch hook |
+
+A job plugin provider that cannot be asked what it takes fails the submit
+with a 503: `job plugin "<name>", the provider of secret "<secret>", did not
+describe itself: ...`.
 
 ### `identity` block
 

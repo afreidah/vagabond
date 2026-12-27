@@ -277,7 +277,7 @@ server:
 3. Fetches the secrets and renders the templates as that token, revokes it
    unless a read took out a lease, and submits the task with the values in
    its config, its environment and its files
-   ([Dispatch: Templates and Vault](dispatch.md#templates-and-vault)).
+   ([Dispatch: Secrets and templates](dispatch.md#secrets-and-templates)).
 
 The setup below gives every job read access to
 `secret/data/vagabond-jobs/<namespace>/<job>/*` and nothing else, on a KV v2
@@ -380,8 +380,7 @@ server {
 }
 
 provider "homelab" {
-  type  = "containerd"
-  vault = true
+  type = "containerd"
 }
 ```
 
@@ -423,8 +422,10 @@ refused with Vault's 403, and the run fails without rerouting
 
 ### Operating it
 
-- **Choose the providers.** `vault = true` goes on providers whose platforms
-  may keep the task's environment: each keeps it in its records or audit logs
+- **Choose the providers.** Every provider takes a task with secrets, and
+  each platform keeps the task's environment in its records or audit logs.
+  Keep secrets off a platform by leaving its provider out, or with a job
+  plugin that refuses or constrains tasks with secrets
   ([Where the values end up](dispatch.md#where-the-values-end-up)).
 - **A Vault outage fails runs.** A login or read that fails is an `internal`
   failure: the task stops, nothing reroutes, and the reservation is dropped.

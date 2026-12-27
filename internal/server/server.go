@@ -185,9 +185,9 @@ type Server struct {
 	vault    *vault.Client     // where tasks log in to read secrets, nil on a server without Vault
 	issuer   string            // the issuer tokens name and discovery answers for, empty for none
 	keys     *identity.Keyring // the keys tasks' identities are signed with
-	renderer *render.Renderer  // renders tasks' templates and identities at submit and at each service instance's start
+	renderer *render.Renderer  // fetches tasks' secrets and renders their templates and identities at submit and at each service instance's start
 
-	plugins *submission.Plugins // the job plugins a submitted job passes through; nil for none
+	plugins *submission.Plugins // the job plugins a submitted job passes through and plugin secrets are fetched from; nil for none
 }
 
 // -------------------------------------------------------------------------
@@ -309,7 +309,7 @@ func New(reg serverRegistry, ledger serverLedger, stores *Stores, tel *telemetry
 
 	// Keys are read and rotated on a timer once serving starts, and published at /.well-known/jwks.json
 	s.keys = identity.New(stores.SigningKeys, s.issuer, s.now)
-	s.renderer = render.New(s.vault, s.keys, tel)
+	s.renderer = render.New(s.vault, s.keys, s.plugins, tel)
 
 	// The streams to other servers carry this server's events out and theirs in
 	if stores.Events != nil {

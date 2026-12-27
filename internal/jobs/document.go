@@ -45,12 +45,21 @@ type Document struct {
 	Tasks []DocumentTask    `json:"task"`
 }
 
-// DocumentTask is one task of a Document, its config and env evaluated.
+// DocumentTask is one task of a Document, its config, env and secrets' env
+// evaluated.
 type DocumentTask struct {
 	job.Task
 
-	Config map[string]ctyjson.SimpleJSONValue `json:"config,omitempty"`
-	Env    map[string]string                  `json:"env,omitempty"`
+	Config  map[string]ctyjson.SimpleJSONValue `json:"config,omitempty"`
+	Env     map[string]string                  `json:"env,omitempty"`
+	Secrets []DocumentSecret                   `json:"secret,omitempty"`
+}
+
+// DocumentSecret is one secret block of a DocumentTask, its env evaluated.
+type DocumentSecret struct {
+	job.Secret
+
+	Env map[string]string `json:"env,omitempty"`
 }
 
 // -------------------------------------------------------------------------
@@ -70,10 +79,12 @@ func DocumentOf(j *job.Job) (*Document, hcl.Diagnostics) {
 
 		config, configDiags := configOf(t)
 		env, envDiags := t.Env.Attributes(t.Vars)
+		secrets, secretDiags := secretsOf(t)
 		diags = append(diags, configDiags...)
 		diags = append(diags, envDiags...)
+		diags = append(diags, secretDiags...)
 
-		d.Tasks = append(d.Tasks, DocumentTask{Task: *t, Config: config, Env: env})
+		d.Tasks = append(d.Tasks, DocumentTask{Task: *t, Config: config, Env: env, Secrets: secrets})
 	}
 
 	// Every task sees the same metadata, so the first one's is the job's
@@ -104,6 +115,23 @@ func configOf(t *job.Task) (map[string]ctyjson.SimpleJSONValue, hcl.Diagnostics)
 	}
 
 	return config, diags
+}
+
+// secretsOf is each of a task's secrets with its env evaluated against the
+// task's Vars, where every secret stands as its own reference.
+func secretsOf(t *job.Task) ([]DocumentSecret, hcl.Diagnostics) {
+	var diags hcl.Diagnostics
+
+	secrets := make([]DocumentSecret, 0, len(t.Secrets))
+
+	for _, s := range t.Secrets {
+		env, envDiags := s.Env.Attributes(t.Vars)
+		diags = append(diags, envDiags...)
+
+		secrets = append(secrets, DocumentSecret{Secret: s, Env: env})
+	}
+
+	return secrets, diags
 }
 
 // -------------------------------------------------------------------------
@@ -151,17 +179,25 @@ func (d *Document) block() (*hclwrite.Block, hcl.Diagnostics) {
 	return block, diags
 }
 
-// block is the task's block, with its config and env written from the
-// document's values.
+// block is the task's block, with its config, env and secrets written from
+// the document's values.
 func (t *DocumentTask) block() (*hclwrite.Block, hcl.Diagnostics) {
 	task := t.Task
-	task.Config, task.Env = nil, nil
+	task.Config, task.Env, task.Secrets = nil, nil, nil
 
 	block := gohcl.EncodeAsBlock(&task, "task")
 
 	diags := appendAttributes(block.Body(), t.Name, "config", t.Config,
 		func(v ctyjson.SimpleJSONValue) cty.Value { return v.Value })
 	diags = append(diags, appendAttributes(block.Body(), t.Name, "env", t.Env, cty.StringVal)...)
+
+	for i := range t.Secrets {
+		s := t.Secrets[i].Secret
+		s.Env = nil
+
+		secret := block.Body().AppendBlock(gohcl.EncodeAsBlock(&s, "secret"))
+		diags = append(diags, appendAttributes(secret.Body(), t.Name, "env", t.Secrets[i].Env, cty.StringVal)...)
+	}
 
 	return block, diags
 }
