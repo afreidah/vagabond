@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync"
@@ -139,8 +140,8 @@ func (f rateFlag) Set(s string) error {
 
 // Telemetry is the logger lines are written through, the metrics counted in,
 // and the tracer spans are started on, with the registry the metrics are
-// served from. Its logger's methods are its own, so a component logs with
-// t.InfoContext.
+// served from, and the routes its listener serves. Its logger's methods are
+// its own, so a component logs with t.InfoContext.
 type Telemetry struct {
 	*slog.Logger
 
@@ -152,6 +153,7 @@ type Telemetry struct {
 	shutdown func(context.Context) error
 	bind     string
 	pprof    bool
+	mux      *http.ServeMux
 }
 
 // New builds what o describes for service, the name traces carry, logging to
@@ -168,7 +170,7 @@ func New(ctx context.Context, w io.Writer, o Options, service string) (*Telemetr
 	}
 
 	t := Of(NewLogger(w, o), provider)
-	t.shutdown, t.bind, t.pprof = shutdown, o.Bind, o.Pprof
+	t.shutdown, t.bind, t.pprof, t.mux = shutdown, o.Bind, o.Pprof, http.NewServeMux()
 
 	return t, nil
 }

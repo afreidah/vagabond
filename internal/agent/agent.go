@@ -9,7 +9,7 @@
 // each server it was given in turn.
 // Workloads outlive the connection: they belong to containerd or
 // vagabond-firecracker, and the agent reports what it still holds each time
-// it registers.
+// it registers, with each executor it cannot reach marked unavailable.
 // -------------------------------------------------------------------------------
 
 package agent
@@ -17,8 +17,10 @@ package agent
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
@@ -199,14 +201,22 @@ func (a *Agent) dial(ctx context.Context) (*agentrpc.Session, string, error) {
 	return nil, "", errors.Join(errs...)
 }
 
-// register reports the node and every workload it holds to the server, then
-// does what the server answers. Sent once on connecting and again on every
-// change, so the server's view of what is placed where, and how much room is
-// left, follows the node's.
+// register checks the node's executors and reports them, and every workload
+// they hold, to the server, then does what the server answers. Sent once on
+// connecting and again on every change, so the server's view of what is
+// placed where, how much room is left, and which executors take new work,
+// follows the node's.
 func (a *Agent) register(ctx context.Context, session *agentrpc.Session, local *executions) error {
-	held, err := a.exec.Held(ctx)
-	if err != nil {
-		return fmt.Errorf("listing workloads: %w", err)
+	execs, changed, held := a.exec.report(ctx)
+
+	// Logged once each time an executor stops or starts answering, not on every report.
+	for _, e := range changed {
+		if e.GetUnavailable() != "" {
+			a.tel.WarnContext(ctx, "executor unavailable, no new workloads are placed on it",
+				"executor", e.GetName(), "error", e.GetUnavailable())
+		} else {
+			a.tel.InfoContext(ctx, "executor available again", "executor", e.GetName())
+		}
 	}
 
 	a.instances.mark(held)
@@ -219,7 +229,7 @@ func (a *Agent) register(ctx context.Context, session *agentrpc.Session, local *
 		Capacity:     local.capacity,
 		Version:      a.cfg.Version,
 		Held:         held,
-		Executors:    a.exec.info,
+		Executors:    execs,
 	})
 	if err != nil {
 		return fmt.Errorf("registering: %w", err)
@@ -274,4 +284,25 @@ func (a *Agent) apply(ctx context.Context, local *executions, answer *agentrpc.N
 			a.tel.InfoContext(ctx, "cancelled a workload the server stopped", "execution_id", id)
 		}
 	}
+}
+
+// -------------------------------------------------------------------------
+// HEALTH
+// -------------------------------------------------------------------------
+
+// Health answers GET /v1/health: 200 when every executor passed its last
+// check, 503 when one did not, naming each such executor with its reason, for
+// a restart check to act on.
+func (a *Agent) Health(w http.ResponseWriter, _ *http.Request) {
+	down := a.exec.unavailable()
+
+	status := http.StatusOK
+	if len(down) > 0 {
+		status = http.StatusServiceUnavailable
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+
+	_ = json.NewEncoder(w).Encode(struct{ Unavailable map[string]string }{down})
 }

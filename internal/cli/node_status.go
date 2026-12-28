@@ -16,6 +16,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/posener/complete"
@@ -76,19 +77,38 @@ func (c *NodeStatusCommand) Run(args []string) int {
 }
 
 // nodeTable renders one row per node, in the order the server lists them, its
-// executors joined into one column.
+// executors joined into one column, each the agent cannot reach marked
+// unavailable. Below the table, one line per such executor says why.
 func nodeTable(nodes []api.NodeListStub) string {
-	return columns(func(w io.Writer) {
+	var reasons []string
+
+	table := columns(func(w io.Writer) {
 		_, _ = fmt.Fprintln(w,
 			"NAME\tPOOL\tSTATUS\tSERVER\tADDRESS\tARCH\tEXECUTORS\tCPU USED\tMEMORY USED\tWORKLOADS\tCONNECTED")
 
 		for i := range nodes {
 			n := &nodes[i]
+			executors := slices.Clone(n.Executors)
+
+			// Marked in the column, the reason kept for below the table.
+			for j, name := range executors {
+				if reason, ok := n.Unavailable[name]; ok {
+					executors[j] += "(unavailable)"
+					reasons = append(reasons, fmt.Sprintf("%s: %s is unavailable: %s", n.Name, name, reason))
+				}
+			}
+
 			_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%d/%dm\t%d/%dMiB\t%d\t%s\n",
-				n.Name, n.Pool, nodeState(n), n.Server, n.Address, n.Architecture, strings.Join(n.Executors, ","),
+				n.Name, n.Pool, nodeState(n), n.Server, n.Address, n.Architecture, strings.Join(executors, ","),
 				n.UsedCPU, n.CPU, n.UsedMemory, n.Memory, n.Executions, stamp(n.Connected))
 		}
 	})
+
+	if len(reasons) == 0 {
+		return table
+	}
+
+	return table + "\n\n" + strings.Join(reasons, "\n")
 }
 
 // nodeState is whether a node takes new work: enabled, disabled by an

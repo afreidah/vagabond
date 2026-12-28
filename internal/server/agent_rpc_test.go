@@ -28,6 +28,7 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/afreidah/vagabond/internal/agent"
 	"github.com/afreidah/vagabond/internal/agent/agenttest"
@@ -645,8 +646,8 @@ func TestAgent_RefusesWhatDoesNotFit(t *testing.T) {
 // NODES
 // -------------------------------------------------------------------------
 
-// GET /v1/nodes lists connected nodes, and a node whose agent stops leaves the
-// list.
+// GET /v1/nodes lists connected nodes, each executor its agent cannot reach
+// with why, and a node whose agent stops leaves the list.
 func TestAgent_NodesListAndLeave(t *testing.T) {
 	h := newAgentHarness(t)
 	stop := h.connect(t, "box1", finishing())
@@ -654,6 +655,12 @@ func TestAgent_NodesListAndLeave(t *testing.T) {
 
 	h.node(t, "box1")
 	h.node(t, "box2")
+
+	// box2 reports its executor unavailable, on the session it registered on
+	conn, _ := h.srv.nodeConns.Get("box2")
+	node := proto.CloneOf(conn.Node)
+	node.Executors[0].Unavailable = "containerd does not answer"
+	h.srv.nodeConns.Report(node, conn.Session)
 
 	apiClient, err := api.NewClient(h.api, nil, "")
 	if err != nil {
@@ -668,6 +675,10 @@ func TestAgent_NodesListAndLeave(t *testing.T) {
 	// Each lists the executor its agent registered, and this server as the one it is connected to.
 	if !slices.Equal(listed[0].Executors, []string{agentrpc.ExecutorContainerd}) {
 		t.Errorf("Executors = %v, want containerd", listed[0].Executors)
+	}
+
+	if len(listed[0].Unavailable) != 0 || listed[1].Unavailable[agentrpc.ExecutorContainerd] != "containerd does not answer" {
+		t.Errorf("Unavailable = %v and %v, want box2's containerd alone, with why", listed[0].Unavailable, listed[1].Unavailable)
 	}
 
 	if listed[0].Server != h.srv.owner {

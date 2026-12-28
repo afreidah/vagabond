@@ -1200,6 +1200,9 @@ Response, `[]NodeListStub`:
     "UsedCPU": 1000,
     "UsedMemory": 2048,
     "Executors": [ "containerd", "firecracker" ],
+    "Unavailable": {
+      "firecracker": "asking containerd at /run/containerd/containerd.sock for its plugins: ... timeout"
+    },
     "Version": "0.4.0",
     "Executions": 2,
     "Connected": "2026-09-28T09:00:12Z",
@@ -1224,6 +1227,7 @@ Response, `[]NodeListStub`:
 | `Memory` | MiB the agent may use |
 | `UsedCPU`, `UsedMemory` | What the node's running workloads take, their declared size and their executor's overhead, as last reported, plus the reservations held by the server it is connected to |
 | `Executors` | What the node runs workloads with: `containerd`, and `firecracker` with `-firecracker` |
+| `Unavailable` | Present only when the agent cannot reach one of `Executors`: each such executor, with the error its last check failed with. It takes no new work until it answers again ([Executor health](agent.md#executor-health)) |
 | `Version` | Agent version |
 | `Executions` | Workloads running on the node, as last reported |
 | `Connected` | When the current connection was established |

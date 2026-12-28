@@ -239,7 +239,7 @@ const flushTimeout = 5 * time.Second
 const telemetryHelp = `
   -telemetry-bind <addr>
     Serve Prometheus metrics at /metrics on this address, apart from every
-    other listener. Off by default.
+    other listener, and on an agent its health at /v1/health. Off by default.
 
   -pprof
     Serve Go's profiles under /debug/pprof/ on the -telemetry-bind address

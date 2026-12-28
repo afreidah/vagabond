@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/hashicorp/hcl/v2"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/afreidah/vagabond/internal/agent"
 	"github.com/afreidah/vagabond/internal/agent/agenttest"
@@ -223,6 +224,36 @@ func TestPool_CapabilitiesFollowNodes(t *testing.T) {
 	// Admission sizes an undeclared task as placement does.
 	if member.DefaultResources != defaultResources {
 		t.Errorf("default resources = %+v, want %+v", member.DefaultResources, defaultResources)
+	}
+}
+
+// A node whose agent reports the executor unavailable is no member, and a
+// pool with none left is an error naming why, which marks it unhealthy.
+func TestPool_SkipsAnUnavailableExecutor(t *testing.T) {
+	h := newHarness(t, nil)
+
+	h.join(t, "box1", 4096, &executortest.Fake{})
+	h.join(t, "box2", 4096, &executortest.Fake{})
+
+	// As the agent reports it, on the session it registered on
+	down := func(name string) {
+		conn, _ := h.conns.Get(name)
+		node := proto.CloneOf(conn.Node)
+		node.Executors[0].Unavailable = "containerd does not answer"
+		h.conns.Report(node, conn.Session)
+	}
+
+	down("box2")
+
+	caps, err := h.pool.LiveCapabilities()
+	if err != nil || len(caps.Members) != 1 || caps.Members[0].Name != "box1" {
+		t.Fatalf("LiveCapabilities() = %+v, %v; want box1 alone", caps, err)
+	}
+
+	down("box1")
+
+	if _, err := h.pool.LiveCapabilities(); err == nil || !strings.Contains(err.Error(), `no node in pool "homelab" has containerd available`) {
+		t.Errorf("LiveCapabilities() with every node's executor unavailable = %v, want it unhealthy", err)
 	}
 }
 

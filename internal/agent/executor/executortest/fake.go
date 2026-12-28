@@ -30,7 +30,7 @@ import (
 // it; Started runs once it is held, before Submit returns. It registers as
 // Name, containerd when empty, each workload taking Overhead on top of what it
 // declared. Every workload listens on Host, and the fake serves services when
-// it is set.
+// it is set. Down makes it stop answering, as one the agent cannot reach.
 type Fake struct {
 	Finish   bool
 	ExitCode int
@@ -45,11 +45,20 @@ type Fake struct {
 	mu        sync.Mutex
 	workloads map[string]*agentrpc.Workload
 	cancelled map[string]bool
+	down      error
 }
 
 // Info names the fake, what each of its workloads takes beyond what it
-// declared, and whether they serve.
+// declared, and whether they serve; while Down, it fails instead.
 func (f *Fake) Info(context.Context) (*agentrpc.NodeExecutor, error) {
+	f.mu.Lock()
+	down := f.down
+	f.mu.Unlock()
+
+	if down != nil {
+		return nil, down
+	}
+
 	name := f.Name
 	if name == "" {
 		name = agentrpc.ExecutorContainerd
@@ -164,10 +173,15 @@ func (f *Fake) Logs(_ context.Context, id string, offset int64, w execution.LogW
 	return err
 }
 
-// Held reports every workload with what it takes, running until it ends.
+// Held reports every workload with what it takes, running until it ends;
+// while Down, it fails instead.
 func (f *Fake) Held(context.Context) ([]*agentrpc.Held, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+
+	if f.down != nil {
+		return nil, f.down
+	}
 
 	held := make([]*agentrpc.Held, 0, len(f.workloads))
 	for id, w := range f.workloads {
@@ -179,6 +193,15 @@ func (f *Fake) Held(context.Context) ([]*agentrpc.Held, error) {
 	}
 
 	return held, nil
+}
+
+// Down makes Info and Held fail with err from now on, as an executor the
+// agent can no longer reach; nil makes them answer again.
+func (f *Fake) Down(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.down = err
 }
 
 // Succeed makes every workload, held now or submitted later, report that it
