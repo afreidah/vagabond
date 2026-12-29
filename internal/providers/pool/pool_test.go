@@ -326,6 +326,43 @@ func TestPool_FilesReachTheNode(t *testing.T) {
 	}
 }
 
+// A node whose executor keeps caches is a member that does, one whose does not
+// is not, and a submission's resolved cache reaches the node as it resolved.
+func TestPool_CachesReachTheNode(t *testing.T) {
+	h := newHarness(t, nil)
+	exec := &executortest.Fake{Caches: true}
+	h.join(t, "box1", 4096, exec)
+	h.join(t, "box2", 2048, &executortest.Fake{})
+
+	caps, err := h.pool.LiveCapabilities()
+	if err != nil || len(caps.Members) != 2 {
+		t.Fatalf("LiveCapabilities() = %+v, %v; want two members", caps, err)
+	}
+
+	for i := range caps.Members {
+		m := &caps.Members[i]
+		if keeps := m.Capabilities.Features.Has(plugin.FeatureCaches); keeps != (m.Name == "box1") {
+			t.Errorf("%s keeps caches = %t, want only box1 to", m.Name, keeps)
+		}
+	}
+
+	transfer := &job.CacheTransfer{
+		Paths: []string{"/go/pkg/mod"}, Key: "go-b", Restored: "go-a", RestoreURL: "http://s3/get", SaveURL: "http://s3/put",
+	}
+
+	id := h.submit(t, "box1", task(t, 512).WithCache(transfer))
+
+	got := exec.Workload(id.String()).GetCache()
+	if !slices.Equal(got.GetPaths(), transfer.Paths) || got.GetKey() != "go-b" || got.GetRestored() != "go-a" ||
+		got.GetRestoreUrl() != "http://s3/get" || got.GetSaveUrl() != "http://s3/put" {
+		t.Errorf("the node was sent cache %v, want %+v", got, transfer)
+	}
+
+	if other := exec.Workload(h.place(t, "box1", 512).String()).GetCache(); other != nil {
+		t.Errorf("a task without a cache sent %v, want none", other)
+	}
+}
+
 // Members are listed most free memory first under spread, least under pack.
 func TestPool_PlacementOrdersNodes(t *testing.T) {
 	h := newHarness(t, nil)

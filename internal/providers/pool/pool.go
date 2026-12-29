@@ -200,7 +200,7 @@ func (p *Provider) LiveCapabilities() (plugin.Capabilities, error) {
 // has left for one more workload after the executor's overhead, not its size,
 // so a busy node is rejected for a task that would fit it empty, and a full one
 // for any task. It hosts services when its executor's workloads have
-// addresses of their own.
+// addresses of their own, and keeps caches when its executor does.
 func (p *Provider) member(conn *nodes.Conn) plugin.Member {
 	cpu, memory := p.conns.Free(conn.Node.GetName())
 	overhead := p.overhead(conn)
@@ -211,6 +211,10 @@ func (p *Provider) member(conn *nodes.Conn) plugin.Member {
 		plugin.FeatureFiles
 	if conn.Node.Executor(p.executor).GetServes() {
 		features |= plugin.FeatureServices
+	}
+
+	if conn.Node.Executor(p.executor).GetCaches() {
+		features |= plugin.FeatureCaches
 	}
 
 	return plugin.Member{

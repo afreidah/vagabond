@@ -171,16 +171,29 @@ func (s *Server) reap(ctx context.Context) error {
 	return err
 }
 
-// collect deletes output, done dispatches and events past the retention,
-// logging what it deleted. The hourly task and POST /v1/system/gc both run it.
-func (s *Server) collect(ctx context.Context) (execution.Collected, error) {
+// collect deletes output, done dispatches and events past the retention, and
+// caches past their max age, logging what it deleted. The hourly task and
+// POST /v1/system/gc both run it.
+func (s *Server) collect(ctx context.Context) (*api.Collected, error) {
 	c, err := s.executions.Collect(ctx, s.now(), s.retain)
 	if c != (execution.Collected{}) {
 		s.tel.InfoContext(ctx, "collected old executions",
 			"logs", c.Logs, "dispatches", c.Dispatches, "executions", c.Executions, "events", c.Events)
 	}
 
-	return c, err
+	out := &api.Collected{Logs: c.Logs, Dispatches: c.Dispatches, Executions: c.Executions, Events: c.Events}
+
+	if s.caches != nil {
+		deleted, pruneErr := s.caches.Prune(ctx, s.now())
+		if deleted > 0 {
+			s.tel.InfoContext(ctx, "deleted old caches", "count", deleted)
+		}
+
+		out.Caches = deleted
+		err = errors.Join(err, pruneErr)
+	}
+
+	return out, err
 }
 
 // collectGarbage runs a collection at once, under the configured retention,
@@ -191,7 +204,7 @@ func (s *Server) collectGarbage(r *http.Request) (any, error) {
 		return nil, err
 	}
 
-	return &api.Collected{Logs: c.Logs, Dispatches: c.Dispatches, Executions: c.Executions, Events: c.Events}, nil
+	return c, nil
 }
 
 // ReloadCertificates reads each pair's certificate and key again as an upkeep

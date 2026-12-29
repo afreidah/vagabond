@@ -30,7 +30,8 @@ import (
 // it; Started runs once it is held, before Submit returns. It registers as
 // Name, containerd when empty, each workload taking Overhead on top of what it
 // declared. Every workload listens on Host, and the fake serves services when
-// it is set. Down makes it stop answering, as one the agent cannot reach.
+// it is set. Caches says it keeps workloads' caches. Down makes it stop
+// answering, as one the agent cannot reach.
 type Fake struct {
 	Finish   bool
 	ExitCode int
@@ -41,6 +42,7 @@ type Fake struct {
 	Name     string
 	Overhead *agentrpc.Resources
 	Host     string
+	Caches   bool
 
 	mu        sync.Mutex
 	workloads map[string]*agentrpc.Workload
@@ -49,7 +51,8 @@ type Fake struct {
 }
 
 // Info names the fake, what each of its workloads takes beyond what it
-// declared, and whether they serve; while Down, it fails instead.
+// declared, whether they serve and whether it keeps caches; while Down, it
+// fails instead.
 func (f *Fake) Info(context.Context) (*agentrpc.NodeExecutor, error) {
 	f.mu.Lock()
 	down := f.down
@@ -64,7 +67,7 @@ func (f *Fake) Info(context.Context) (*agentrpc.NodeExecutor, error) {
 		name = agentrpc.ExecutorContainerd
 	}
 
-	return &agentrpc.NodeExecutor{Name: name, Overhead: f.Overhead, Serves: f.Host != ""}, nil
+	return &agentrpc.NodeExecutor{Name: name, Overhead: f.Overhead, Serves: f.Host != "", Caches: f.Caches}, nil
 }
 
 // Address is Host for a held workload; any other is executor.ErrUnknown.

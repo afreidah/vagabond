@@ -83,6 +83,12 @@ type Renderer interface {
 	Render(ctx context.Context, w identity.Workload, task *job.Task) (*job.Task, error)
 }
 
+// Caches resolves how one submission in namespace restores and saves its
+// task's cache c, for a task that runs at most timeout.
+type Caches interface {
+	Resolve(ctx context.Context, namespace string, c *job.Cache, timeout time.Duration) (*job.CacheTransfer, error)
+}
+
 // Waker signals the dispatcher when an event it cares about is written, on
 // this server or another. A held lease uses it to hear that someone asked to
 // stop its run, instead of waiting for its next renewal to find out.
@@ -117,6 +123,7 @@ type Dispatcher struct {
 	sleep      func(ctx context.Context, d time.Duration) error
 	tiers      job.TierMode // the deployment's tier mode; empty is the default
 	renderer   Renderer     // renders tasks' templates at submit; nil refuses them
+	caches     Caches       // resolves tasks' caches at submit; nil runs every task without its cache
 	waker      Waker        // tells a lease its run was asked to stop; nil leaves that to renewal
 
 	maxLogBytes int64 // how much of an execution's output is kept, the end of it
@@ -178,6 +185,12 @@ func WithTelemetry(tel *telemetry.Telemetry) Option {
 // templates fails as internal.
 func WithRenderer(r Renderer) Option {
 	return func(d *Dispatcher) { d.renderer = r }
+}
+
+// WithCaches resolves the caches of tasks submitted to a provider that keeps
+// them. Without it, every task runs without its cache.
+func WithCaches(c Caches) Option {
+	return func(d *Dispatcher) { d.caches = c }
 }
 
 // WithWaker lets a held lease hear at once that someone asked to stop its
@@ -451,6 +464,7 @@ func (d *Dispatcher) attempt(
 
 		run := d.newRunner(target, origin.lease, rec)
 		run.task = req.Task
+		run.caches = cand.Capabilities.Features.Has(plugin.FeatureCaches)
 
 		ended := run.start(ctx).wait()
 

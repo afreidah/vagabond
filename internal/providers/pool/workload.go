@@ -27,7 +27,8 @@ var defaultResources = plugin.Resources{CPU: 1000, Memory: 1024}
 // image, or an unreadable environment or timeout, is an admission failure, not
 // the node's. No timeout is no timeout: the agent only stops a workload that
 // set one. Only a task that sets network.private reaches the node's private
-// networks. Its rendered files go with it.
+// networks. Its rendered files go with it, and its cache when this
+// submission restores or saves one.
 func workloadOf(task *job.Task) (*agentrpc.Workload, error) {
 	c, err := plugin.ContainerOf(task, defaultResources)
 	if err != nil {
@@ -50,6 +51,13 @@ func workloadOf(task *job.Task) (*agentrpc.Workload, error) {
 
 	if c.Timeout > 0 {
 		w.Timeout = durationpb.New(c.Timeout)
+	}
+
+	if c.Cache != nil {
+		w.Cache = &agentrpc.WorkloadCache{
+			Paths: c.Cache.Paths, Key: c.Cache.Key, Restored: c.Cache.Restored,
+			RestoreUrl: c.Cache.RestoreURL, SaveUrl: c.Cache.SaveURL,
+		}
 	}
 
 	return w, nil

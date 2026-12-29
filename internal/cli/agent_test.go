@@ -118,7 +118,8 @@ func TestAgent_HelpNamesEveryFlag(t *testing.T) {
 
 	for _, flag := range []string{
 		"-server", "-pool", "-name", "-label", "-cpu", "-memory", "-containerd", "-firecracker",
-		"-firecracker-uid", "-firecracker-gid", "-firecracker-uplink", "-data-dir", "-max-log-mib", "-image-retention",
+		"-firecracker-uid", "-firecracker-gid", "-firecracker-uplink", "-data-dir", "-max-log-mib", "-cache-max-mib",
+		"-image-retention",
 		"-tls-ca", "-tls-cert", "-tls-key", "-tls-server-name", "-cgroup-parent", "-host-network",
 		"-container-pool", "-dns", "-cni-path", "-cap-add", "-no-userns", "-read-only-root", "-log-level", "-log-json",
 	} {
@@ -174,6 +175,17 @@ func TestAgent_RefusesAMaxLogUnderAMiB(t *testing.T) {
 	code := Run([]string{"agent", "-max-log-mib", "0"}, strings.NewReader(""), io.Discard, &stderr)
 	if code != ExitFailure || !strings.Contains(stderr.String(), "Invalid -max-log-mib 0") {
 		t.Errorf("agent -max-log-mib 0 = %d, %q; want it refused", code, stderr.String())
+	}
+}
+
+// A negative cap on kept cache copies is refused before the agent reads the
+// node.
+func TestAgent_RefusesANegativeCacheMax(t *testing.T) {
+	var stderr bytes.Buffer
+
+	code := Run([]string{"agent", "-cache-max-mib", "-1"}, strings.NewReader(""), io.Discard, &stderr)
+	if code != ExitFailure || !strings.Contains(stderr.String(), "Invalid -cache-max-mib -1") {
+		t.Errorf("agent -cache-max-mib -1 = %d, %q; want it refused", code, stderr.String())
 	}
 }
 

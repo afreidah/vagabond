@@ -32,7 +32,7 @@ Interactive version, with notes on each loop:
 | [Disabled provider and node read](#disabled-provider-and-node-read) | 5s | Yes, before serving | Store: `disabled` | Last set kept, warn |
 | [Reservation reaper](#reservation-reaper) | 5m | Yes, before serving | Store: reservations over 1h old and their execution records | Reservation kept, warn |
 | [Dispatch claim](#dispatch-claim) | 30s | Yes, before serving | Store: dispatches not done with a lapsed lease | Warn, retried next tick |
-| [Garbage collection](#garbage-collection) | 1h, and on `POST /v1/system/gc` | No | Store: output of executions that ended over `log_retention` ago; dispatches done over `execution_retention` ago, with their executions; events written over `event_retention` ago | Warn, retried next tick |
+| [Garbage collection](#garbage-collection) | 1h, and on `POST /v1/system/gc` | No | Store: output of executions that ended over `log_retention` ago; dispatches done over `execution_retention` ago, with their executions; events written over `event_retention` ago; with a `cache` block, caches saved over its `max_age` ago | Warn, retried next tick |
 | [Periodic launches](#periodic-launches) | Until the next launch is due, 1m at most, and on a `job register` or `job stop` on any server | Yes, without holding up serving | Store: periodic jobs and their last launch; one dispatch per launch | Warn, retried within 1m |
 | [Deployer](#deployer) | 5s, and on a `job register` or `job stop` on any server | Yes, without holding up serving | Store: service jobs and `deployments`; each provider's `Service` calls | Warn, retried next tick; a failed deployment deployed again after 5m |
 | [Signing key refresh](#signing-key-refresh) | 10m | Yes, before serving | Store: `signing_keys` | Last keys kept, warn |
@@ -61,6 +61,7 @@ Interactive version, with notes on each loop:
 | [Log stream](#log-stream) | 250ms, per captured workload | Log file or `ReadLogs`; containerd task | Stream ends with an error |
 | [Timeout watcher](#timeout-watcher) | Per container | containerd task | Workload left running |
 | [Log trim](#log-trim) | 10s | `<data-dir>/logs` | Warn, log grows until the next pass |
+| [Cache save](#cache-save) | Per container released after exiting 0 with a cache to save | `<data-dir>/caches`; the cache bucket | Warn, the key stays unsaved |
 | [Image cleanup](#image-cleanup) | 1h, per containerd namespace | containerd images and containers in `vagabond` and `vagabond-firecracker` | Warn, image tried again next hour |
 
 vagabond-firecracker watches its own microVMs' timeouts and follows their
@@ -258,16 +259,18 @@ First the stored output of executions that ended longer ago than the server's
 `log_retention` (default `168h`), then every dispatch done longer ago than
 `execution_retention` (default `720h`), with its executions and any output
 they still have, then every event written longer ago than `event_retention`
-(default `168h`) ([Configuration](configuration.md#server-block)).
-[`vagabond system gc`](cli.md#system-gc) runs the same pass at once,
+(default `168h`) ([Configuration](configuration.md#server-block)). On a
+server with a [`cache` block](configuration.md#cache-block), it then deletes
+every cache in the bucket saved longer ago than the block's `max_age` (default
+`168h`). [`vagabond system gc`](cli.md#system-gc) runs the same pass at once,
 through [`POST /v1/system/gc`](api.md#collect-garbage).
 
 | | |
 |---|---|
 | Interval | 1h, and on `POST /v1/system/gc` |
 | At startup | No; the first pass is one interval in |
-| Selects | Output of executions whose `ended_at` is before now minus `log_retention`; dispatches whose `done_at` is before now minus `execution_retention`, and their executions; events up to the newest whose `created_at` is before now minus `event_retention` |
-| Touches | Store: `execution_logs`, `dispatches`, `executions`, `events` ([Database](database.md#retention)) |
+| Selects | Output of executions whose `ended_at` is before now minus `log_retention`; dispatches whose `done_at` is before now minus `execution_retention`, and their executions; events up to the newest whose `created_at` is before now minus `event_retention`; caches last written before now minus the cache block's `max_age` |
+| Touches | Store: `execution_logs`, `dispatches`, `executions`, `events` ([Database](database.md#retention)); the cache bucket |
 
 - The deletes run in one serializable transaction, retried whole on a
   serialization failure, up to 10 attempts
@@ -288,10 +291,14 @@ through [`POST /v1/system/gc`](api.md#collect-garbage).
   `GET /v1/execution/{id}` of its executions answer 404, and
   `vagabond job status` no longer lists it.
 - Quota usage is never deleted: the ledger keeps past periods.
+- The cache bucket is pruned even when the store's deletes fail. A cache that
+  fails to delete is reported, and the rest still go. The bucket holds only
+  caches, since everything in it past `max_age` is deleted.
 - Idempotent, so several servers running it at once is harmless.
 
 **Logs:** info `collected old executions` with `logs`, `dispatches`,
-`executions` and `events`, the counts deleted, when anything was; warn
+`executions` and `events`, the counts deleted, when anything was; info
+`deleted old caches` with `count`, when any were; warn
 `upkeep task failed` with `task=collecting old executions` and the error. A
 pass through the API that fails answers the error instead
 ([Errors](api.md#errors)).
@@ -857,6 +864,28 @@ microVMs' logs itself after each write ([Output](firecracker.md#output)).
 
 **Logs:** `component=executor`. Warn `trimming a workload's output failed`
 with `error`.
+
+### Cache save
+
+One goroutine per container released after exiting 0 with a
+[`cache`](job-specification.md#cache-block) whose key was not saved yet,
+packing and uploading its cache directories, so `Release` returns without
+waiting for the upload.
+
+| | |
+|---|---|
+| Starts | When `Release` moves the cache directories out of the workload's files into `<data-dir>/caches/staging` |
+| Ends | When the upload ends, or after 30 minutes |
+| Touches | `<data-dir>/caches`; the bucket, through the save URL the server signed |
+
+- The archive is kept under `<data-dir>/caches/copies` once uploaded, so the
+  next workload on the node restoring it skips the download
+  ([Cache copies](agent.md#cache-copies)).
+- The agent does not wait for saves when it stops. A save it cuts off leaves
+  the key unsaved, and the next run restores from a restore key.
+
+**Logs:** `component=cache`. Info `saved cache` with `cache_key`; warn
+`saving cache failed` with `cache_key` and `error`.
 
 ### Image cleanup
 

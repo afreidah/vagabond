@@ -1,7 +1,7 @@
 ---
 title: "containerd"
 seoTitle: "containerd: Workloads in Containers on Your Own Nodes"
-description: "The containerd executor: the containerd provider, how a task becomes a container on an agent node, its process, labels, network, service instances, hardening and user namespace, states, output, timeouts, cancellation, release and agent restarts."
+description: "The containerd executor: the containerd provider, how a task becomes a container on an agent node, its process, labels, network, service instances, hardening and user namespace, caches, states, output, timeouts, cancellation, release and agent restarts."
 weight: 515
 ---
 
@@ -62,7 +62,7 @@ One container per execution, on the node's containerd.
 | Network | A network namespace of its own; the host's with `-host-network` ([Networking](#networking)) |
 | `/etc/resolv.conf` | `nameserver <-dns>`; the host's when the task sets `network.private` or with `-host-network` |
 | `/etc/hosts` | The host's |
-| Mounts | containerd's default OCI spec; no host paths or volumes from the job |
+| Mounts | containerd's default OCI spec, plus `/local` and `/secrets` read-only when the task's templates write files there, and each [cache](#caches) path writable; no other host paths or volumes |
 | Image | Pulled and unpacked on every new submission for the node's platform, name normalised (`alpine` -> `docker.io/library/alpine:latest`). Layers already on the node are not downloaded again, but the reference is always resolved against the registry, so an unreachable registry fails the submission even for a cached image. No registry credentials are passed. The container names its image, and an image no container names and no submission has pulled within the agent's `-image-retention`, 7 days by default, is removed within the hour ([Image cleanup](background-services.md#image-cleanup)). |
 | Snapshotter | containerd's default, `overlayfs`, unless the `vagabond` namespace carries a `containerd.io/defaults/snapshotter` label |
 | User | The image's, in a user namespace of its own, so root in the container is an unprivileged user on the node ([Hardening](#hardening)) |
@@ -279,8 +279,35 @@ when the image's user is root.
 
 With `-read-only-root`, a container's root filesystem is read-only, and
 `/tmp` is an empty in-memory filesystem, which counts against the workload's
-memory. A workload that writes anywhere else fails. It is off by default,
-since many jobs write to their working directory or the image's.
+memory. A workload that writes anywhere else fails, except to its
+[cache](#caches) paths, which stay writable. It is off by default, since many
+jobs write to their working directory or the image's.
+
+## Caches
+
+The pool advertises `provider.caches`, so a task's
+[`cache` block](job-specification.md#cache-block) is restored before it starts
+and saved after it exits 0. The server hands each submission the cache's
+paths, keys and signed URLs; the node never holds bucket credentials.
+
+1. **Restore:** before the container is created, the agent downloads the
+   archive from the restore URL, or takes its own copy when it has one
+   ([Cache copies](agent.md#cache-copies)), and unpacks each path it holds
+   into `<data-dir>/files/<execution-id>/cache/<path>`. Paths it does not
+   hold, and every path when nothing is restored, start empty. Everything is
+   given to the container's root user, `1073741824 + 65536n` on the node
+   ([User namespaces](#user-namespaces)). How the cache is saved is written
+   beside it as `cache.pb`.
+2. **Mount:** each directory is bind-mounted at its path, `rw`, `nosuid` and
+   `nodev`.
+3. **Save:** `Release` of a container that exited 0, whose key was not saved
+   yet, moves the directories aside and returns; the agent packs and uploads
+   them in the background ([Cache save](background-services.md#cache-save)).
+   `cache.pb` is removed first, so a retried `Release` never saves twice.
+
+A restore that fails is logged and the workload starts with empty directories;
+only failing to create or own them fails the submission. A link the workload
+left in its cache is restored as a link, not followed.
 
 ## States
 
@@ -338,9 +365,11 @@ also sets the label, so its state becomes `cancelled` whatever it exited with.
 
 ## Release
 
-`Release` deletes the task (killing it if still running), frees the
-container's address through CNI, and deletes the container, its snapshot, and
-its log file. The image stays for the next workload that runs it, until the
+`Release` hands a cache to save to the background save
+([Caches](#caches)), deletes the task (killing it if still running), frees the
+container's address through CNI, and deletes the container, its snapshot, its
+log file and its files under `<data-dir>/files`. The image stays for the next
+workload that runs it, until the
 [image cleanup](background-services.md#image-cleanup) removes it after
 `-image-retention` unused. The container's link went with its network
 namespace when the task ended. A freed address can be given to the next
@@ -358,7 +387,8 @@ re-arms each timeout from its labels, with the time remaining since
 `vagabond.started`; one already past is stopped at once. It then rewrites the
 firewall table from the containers' labels, since a node that rebooted has
 lost it. The user ID ranges need nothing: `vagabond.idrange` keeps each one
-taken. Its first report to
+taken, and a cache to save is still in `cache.pb` beside the workload's files.
+A save that was uploading when the agent stopped is lost. Its first report to
 the server lists every container held, so the server counts their room again
 and answers with any it has no use for. Every container in the `vagabond`
 namespace is reported as held; one without `vagabond.cpu` and

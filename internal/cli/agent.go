@@ -29,6 +29,7 @@ import (
 	"github.com/posener/complete"
 
 	"github.com/afreidah/vagabond/internal/agent"
+	"github.com/afreidah/vagabond/internal/agent/cache"
 	"github.com/afreidah/vagabond/internal/agent/executor"
 	"github.com/afreidah/vagabond/internal/agent/fingerprint"
 	"github.com/afreidah/vagabond/internal/config"
@@ -65,7 +66,7 @@ type AgentCommand struct {
 	certs                                             tlsFlags
 	firecracker, noUserNS, readOnlyRoot               bool
 	vmm                                               executor.DaemonConfig
-	maxLogMiB                                         int
+	maxLogMiB, cacheMaxMiB                            int
 	imageRetention                                    time.Duration
 	telOpts                                           telemetry.Options
 	network                                           executor.NetworkConfig
@@ -141,6 +142,12 @@ Agent Options:
   -max-log-mib <MiB>
     How much of each workload's output the node keeps, its front dropped past
     it. At least the server's max_log_mib, or the server keeps less. Default 16.
+
+  -cache-max-mib <MiB>
+    How much of the caches it restores and saves the node keeps under
+    <data-dir>/caches, so the next workload restoring one skips the download.
+    The least recently used copies go past it; 0 keeps only the copy last
+    used. Default 5120.
 
   -image-retention <duration>
     How long an image no workload has used is kept before it is removed, such
@@ -243,11 +250,7 @@ func (c *AgentCommand) Run(args []string) int {
 		}
 	}
 
-	exec, err := executor.New(&executor.Config{
-		Socket: c.socket, Namespace: workloadNamespace, DataDir: c.dataDir, Cgroup: parent,
-		MaxLogBytes: int64(c.maxLogMiB) << 20, ImageRetention: c.imageRetention, Network: c.network, Telemetry: tel,
-		CapAdd: c.capAdd, NoUserNS: c.noUserNS, ReadOnlyRoot: c.readOnlyRoot,
-	})
+	exec, err := c.containers(tel, parent)
 	if err != nil {
 		return c.Errorf("%s", err)
 	}
@@ -311,12 +314,29 @@ func (c *AgentCommand) Run(args []string) int {
 	return ExitSuccess
 }
 
+// containers is the executor running the node's containers under cgroup
+// parent, with the store their caches are restored and saved through.
+func (c *AgentCommand) containers(tel *telemetry.Telemetry, parent string) (*executor.Containerd, error) {
+	caches, err := cache.New(filepath.Join(c.dataDir, "caches"), int64(c.cacheMaxMiB)<<20, tel)
+	if err != nil {
+		return nil, err
+	}
+
+	return executor.New(&executor.Config{
+		Socket: c.socket, Namespace: workloadNamespace, DataDir: c.dataDir, Cgroup: parent,
+		MaxLogBytes: int64(c.maxLogMiB) << 20, ImageRetention: c.imageRetention, Network: c.network, Telemetry: tel,
+		CapAdd: c.capAdd, NoUserNS: c.noUserNS, ReadOnlyRoot: c.readOnlyRoot, Caches: caches,
+	})
+}
+
 // invalid says what is wrong with a flag value the agent cannot run with, or
 // is empty when every value is usable.
 func (c *AgentCommand) invalid() string {
 	switch {
 	case c.maxLogMiB < 1:
 		return fmt.Sprintf("Invalid -max-log-mib %d: a node keeps at least 1 MiB of each workload's output.", c.maxLogMiB)
+	case c.cacheMaxMiB < 0:
+		return fmt.Sprintf("Invalid -cache-max-mib %d: use 0 or more; 0 keeps only the copy last used.", c.cacheMaxMiB)
 	case c.imageRetention < 0:
 		return fmt.Sprintf("Invalid -image-retention %s: use a duration of 0 or more.", c.imageRetention)
 	}
@@ -350,6 +370,7 @@ func (c *AgentCommand) flags() *flag.FlagSet {
 	fs.StringVar(&c.vmm.Uplink, "firecracker-uplink", "", "the interface microVM traffic leaves through")
 	fs.StringVar(&c.dataDir, "data-dir", defaultDataDir, "where workload output is kept")
 	fs.IntVar(&c.maxLogMiB, "max-log-mib", int(execution.DefaultMaxLogBytes>>20), "MiB of each workload's output kept")
+	fs.IntVar(&c.cacheMaxMiB, "cache-max-mib", int(cache.DefaultMaxBytes>>20), "MiB of cache copies the node keeps")
 	fs.DurationVar(&c.imageRetention, "image-retention", executor.DefaultImageRetention, "how long an image no workload uses is kept")
 	fs.StringVar(&c.cgroupParent, "cgroup-parent", "", "a cgroup to create workloads under")
 	fs.BoolVar(&c.network.Host, "host-network", false, "run containers on the node's own network")

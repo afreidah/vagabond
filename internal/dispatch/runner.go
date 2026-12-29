@@ -46,12 +46,14 @@ type answer struct {
 
 // runner drives one execution. provider is nil when it is no longer
 // configured, and task is nil for a restored runner, which cannot submit.
+// caches is set when the provider, or the node chosen, keeps caches.
 type runner struct {
 	d        *Dispatcher
 	provider plugin.Provider
 	lease    *lease
 	rec      execution.Record
 	task     *job.Task
+	caches   bool
 
 	submitted  *execution.Result // the answer Submit carried, from a synchronous provider
 	mask       *job.Masker       // masks the rendered task's secret values in its output, nil once restored
@@ -187,7 +189,7 @@ func (r *runner) submit(ctx, work context.Context) (bool, error) {
 		return false, r.save(work)
 	}
 
-	sub, mask, err := r.d.submit(ctx, r.provider, &r.rec, r.task)
+	sub, mask, err := r.d.submit(ctx, r.provider, &r.rec, r.task, r.caches)
 	r.mask = mask
 
 	if err == nil {

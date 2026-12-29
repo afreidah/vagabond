@@ -26,6 +26,7 @@ import (
 	"github.com/posener/complete"
 
 	"github.com/afreidah/vagabond/internal/agent/fingerprint"
+	"github.com/afreidah/vagabond/internal/cache"
 	"github.com/afreidah/vagabond/internal/config"
 	"github.com/afreidah/vagabond/internal/ledger"
 	"github.com/afreidah/vagabond/internal/nodes"
@@ -322,8 +323,9 @@ func (m *Meta) loadRegistry(
 
 // serverOptions are the server settings cfg gives, shared by every way a
 // server is built: its tokens, its agents, its tier mode, how output is kept,
-// the issuer its tokens name, and the Vault client its tasks log in through,
-// traced through tel, nil without a vault block.
+// the issuer its tokens name, the Vault client its tasks log in through, nil
+// without a vault block, and the bucket its tasks' caches are kept in, nil
+// without a cache block, each traced through tel.
 func serverOptions(
 	ctx context.Context, cfg *config.File, conns *nodes.Conns, tel *telemetry.Telemetry,
 ) ([]server.Option, error) {
@@ -340,7 +342,13 @@ func serverOptions(
 		}
 	}
 
+	bucket, err := cacheBucket(ctx, cfg.Server.CacheConfig(), tel)
+	if err != nil {
+		return nil, err
+	}
+
 	return []server.Option{
+		server.WithCaches(bucket),
 		server.WithNodes(conns),
 		server.WithTierMode(cfg.Scheduling.TierMode()),
 		server.WithMaxLogBytes(cfg.Server.MaxLogBytes()),
@@ -350,6 +358,21 @@ func serverOptions(
 		server.WithIssuer(cfg.Server.Issuer()),
 		server.WithVault(vaultClient),
 	}, nil
+}
+
+// cacheBucket is the bucket a cache block names, its secret key read from the
+// block's credentials, or nil without a cache block.
+func cacheBucket(ctx context.Context, cfg *config.CacheBlock, tel *telemetry.Telemetry) (*cache.Bucket, error) {
+	if cfg == nil {
+		return nil, nil
+	}
+
+	secret, err := cfg.Credentials.Resolve(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("cache credentials: %w", err)
+	}
+
+	return cache.New(cfg, string(secret), tel)
 }
 
 // devServer builds a server over memory stores, empty at every start, with

@@ -8,9 +8,9 @@
 // of its own unless the agent runs them on the node's network. The container
 // ID is the execution ID, output goes to a log file containerd writes itself,
 // its front freed past the cap, and everything the executor needs to know
-// about a workload is on the container as labels, so an agent that restarts
-// finds its workloads, their state, their timeouts, addresses and user ID
-// ranges where it left them.
+// about a workload is on the container as labels, or beside its files for a
+// cache it saves, so an agent that restarts finds its workloads, their state,
+// their timeouts, addresses, user ID ranges and caches where it left them.
 // -------------------------------------------------------------------------------
 
 package executor
@@ -38,7 +38,9 @@ import (
 	"github.com/containerd/errdefs"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"
+	"google.golang.org/protobuf/proto"
 
+	"github.com/afreidah/vagabond/internal/agent/cache"
 	"github.com/afreidah/vagabond/internal/agentrpc"
 	"github.com/afreidah/vagabond/internal/backoff"
 	"github.com/afreidah/vagabond/internal/execution"
@@ -78,6 +80,13 @@ const (
 	filesDir = "files"
 )
 
+// Under a workload's own directory: its restored cache, and how it restores
+// and saves it, read back at release.
+const (
+	cacheDir      = "cache"
+	cacheTransfer = "cache.pb"
+)
+
 var (
 	// ErrUnknown reports an execution this executor holds no workload for.
 	ErrUnknown = errors.New("no such workload")
@@ -98,7 +107,8 @@ var (
 // zero. Telemetry logs what goes wrong in the background, discarded when nil.
 // CapAdd adds capabilities to the few every workload keeps, NoUserNS runs
 // workloads without a user namespace of their own, and ReadOnlyRoot makes
-// their root read-only with /tmp writable.
+// their root read-only with /tmp writable. Caches restores and saves
+// workloads' caches; without it every workload runs without its cache.
 type Config struct {
 	Socket         string
 	Namespace      string
@@ -110,6 +120,7 @@ type Config struct {
 	CapAdd         []string
 	NoUserNS       bool
 	ReadOnlyRoot   bool
+	Caches         *cache.Store
 	Telemetry      *telemetry.Telemetry
 }
 
@@ -205,8 +216,9 @@ func (c *Containerd) Close() error {
 
 // Info names the executor, once containerd answers and, unless user namespaces
 // are off, can mount images ID-mapped. Its workloads take nothing of the node
-// beyond what they declare, and serve requests unless they share the node's
-// network, where instances of one service would contend for its port.
+// beyond what they declare, serve requests unless they share the node's
+// network, where instances of one service would contend for its port, and
+// keep caches when it has a store for them.
 func (c *Containerd) Info(ctx context.Context) (*agentrpc.NodeExecutor, error) {
 	if _, err := c.containerd.Version(ctx); err != nil {
 		return nil, fmt.Errorf("containerd at %s does not answer: %w", c.cfg.Socket, err)
@@ -218,7 +230,9 @@ func (c *Containerd) Info(ctx context.Context) (*agentrpc.NodeExecutor, error) {
 		}
 	}
 
-	return &agentrpc.NodeExecutor{Name: agentrpc.ExecutorContainerd, Serves: c.net != nil}, nil
+	return &agentrpc.NodeExecutor{
+		Name: agentrpc.ExecutorContainerd, Serves: c.net != nil, Caches: c.cfg.Caches != nil,
+	}, nil
 }
 
 // -------------------------------------------------------------------------
@@ -226,9 +240,9 @@ func (c *Containerd) Info(ctx context.Context) (*agentrpc.NodeExecutor, error) {
 // -------------------------------------------------------------------------
 
 // Submit pulls the image and starts the workload under id, in a user ID range
-// of its own, with its files in place. A workload already under id is left as
-// it is, since the ID is the idempotency key; one that fails to start leaves
-// nothing behind, so a retry starts it afresh.
+// of its own, with its files and cache in place. A workload already under id
+// is left as it is, since the ID is the idempotency key; one that fails to
+// start leaves nothing behind, so a retry starts it afresh.
 func (c *Containerd) Submit(ctx context.Context, id string, w *agentrpc.Workload) error {
 	if held, err := c.submitted(ctx, id); held || err != nil {
 		return err
@@ -254,6 +268,10 @@ func (c *Containerd) Submit(ctx context.Context, id string, w *agentrpc.Workload
 
 	// Written once the container exists, so releasing it takes them too
 	err = c.place(id, w.GetFiles(), n)
+	if err == nil {
+		err = c.restore(ctx, id, w.GetCache(), n)
+	}
+
 	if err == nil {
 		err = c.start(ctx, container)
 	}
@@ -361,6 +379,10 @@ func (c *Containerd) limits(id string, w *agentrpc.Workload, idRange int) []oci.
 		opts = append(opts, oci.WithMounts(mounts))
 	}
 
+	if mounts := c.cacheMounts(id, w.GetCache()); len(mounts) > 0 {
+		opts = append(opts, oci.WithMounts(mounts))
+	}
+
 	switch {
 	case c.net == nil && idRange >= 0:
 		return append(opts, oci.WithHostNamespace(specs.NetworkNamespace), oci.WithHostResolvconf, withNodeSys)
@@ -419,6 +441,72 @@ func (c *Containerd) place(id string, files []*agentrpc.File, n int) error {
 	return nil
 }
 
+// cacheMounts mounts each of a workload's cache directories where it keeps
+// them, writable, none when the executor keeps no caches.
+func (c *Containerd) cacheMounts(id string, wc *agentrpc.WorkloadCache) []specs.Mount {
+	if wc == nil || c.cfg.Caches == nil {
+		return nil
+	}
+
+	mounts := make([]specs.Mount, 0, len(wc.GetPaths()))
+
+	for _, p := range wc.GetPaths() {
+		mounts = append(mounts, specs.Mount{
+			Destination: p, Type: "bind", Source: c.filePath(id, cacheDir, p),
+			Options: []string{"rbind", "rw", "nosuid", "nodev"},
+		})
+	}
+
+	return mounts
+}
+
+// restore fills a workload's cache directories, owned by root in user ID range
+// n, and records how its cache is saved for Release to read back.
+func (c *Containerd) restore(ctx context.Context, id string, wc *agentrpc.WorkloadCache, n int) error {
+	if wc == nil || c.cfg.Caches == nil {
+		return nil
+	}
+
+	if err := c.cfg.Caches.Restore(ctx, wc, c.filePath(id, cacheDir), int(rootID(n))); err != nil {
+		return err
+	}
+
+	transfer, err := proto.Marshal(wc)
+	if err != nil {
+		return err
+	}
+
+	return os.WriteFile(c.filePath(id, cacheTransfer), transfer, 0o600)
+}
+
+// saveCache hands a workload that succeeded to the store to save its cache,
+// when it restored one with a key not saved yet. A save that cannot start is
+// logged, since a cache never decides how a run ended.
+func (c *Containerd) saveCache(ctx context.Context, id string) {
+	transfer, err := os.ReadFile(c.filePath(id, cacheTransfer))
+	if err != nil || c.cfg.Caches == nil {
+		return
+	}
+
+	var wc agentrpc.WorkloadCache
+	if err := proto.Unmarshal(transfer, &wc); err != nil || wc.GetSaveUrl() == "" {
+		return
+	}
+
+	if st, _, err := c.status(ctx, id); err != nil || st.State != execution.StateSucceeded {
+		return
+	}
+
+	// Removed first, so a retried release never saves the same cache twice
+	if err := os.Remove(c.filePath(id, cacheTransfer)); err != nil {
+		return
+	}
+
+	if err := c.cfg.Caches.Keep(&wc, c.filePath(id, cacheDir)); err != nil {
+		c.cfg.Telemetry.WarnContext(ctx, "saving cache failed", "cache_key", wc.GetKey(), "error", err)
+	}
+}
+
 // Cancel stops a workload: a SIGTERM, then a SIGKILL after stopGrace if it has
 // not exited. Cancelling one that already ended is not an error.
 func (c *Containerd) Cancel(ctx context.Context, id string) error {
@@ -465,8 +553,8 @@ func (c *Containerd) stop(ctx context.Context, task client.Task) error {
 
 // Release deletes a workload and everything kept for it: its task, killing it
 // if it still runs, its network address, its container and snapshot, and its
-// log and files. Parts already gone are skipped, and a workload the executor
-// does not hold is released already.
+// log and files, once a cache it is to save is handed over. Parts already gone
+// are skipped, and a workload the executor does not hold is released already.
 func (c *Containerd) Release(ctx context.Context, id string) error {
 	_, task, err := c.load(ctx, id)
 
@@ -475,7 +563,11 @@ func (c *Containerd) Release(ctx context.Context, id string) error {
 		return nil
 	case err != nil:
 		return err
-	case task != nil:
+	}
+
+	c.saveCache(ctx, id)
+
+	if task != nil {
 		if _, err := task.Delete(ctx, client.WithProcessKill); err != nil && !errdefs.IsNotFound(err) {
 			return fmt.Errorf("deleting the task: %w", err)
 		}
