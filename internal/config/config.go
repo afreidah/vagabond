@@ -94,11 +94,12 @@ const DefaultMaxDispatches = 128
 // done dispatch and its executions are kept, and EventRetention how long an
 // event is kept for a stream to resume from. Vault is where tasks that read
 // secrets log in. Proxy serves services' requests; without it the server
-// serves none. PeerBind is where other servers connect to this one, and Join
-// lists the other servers to connect to, as host:port. PeerTLS covers both
-// directions. Without PeerBind the server works alone. MaxDispatches is how
-// many dispatches the server runs at once before it refuses new runs; zero
-// is no limit.
+// serves none. Cache is where tasks' caches are kept; without it every task
+// runs without its cache. PeerBind is where other servers connect to this
+// one, and Join lists the other servers to connect to, as host:port. PeerTLS
+// covers both directions. Without PeerBind the server works alone.
+// MaxDispatches is how many dispatches the server runs at once before it
+// refuses new runs; zero is no limit.
 type ServerBlock struct {
 	Bind               *string       `hcl:"bind,optional"`
 	AgentBind          *string       `hcl:"agent_bind,optional"`
@@ -115,6 +116,7 @@ type ServerBlock struct {
 	PeerTLS            *TLSBlock     `hcl:"peer_tls,block"`
 	Vault              *VaultBlock   `hcl:"vault,block"`
 	Proxy              *ProxyBlock   `hcl:"proxy,block"`
+	Cache              *CacheBlock   `hcl:"cache,block"`
 }
 
 // ProxyBlock is where the server takes services' requests. Bind is where it
@@ -445,8 +447,8 @@ func (f *File) validate() hcl.Diagnostics {
 // validate reports server settings that cannot be applied: an agent listener
 // that could not verify agents, a proxy told to verify callers it never asks
 // for a certificate, a negative dispatch limit, a ceiling that keeps no
-// output, retentions that do not parse or keep nothing, and a vault block it
-// cannot log in with.
+// output, retentions that do not parse or keep nothing, a vault block it
+// cannot log in with, and a cache block it cannot sign URLs with.
 func (s *ServerBlock) validate() hcl.Diagnostics {
 	var diags hcl.Diagnostics
 
@@ -488,8 +490,9 @@ func (s *ServerBlock) validate() hcl.Diagnostics {
 	diags = append(diags, positiveDuration(owner, "event_retention", s.EventRetention,
 		"how long an event is kept for a stream to resume from")...)
 	diags = append(diags, s.validateIssuer()...)
+	diags = append(diags, s.Vault.validate()...)
 
-	return append(diags, s.Vault.validate()...)
+	return append(diags, s.Cache.validate()...)
 }
 
 // validatePeers reports peer settings that can't work. A server that joins

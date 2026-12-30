@@ -1,7 +1,7 @@
 ---
 title: "Configuration"
 seoTitle: "Server Configuration Reference"
-description: "Syntax reference for the server configuration: discovery, providers, tiers, credentials, quota pools, namespaces, API tokens, scheduling, the server block and its service proxy, Vault and the store."
+description: "Syntax reference for the server configuration: discovery, providers, tiers, credentials, quota pools, namespaces, API tokens, scheduling, the server block and its service proxy, Vault and cache bucket, and the store."
 weight: 410
 ---
 
@@ -351,8 +351,8 @@ config {
 
 ## `credentials` block
 
-Where a provider's or an [API token's](#token-block) secret comes from.
-Exactly one source.
+Where a provider's, an [API token's](#token-block) or the
+[cache bucket's](#cache-block) secret comes from. Exactly one source.
 
 | Name | Type | Description |
 |---|---|---|
@@ -673,8 +673,8 @@ scheduling {
 
 Where `vagabond server` listens, which other servers it joins, how much
 execution output and history it keeps, where it takes requests for services,
-and the Vault its tasks read secrets from. Omitting the block uses every
-default.
+the Vault its tasks read secrets from, and the bucket their caches are kept
+in. Omitting the block uses every default.
 
 ```hcl
 server {
@@ -714,6 +714,16 @@ server {
   vault {                       # where tasks read secrets
     address = "https://vault.internal:8200"
   }
+
+  cache {                       # where tasks' caches are kept
+    endpoint      = "https://s3.internal:9000"
+    bucket        = "vagabond-caches"
+    access_key_id = "vagabond"
+
+    credentials {
+      env = "VAGABOND_CACHE_SECRET_KEY"
+    }
+  }
 }
 ```
 
@@ -734,6 +744,7 @@ server {
 | `peer_tls` | block | when `peer_bind` is not loopback | plain TCP | Mutual TLS between servers |
 | `proxy` | block | no | none: no service answers | Where requests for services are taken; [`proxy` block](#proxy-block) |
 | `vault` | block | no | none: no task reads Vault | [`vault` block](#vault-block) |
+| `cache` | block | no | none: every task runs without its cache | [`cache` block](#cache-block) |
 
 The store's output grows to at most executions ended per day, times
 `max_log_mib`, times the days in `log_retention`; most tasks print far less
@@ -959,6 +970,70 @@ unit or container.
 | `ca` missing, or holding no PEM certificate | `vault ca: loading the CA from <path>: ...`, exit 1 |
 | A malformed `VAULT_*` variable | `vault client for <address>: ...`, exit 1 |
 
+### `cache` block
+
+The S3-compatible bucket tasks' [caches](job-specification.md#cache-block)
+are kept in. At each submission of a task with a `cache` block to a provider
+with `provider.caches`, the server looks its key up and signs the URLs the
+node restores and saves through; nodes and tasks never see the keys
+([Agent: Cache copies](agent.md#cache-copies)).
+
+```hcl
+server {
+  cache {
+    endpoint      = "https://s3.internal:9000"
+    bucket        = "vagabond-caches"
+    region        = "us-east-1"        # the default
+    access_key_id = "vagabond"
+    max_age       = "168h"             # the default
+
+    credentials {
+      file = "/etc/vagabond/cache-secret-key"
+    }
+  }
+}
+```
+
+| Name | Type | Required | Default | Description |
+|---|---|---|---|---|
+| `endpoint` | string | yes | - | The store's S3 URL, `http://` or `https://`. Only its scheme and host are used, so a store behind a path prefix cannot be. Buckets are addressed by path, as `<endpoint>/<bucket>/<object>` |
+| `bucket` | string | yes | - | The bucket. It must exist and hold nothing but caches |
+| `region` | string | no | `us-east-1` | The region URLs are signed for. Stores with no regions of their own take the default |
+| `access_key_id` | string | yes | - | The access key the server signs with |
+| `credentials` | block | yes | - | The access key's secret key, from one source ([`credentials` block](#credentials-block)) |
+| `max_age` | duration | no | `"168h"` | How long a saved cache is kept, above zero. [Garbage collection](background-services.md#garbage-collection) deletes everything in the bucket older than this |
+
+- **Objects:** each cache is one archive, a gzipped tar, named
+  `<namespace>/<key>`, each byte other than letters, digits, `-` and `_`
+  written as `%XX`. A key such as `go-b x/y` is the object
+  `default/go-b%20x%2Fy`.
+- **Reach:** the signed URLs name `endpoint`, so every agent node must reach
+  it by that name. Tasks do not need to: the agent downloads and uploads, not
+  the container.
+- **Permissions:** the access key needs to read, list, write and delete
+  objects in the bucket.
+- **Credentials:** resolved once at startup. A secret key rotated later
+  takes a restart; until then every lookup fails and tasks run without their
+  caches.
+- **Calls:** nothing is sent at startup. A store that does not answer, a
+  missing bucket or a refused key fails the lookup, and the task runs without
+  its cache, with the warning `cache unavailable, the task runs without it`
+  ([Logging](logging.md#messages)). A collection pass that cannot reach it
+  fails, and is tried again next hour.
+- **URLs:** signed with SigV4 for the task's `timeout` plus an hour, at most
+  7 days, the longest SigV4 allows.
+
+| Condition | Diagnostic or startup error |
+|---|---|
+| `endpoint` not an `http://` or `https://` URL with a host | `Invalid cache endpoint` |
+| `bucket = ""` | `Missing cache bucket` |
+| `access_key_id = ""` | `Missing cache access key` |
+| No `credentials` block | `Missing cache credentials` |
+| `credentials` naming no source, or more than one | `Missing credential source`, `Ambiguous credential source` |
+| `max_age` not a duration, zero or negative | `Invalid max_age` |
+| `endpoint`, `bucket`, `access_key_id` missing | `Missing required argument` |
+| The secret key cannot be read at startup | `cache credentials: ...`, exit 1 |
+
 ## `job_plugin` block
 
 One job plugin: a gRPC server outside Vagabond that a job passes through when
@@ -1093,10 +1168,9 @@ budget.
 Configuration is decoded with the same HCL machinery job files use.
 
 - Problems are reported in two passes. Decoding and validation (syntax,
-  unknown blocks, duplicates, server settings and its `vault` block, tiers,
-  pools, credential sources, namespace quotas, tokens, job plugins) report every problem
-  at once; any error exits
-  before a provider is
+  unknown blocks, duplicates, server settings and its `vault` and `cache`
+  blocks, tiers, pools, credential sources, namespace quotas, tokens, job
+  plugins) report every problem at once; any error exits before a provider is
   built. Building then reports every provider's problems at once: `meta`
   values, credential resolution, its `config` block, unknown types.
 - A provider with an invalid `meta` is not built further; its credential and
@@ -1131,6 +1205,7 @@ Other startup errors:
 | `agent_bind <addr> is reachable beyond this machine: ...` | Non-loopback `agent_bind` without `agent_tls` |
 | `token "<name>": ...`, `tokens "<a>" and "<b>" have the same secret` | A token secret that cannot be read, is too short, or is shared ([`token` block](#token-block)) |
 | `vault ca: loading the CA from <path>: ...`, `vault client for <address>: ...` | The `vault` block's `ca` cannot be loaded, or a `VAULT_*` variable is malformed ([`vault` block](#vault-block)) |
+| `cache credentials: ...` | The `cache` block's secret key cannot be read ([`cache` block](#cache-block)) |
 
 A non-loopback `bind` with neither a `tls` `ca` nor a `token` block starts,
 with the warning `The API on <addr> is reachable beyond this machine and
@@ -1169,6 +1244,16 @@ server {
     address = "https://vault.internal:8200"
     ca      = "/etc/vagabond/tls/vault-ca.pem"
     role    = "vagabond-workloads"
+  }
+
+  cache {
+    endpoint      = "https://s3.internal:9000"
+    bucket        = "vagabond-caches"
+    access_key_id = "vagabond"
+
+    credentials {
+      file = "/etc/vagabond/cache-secret-key"
+    }
   }
 }
 

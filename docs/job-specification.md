@@ -2,7 +2,7 @@
 title: "Job Specification"
 linkTitle: "Job specification"
 seoTitle: "Job Specification: Job File Reference"
-description: "Every block and attribute a job file accepts: job types, routing, constraints, tasks, drivers, environment, secrets from Vault or job plugins, templates, workload identities, resources, retry, services, parameters and schedules, with defaults and validation."
+description: "Every block and attribute a job file accepts: job types, routing, constraints, tasks, drivers, environment, secrets from Vault or job plugins, templates, workload identities, caches, resources, retry, services, parameters and schedules, with defaults and validation."
 weight: 210
 ---
 
@@ -46,6 +46,7 @@ job "<name>" {
     secret "db" { ... }   # repeatable, fetched from Vault or a job plugin at submit
     template { ... }      # repeatable, rendered into the environment
     source { ... }
+    cache { ... }         # directories kept from one successful run to the next
     resources { ... }
     network { ... }
     execution { ... }
@@ -624,6 +625,7 @@ Published attributes:
 | `provider.arbitrary_images` | bool | Always | `true` when any container image may be run |
 | `provider.files` | bool | Always | `true` when the provider places the files a task's templates write: the `containerd` and `firecracker` pools |
 | `provider.services` | bool | Always | `true` when the provider hosts a service job's task: a `firecracker` node, or a `containerd` node whose agent runs without `-host-network` |
+| `provider.caches` | bool | Always | `true` when the provider restores and saves a task's [`cache`](#cache-block): the `containerd` pool |
 | `provider.isolation` | string | When the provider states it | How a workload is kept from others on the same machine: `vm` for its own virtual machine (`firecracker`, Cloud Run jobs, Lambda), `container` for a container on a shared kernel (`containerd`, Code Engine) |
 | `provider.estimated_cost` | integer | Always, including `0` | Estimated cost per execution |
 | `provider.free_quota_percent` | integer | Always | Tightest remaining allowance, 0-100, see below |
@@ -727,6 +729,7 @@ task "test" {
 | `secret` | block, repeatable | no | - | A value fetched at submit, read in `config` and `env` as `${secret.<name>.<key>}`; see [`secret` block](#secret-block) |
 | `identity` | block, repeatable | no | - | A token the server signs for the task; see [`identity` block](#identity-block) |
 | `source` | block | no | - | Source repository reference |
+| `cache` | block | no | - | Directories kept from one successful run to the next; see [`cache` block](#cache-block) |
 | `resources` | block | no | - | CPU and memory required |
 | `network` | block | no | - | Connectivity required |
 | `execution` | block | no | - | Architecture and privilege required |
@@ -1320,6 +1323,93 @@ source {
 No provider reads this block: nothing is fetched before the task starts. A
 task that needs its source checks it out itself, for example from
 `VAGABOND_META_VERSION`.
+
+### `cache` block
+
+Directories the task keeps from one successful run to the next, such as a
+module or build cache, and the key they are kept under.
+
+```hcl
+cache {
+  key          = "go-${meta.repo}-${meta.deps}"
+  restore_keys = ["go-${meta.repo}-"]
+  paths        = ["/go/pkg/mod", "/root/.cache/go-build"]
+}
+```
+
+| Name | Type | Required | Default | Description |
+|---|---|---|---|---|
+| `key` | string | yes | - | What the directories are saved under. Interpolates `${meta.<key>}` |
+| `restore_keys` | list(string) | no | `[]` | Key prefixes, tried in order when nothing is saved under `key` yet |
+| `paths` | list(string) | yes | - | Absolute directories in the container to restore and save |
+
+Here CI dispatches with `-meta deps=` set to a hash of `go.sum`, so a change
+to the dependencies saves a new cache, and the first run after it starts from
+the newest cache of the same repository.
+
+**At each submission**, the server looks the key up in the
+[cache bucket](configuration.md#cache-block):
+
+| Under `key` | The run starts from | After it exits 0 |
+|---|---|---|
+| A cache is saved | That cache | Nothing is saved: a saved key is never written again |
+| Nothing | The newest cache under the first restore key any cache is under, or empty directories when none is | The directories are saved under `key` |
+
+- **Mounts:** each path is mounted writable at that path, owned by the
+  container's root user, over whatever the image has there. A path the
+  restored cache does not hold starts empty. The mounts stay writable with the
+  agent's `-read-only-root`.
+- **Saving:** only a run that exits 0 saves. A failed, cancelled or timed-out
+  run saves nothing. The save starts when the server releases the run, after
+  its output is captured, and does not hold up the next task.
+- **New keys:** since a saved key never changes, put whatever should start a
+  fresh cache in the key, such as a lockfile hash. Two runs that start before
+  either has saved both save, and the later upload is the one kept.
+- **Namespaces:** keys are per namespace. A restore key matches only caches
+  saved in the job's own namespace.
+- **Lifetime:** a cache is deleted once it is older than the server's
+  `max_age`, 7 days by default, and the key can then be saved again
+  ([Garbage collection](background-services.md#garbage-collection)).
+- **Timeout:** a run's restore and save URLs are signed to last the task's
+  `timeout` plus an hour, at most 7 days, S3's limit; with no timeout, 7 days.
+  A run that outlasts them saves nothing.
+- **Keys and paths are not secret:** both appear in the agent's log and in
+  the bucket's object names.
+
+**Where it applies:** only on a provider with `provider.caches`, the
+`containerd` pool. Elsewhere, and on a server with no `cache` block, the task
+runs without it, with the paths as the image has them. A cache never narrows
+placement; a job that must have it says so in `routing`:
+
+```hcl
+constraint {
+  attribute = "provider.caches"
+  operator  = "="
+  value     = "true"
+}
+```
+
+**Failures** never fail the run:
+
+| What fails | The run |
+|---|---|
+| The bucket, when the server looks the key up | Runs without its cache, and the server logs `cache unavailable, the task runs without it` |
+| The download or unpacking of the restored cache | Starts with empty directories, and the agent logs `restoring cache failed, the workload starts without it` |
+| The upload | Is unaffected; the agent logs `saving cache failed`, and the next run restores from a restore key |
+
+See [Logging](logging.md#messages) for the fields each message carries.
+
+**Validation:**
+
+| Diagnostic | Cause |
+|---|---|
+| `Empty cache key in "<job>" task "<task>"` | `key = ""` |
+| `Empty cache restore key in "<job>" task "<task>"` | An empty string in `restore_keys`, which would match every cache in the namespace |
+| `Cache without paths in "<job>" task "<task>"` | `paths = []` |
+| `Invalid cache path in "<job>" task "<task>"` | A path that is relative, not clean (`/go/`, `/go/../mod`), or `/` |
+| `Overlapping cache paths in "<job>" task "<task>"` | A path given twice, or one inside another. Keep only the outer one |
+| `Cache on a service in "<job>" task "<task>"` | A `cache` block in a service job's task, whose instances are stopped rather than exiting 0, so it would never be saved |
+| `Missing required argument` | No `key` or no `paths` |
 
 ### `resources` block
 

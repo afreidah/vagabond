@@ -30,7 +30,7 @@ func block(t *testing.T, src string) *job.RawBlock {
 }
 
 // A task's container is everything it wrote, its size what it declared and
-// the defaults for the rest.
+// the defaults for the rest, and the cache its submission resolved.
 func TestContainerOf(t *testing.T) {
 	task := &job.Task{
 		Name:             "build",
@@ -41,14 +41,16 @@ func TestContainerOf(t *testing.T) {
 		Timeout:          new(job.Duration("10m")),
 	}
 
-	got, err := ContainerOf(task, Resources{CPU: 1000, Memory: 2048})
+	transfer := &job.CacheTransfer{Key: "go", Paths: []string{"/go/pkg/mod"}, SaveURL: "http://s3/put"}
+
+	got, err := ContainerOf(task.WithCache(transfer), Resources{CPU: 1000, Memory: 2048})
 	if err != nil {
 		t.Fatalf("ContainerOf() = %v", err)
 	}
 
 	if got.Image != "golang:1.27" || !slices.Equal(got.Command, []string{"go"}) ||
 		!slices.Equal(got.Args, []string{"test", "./..."}) || got.Env["CGO_ENABLED"] != "0" ||
-		got.WorkingDir != "/src" || got.Timeout != 10*time.Minute {
+		got.WorkingDir != "/src" || got.Timeout != 10*time.Minute || got.Cache != transfer {
 		t.Errorf("ContainerOf() = %+v", got)
 	}
 

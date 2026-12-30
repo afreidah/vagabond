@@ -409,12 +409,13 @@ type EventFilter struct {
 
 // Collected is POST /v1/system/gc: how many executions lost their output, how
 // many done dispatches were deleted with how many executions, and how many
-// events were deleted.
+// events and caches were deleted.
 type Collected struct {
 	Logs       int
 	Dispatches int
 	Executions int
 	Events     int
+	Caches     int
 }
 
 // -------------------------------------------------------------------------

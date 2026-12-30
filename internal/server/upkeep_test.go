@@ -6,7 +6,7 @@
 // Reloading the TLS certificates as an upkeep task, against certificates
 // minted per test: renewed pairs are swapped in, and a pair that fails is
 // counted without holding back the others. Collecting at once through the
-// API, under the server's retention.
+// API, under the server's retention, and failing when the cache bucket does.
 // -------------------------------------------------------------------------------
 
 package server
@@ -15,13 +15,17 @@ import (
 	"crypto/tls"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"os"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/afreidah/vagabond/internal/api"
+	"github.com/afreidah/vagabond/internal/cache"
+	"github.com/afreidah/vagabond/internal/config"
 	"github.com/afreidah/vagabond/internal/execution"
 	"github.com/afreidah/vagabond/internal/telemetry"
 	"github.com/afreidah/vagabond/internal/tlsconfig"
@@ -127,5 +131,30 @@ func TestSystemGC(t *testing.T) {
 
 	if status := h.call(t, http.MethodGet, "/v1/execution/"+done.String(), nil, nil); status != http.StatusNotFound {
 		t.Errorf("GET of the collected execution = %d, want 404", status)
+	}
+}
+
+// A cache bucket that refuses the listing fails the collection, after the
+// server asked it.
+func TestSystemGC_CacheBucketRefuses(t *testing.T) {
+	var asked atomic.Bool
+
+	refusing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		asked.Store(true)
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	t.Cleanup(refusing.Close)
+
+	cfg := &config.CacheBlock{Endpoint: refusing.URL, Bucket: "caches", AccessKeyID: "vagabond"}
+
+	bucket, err := cache.New(cfg, "secret", telemetry.Discard())
+	if err != nil {
+		t.Fatalf("cache.New() = %v", err)
+	}
+
+	h := loggedHarness(t, nil, WithCaches(bucket))
+
+	if status := h.call(t, http.MethodPost, "/v1/system/gc", nil, nil); status != http.StatusInternalServerError || !asked.Load() {
+		t.Errorf("POST /v1/system/gc = %d, asked the bucket %t; want 500 after asking", status, asked.Load())
 	}
 }

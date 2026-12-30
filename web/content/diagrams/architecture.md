@@ -17,6 +17,7 @@ window.vagabondDiagram = {
     '    CALLER([Service<br>callers]):::entry',
     '    STORE[("Store<br>Postgres / CockroachDB")]:::storage',
     '    JOBPLUGIN[Job plugins<br>gRPC]:::data',
+    '    CACHEBKT[(Cache bucket<br>S3)]:::storage',
     '    PEERSRV([Joined<br>servers]):::entry',
     '',
     '    subgraph SRV [vagabond server]',
@@ -77,6 +78,8 @@ window.vagabondDiagram = {
     '    UPKEEP -->|refresh| LEDGER',
     '    UPKEEP -->|reap, claim| DISP',
     '    UPKEEP -->|collect old runs| STORE',
+    '    UPKEEP -->|delete old caches| CACHEBKT',
+    '    DISP -->|look a cache up,<br>sign its URLs| CACHEBKT',
     '    UPKEEP -->|deploy pass| DEPLOYER',
     '    STORE -->|"each change this server<br>committed"| BROKER',
     '    BROKER -->|job events: wake| DEPLOYER',
@@ -115,6 +118,7 @@ window.vagabondDiagram = {
     '    AGENT -->|containers, images| CONTAINERD',
     '    AGENT -->|microVMs| FIRECRACKER',
     '    AGENT -->|tunnel to its port| INSTANCE',
+    '    AGENT -->|restore, save<br>through signed URLs| CACHEBKT',
     '',
     '    JOBS -->|jobs, versions| STORE',
     '    DISP -->|dispatches, executions, output| STORE',
@@ -149,6 +153,11 @@ window.vagabondDiagram = {
       badge: 'data', badgeText: 'operator programs',
       body: '<p>gRPC servers an operator runs and declares in <code>job_plugin</code> blocks, called in order over mutual TLS, or in plain text on loopback. Each describes the hooks it takes, <code>mutate</code> and <code>validate</code>, and the operations it wants; the server asks again whenever its connection ends.</p><p><code>Mutate</code> is sent the job&rsquo;s JSON form and answers with an RFC 6902 patch, loaded back as a job file before the next plugin sees it. <code>Validate</code> is sent the final job and answers with violations; every plugin is asked, so a 400 lists every reason. A plugin that gets no usable answer within its <code>timeout</code> fails the submission with a 503, or is skipped with a warning under <code>failure_policy = "ignore"</code>.</p><p><a href="../../docs/job-plugins/">Job plugins &rarr;</a></p>'
     },
+    CACHEBKT: {
+      title: 'Cache bucket',
+      badge: 'storage', badgeText: 'S3-compatible',
+      body: '<p>The bucket a <code>cache</code> block in the <code>server</code> block names, reached by <code>internal/cache</code> through <code>minio-go</code>. Each task&rsquo;s cache is one archive, named for its namespace and key.</p><p>At each submission of a task with a <code>cache</code> block to a provider with <code>provider.caches</code>, the dispatcher looks the key up. A saved key is restored and never written again; otherwise the newest cache under the first matching restore key is restored and the key is saved. It signs a <code>GET</code> and a <code>PUT</code> URL for the run, lasting its timeout plus an hour, at most 7 days. The agent restores and saves through them and holds no credentials. Garbage collection deletes everything older than <code>max_age</code>, 7 days by default.</p><p>A bucket that fails at submit leaves the task running without its cache.</p><p><a href="../../docs/job-specification/#cache-block">Cache block &rarr;</a></p>'
+    },
     SCHED: {
       title: 'Admission and ranking',
       badge: 'decision', badgeText: 'scheduler',
@@ -172,7 +181,7 @@ window.vagabondDiagram = {
     UPKEEP: {
       title: 'Upkeep loops',
       badge: 'background', badgeText: 'timers',
-      body: '<p>Nine loops in <code>internal/server/upkeep.go</code>, started when the server begins serving and stopped at shutdown: capability refresh (1m), usage snapshot refresh (15s), disabled provider read (5s), reservation reaper (5m), dispatch claim (30s), garbage collection (1h), periodic launches (at each launch, 1m at most), the deploy pass (5s) and signing key refresh (10m). With a <code>proxy</code> block the proxy runs one more, its routes refresh (2s).</p><p>Capabilities and usage are read while the server is built; the disabled providers, the signing keys, the claim and the reaper are read or run once before HTTP is served, so their first tick is one interval in. Periodic launches and the deploy pass get their first pass at once, beside serving, and a register or stop on this server runs both again at once. Garbage collection has no startup pass; <code>POST /v1/system/gc</code> runs it on demand. A failure is logged and waits for the next tick.</p><p><a href="../background-services/">Background services diagram &rarr;</a></p>'
+      body: '<p>Nine loops in <code>internal/server/upkeep.go</code>, started when the server begins serving and stopped at shutdown: capability refresh (1m), usage snapshot refresh (15s), disabled provider read (5s), reservation reaper (5m), dispatch claim (30s), garbage collection (1h), periodic launches (at each launch, 1m at most), the deploy pass (5s) and signing key refresh (10m). With a <code>proxy</code> block the proxy runs one more, its routes refresh (2s).</p><p>Capabilities and usage are read while the server is built; the disabled providers, the signing keys, the claim and the reaper are read or run once before HTTP is served, so their first tick is one interval in. Periodic launches and the deploy pass get their first pass at once, beside serving, and a register or stop on this server runs both again at once. Garbage collection has no startup pass; <code>POST /v1/system/gc</code> runs it on demand. With a <code>cache</code> block it also deletes caches older than the block&rsquo;s <code>max_age</code>. A failure is logged and waits for the next tick.</p><p><a href="../background-services/">Background services diagram &rarr;</a></p>'
     },
     FOLLOW: {
       title: 'Output follow from the store',
@@ -287,7 +296,7 @@ window.vagabondDiagram = {
     AGENT: {
       title: 'vagabond agent',
       badge: 'entry', badgeText: 'node process',
-      body: '<p><code>internal/agent</code>, on a node apart from the server. Reads the node&rsquo;s architecture, CPU and memory (<code>agent/fingerprint</code>), delegates its cgroup, asks each of its executors, containerd and, with <code>-firecracker</code>, vagabond-firecracker, what it is, then dials the server and stays connected, reconnecting with backoff from 1s doubling to 30s.</p><p>Registers the node with its executors and every workload it holds on connecting, after each submit, cancel or release, and every 10s. Checks room itself before starting a workload and refuses one that does not fit with <code>ResourceExhausted</code>. Releases the held workloads the server answers it has no use for.</p><p>A workload submitted with a service is an instance: its report carries the deployment it serves, each tunnel the server opens is dialled to its address and port, and once no tunnel has used it for the pool&rsquo;s <code>idle</code> the agent stops it.</p><p><a href="../agents/">Agents diagram &rarr;</a></p>'
+      body: '<p><code>internal/agent</code>, on a node apart from the server. Reads the node&rsquo;s architecture, CPU and memory (<code>agent/fingerprint</code>), delegates its cgroup, asks each of its executors, containerd and, with <code>-firecracker</code>, vagabond-firecracker, what it is, then dials the server and stays connected, reconnecting with backoff from 1s doubling to 30s.</p><p>Registers the node with its executors and every workload it holds on connecting, after each submit, cancel or release, and every 10s. Checks room itself before starting a workload and refuses one that does not fit with <code>ResourceExhausted</code>. Releases the held workloads the server answers it has no use for.</p><p>On containerd, a workload submitted with a cache has it restored into its directories before it starts, from the node&rsquo;s own copy when it has one, and saved in the background after it exits 0 and is released (<code>agent/cache</code>).</p><p>A workload submitted with a service is an instance: its report carries the deployment it serves, each tunnel the server opens is dialled to its address and port, and once no tunnel has used it for the pool&rsquo;s <code>idle</code> the agent stops it.</p><p><a href="../agents/">Agents diagram &rarr;</a></p>'
     },
     CONTAINERD: {
       title: 'containerd',

@@ -53,6 +53,11 @@ Interactive version, with notes on each component:
   `Mutate` and `Validate` while a job is registered, dispatched, run or
   planned, and to `Fetch` for a task's plugin secrets at submit, over mutual
   TLS, or in plain text on loopback ([Job plugins](job-plugins.md)).
+- Server to the cache bucket, with a `cache` block: S3 over HTTP or HTTPS,
+  `minio/minio-go`, to look a task's cache key up and sign its URLs at
+  submit, and to delete old caches. Agent to the cache bucket: plain HTTP
+  `GET` and `PUT` on those signed URLs, with no credentials of its own
+  ([Job specification: `cache` block](job-specification.md#cache-block)).
 
 ## Pipeline
 
@@ -70,7 +75,7 @@ Interactive version, with notes on each stage:
 | Admission | `scheduler` | Run 16 checks in 4 tiers against every provider; each rejection carries a reason code |
 | Ranking | `scheduler` | Score each candidate with `headroom`, any affinities and, under `weighted` tiers, `tier`; the score is their mean. Under `strict` tiers candidates order by tier, then score |
 | Reserve | `dispatch`, `ledger` | Charge the task's declared worst case against every pool it meters, provider total and namespace share; a refusal moves to the next candidate without spending a retry |
-| Submit | `dispatch`, `render`, `providers/*` | Start an [execution runner](dispatch.md#execution-runners), which fetches the task's secrets from Vault or job plugins and renders its templates, logging in to Vault for a task with a `vault` block, then hands the task to the plugin under a fresh execution ID |
+| Submit | `dispatch`, `render`, `cache`, `providers/*` | Start an [execution runner](dispatch.md#execution-runners), which fetches the task's secrets from Vault or job plugins and renders its templates, logging in to Vault for a task with a `vault` block, signs its cache's URLs on a provider with `provider.caches`, then hands the task to the plugin under a fresh execution ID |
 | Watch | `dispatch` | Poll status from 2 s backing off to 15 s; a synchronous submission returns its result from `Submit` and is not polled |
 | Collect | `dispatch` | Read the result and capture the output into the store, recorded in one write. The task gets its answer here, or earlier when the execution goes `lost` or `Submit` fails |
 | Reroute | `dispatch` | On an `infrastructure` failure, move to the next ranked provider within the task's `retry` budget, while the runner finishes the steps below in the background |
@@ -116,6 +121,7 @@ Every package under `internal/`. `cmd/vagabond` only calls `cli.Run`.
 | Package | Responsibility |
 |---|---|
 | `agent` | The `vagabond agent` process: connection to the server, cgroup delegation, workload reporting, the executions endpoint the server calls (submit, cancel, release, stream logs), and service instances: the tunnels to them and their idle stop |
+| `agent/cache` | A node's side of tasks' caches: restoring one into a workload's directories, packing and uploading it after a run that succeeded, and the local copies kept to skip the next download |
 | `agent/executor` | Runs an agent's workloads: as containers on containerd, and in microVMs through vagabond-firecracker's executor protocol |
 | `agent/executor/executortest` | An executor that runs nothing, holding workloads in memory, for tests of the agent and of what talks to it |
 | `agent/executor/executortest/fakedaemon` | Lets a test binary stand in for vagabond-firecracker as a real child process |
@@ -124,15 +130,16 @@ Every package under `internal/`. `cmd/vagabond` only calls `cli.Run`.
 | `agentrpc` | Agent protocol: generated gRPC bindings for `agent.proto`, the yamux session they run over, the tunnels opened on it, and the node name an agent's certificate carries |
 | `api` | HTTP API request and response bodies, and the client the CLI uses |
 | `backoff` | The doubling wait and context-aware sleep every retry loop uses: status polls, reroutes, store writes, releases, serialization retries, agent reconnects and accepts |
+| `cache` | The bucket tasks' caches are kept in: a key looked up and its restore and save URLs signed at submit, and caches past their age deleted |
 | `cli` | Every command, `server` and `agent` included |
-| `config` | Operator configuration: providers, pools, namespaces, `scheduling`, `store`, `server` and its `vault` and `proxy` blocks, `job_plugin` blocks; credential sources; config file discovery |
+| `config` | Operator configuration: providers, pools, namespaces, `scheduling`, `store`, `server` and its `vault`, `proxy` and `cache` blocks, `job_plugin` blocks; credential sources; config file discovery |
 | `deployment` | A service's deployment record and its states, and the errors stores and providers report about one |
 | `dispatch` | Begin, reserve, reroute; execution runners (submit, watch, collect, settle, release); leases, cancels through the lease, resumption, reaping, the credential retry |
 | `execution` | Execution and dispatch IDs, records, and the execution state machine |
 | `hclx` | What every HCL decoder reports problems with: an error found once a file decoded, and the values a field accepts |
 | `identity` | Workload identity: the signing keys, read from the store and rotated on a schedule, the tokens signed for a task at submit, and the key set whatever trusts them verifies them against |
 | `integration` | End-to-end tests: a real server on Postgres with fake providers (build tag `integration`) |
-| `job` | The provider-independent workload model: tasks, drivers, resources, routing, the `vault`, `secret`, `template`, `identity` and `service` blocks, and the task's environment |
+| `job` | The provider-independent workload model: tasks, drivers, resources, routing, the `vault`, `secret`, `template`, `identity`, `service` and `cache` blocks, and the task's environment |
 | `jobs` | Registered jobs and versions, and the shared loading for run, register and dispatch |
 | `jobspec` | Parses `.vagabond.hcl` files, substitutes metadata, validates |
 | `ledger` | Quota reservations and settlement over a store, and the usage snapshot admission reads |
@@ -419,6 +426,9 @@ and masked in the task's output, as a rendered template is.
 | Identity signing keys | Store (`signing_keys`), read into the keyring at startup and every 10 minutes | Yes, except under `-dev`, where a restart makes a new key |
 | Fetched secrets, rendered template values, a task's Vault token | Server memory, for one submission | No; never stored |
 | Rendered files | Sent to the agent with the workload; on containerd under the agent's data directory at `files/<execution>/`, in a microVM in its root snapshot | On the node until the execution is released |
+| Tasks' caches, for the `cache` block's `max_age` | The cache bucket, one archive per key | Yes |
+| A workload's restored cache | The agent's data directory, at `files/<execution>/cache/` | On the node until the execution is released and its save has ended |
+| Local copies of caches, up to `-cache-max-mib` | The agent's data directory, at `caches/copies/` | Yes, on the node |
 | Capability snapshots and health | Server memory (registry) | No; rebuilt by the startup refresh |
 | Signing keys last read | Server memory (keyring) | No; re-read from the store at startup |
 | Quota usage snapshot | Server memory (ledger) | No; re-read from the store at startup |

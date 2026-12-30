@@ -73,13 +73,16 @@ type Features uint64
 // The features. InternetEgress reaches the internet; PrivateNetwork reaches the
 // provider's private networks; ArbitraryImages runs any container image, not
 // only its own; Files places the files a task's templates write; Services
-// hosts a service job's task.
+// hosts a service job's task; Caches restores a task's cache before it runs
+// and saves it after it exits zero, which no task needs, so it narrows no
+// placement.
 const (
 	FeatureInternetEgress Features = 1 << iota
 	FeaturePrivateNetwork
 	FeatureArbitraryImages
 	FeatureFiles
 	FeatureServices
+	FeatureCaches
 )
 
 // Limits is the largest task a provider accepts. A nil field advertises no

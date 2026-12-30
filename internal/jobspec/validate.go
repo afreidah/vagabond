@@ -296,6 +296,7 @@ func validateTask(jobName string, task *job.Task) hcl.Diagnostics {
 	diags = append(diags, validateTemplates(jobName, task)...)
 	diags = append(diags, validateIdentities(jobName, task)...)
 	diags = append(diags, validateSecrets(jobName, task)...)
+	diags = append(diags, validateCache(jobName, task)...)
 
 	return diags
 }

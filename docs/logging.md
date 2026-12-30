@@ -71,7 +71,8 @@ Every line carries `component`, the part of Vagabond that wrote it:
 | `submission` | What each job plugin described, jobs a plugin refused, and plugins skipped | `internal/submission` |
 | `nodes` | Agent connections to the server: serving, registering, disconnecting; and connections between joined servers | `internal/nodes` |
 | `agent` | The agent's node, its connection to the server, and the service instances it stops; every line also carries `node` and `server_addr` | `internal/agent` |
-| `executor` | The containerd and Firecracker executors on a node: trimming logs and removing unused images | `internal/agent/executor` |
+| `executor` | The containerd and Firecracker executors on a node: trimming logs, removing unused images, and caches that could not be set aside to save | `internal/agent/executor` |
+| `cache` | Restoring and saving workloads' [caches](job-specification.md#cache-block) on a node | `internal/agent/cache` |
 | `telemetry` | The metrics listener, on the server and the agent | `internal/telemetry` |
 
 ## Context fields
@@ -113,6 +114,7 @@ for the whole run, so request lines pass them themselves.
 | `endpoint`, `detail` | Where a deployment's platform serves it, and why it failed |
 | `node`, `pool` | An agent node's name and its pool |
 | `image` | An image on an agent node, by its full reference |
+| `cache_key` | A task's cache key: the key a run saves under, or on `restored cache` and `restoring cache failed` the key it restores from |
 | `provider` | A provider's name |
 | `plugin`, `call` | A [job plugin](job-plugins.md)'s declared name, and its call: `describe`, `mutate` or `validate` |
 | `plugin_name`, `plugin_version`, `hooks`, `operations` | What a job plugin said of itself when it described itself |
@@ -154,8 +156,8 @@ these, which earlier versions wrote:
 | Level | `component=server` | `component=dispatch` | `component=nodes` |
 |---|---|---|---|
 | `debug` | `request` | | |
-| `info` | `serving`, `stopped`, `dispatch started`, `dispatch finished`, `dispatch resumed`, `resumed dispatch finished`, `periodic launch`, `periodic launch skipped`, `resolved abandoned quota reservations`, `collected old executions`, `reloaded the TLS certificates`, `provider disabled`, `provider enabled`, `node disabled`, `node enabled`, `node drained`, `deploying service`, `service deployment ready`, `removed service deployment` | | `serving agents`, `serving peers`, `node registered`, `joined a peer` |
-| `warn` | `dispatch finished without an answer`, `resuming the dispatch failed`, `upkeep task failed`, `store unreachable`, `reading stored output ended early`, `service deployment failed`, `deleting a deployment on a provider no longer configured; anything it deployed is left on the platform` | `store write failed, retrying`, `releasing provider leftovers failed, retrying`, `capturing output failed`, `reading stored output back failed, retrying`, `output left incomplete` | `node disconnected`, `agent connection failed`, `accepting agent connections failed, retrying`, `peer connection failed`, `accepting peer connections failed, retrying`, `looking up a peer failed`, `connecting to a peer failed`, `lost a peer`, `relaying to a peer's node failed` |
+| `info` | `serving`, `stopped`, `dispatch started`, `dispatch finished`, `dispatch resumed`, `resumed dispatch finished`, `periodic launch`, `periodic launch skipped`, `resolved abandoned quota reservations`, `collected old executions`, `deleted old caches`, `reloaded the TLS certificates`, `provider disabled`, `provider enabled`, `node disabled`, `node enabled`, `node drained`, `deploying service`, `service deployment ready`, `removed service deployment` | | `serving agents`, `serving peers`, `node registered`, `joined a peer` |
+| `warn` | `dispatch finished without an answer`, `resuming the dispatch failed`, `upkeep task failed`, `store unreachable`, `reading stored output ended early`, `service deployment failed`, `deleting a deployment on a provider no longer configured; anything it deployed is left on the platform` | `store write failed, retrying`, `releasing provider leftovers failed, retrying`, `capturing output failed`, `reading stored output back failed, retrying`, `output left incomplete`, `cache unavailable, the task runs without it` | `node disconnected`, `agent connection failed`, `accepting agent connections failed, retrying`, `peer connection failed`, `accepting peer connections failed, retrying`, `looking up a peer failed`, `connecting to a peer failed`, `lost a peer`, `relaying to a peer's node failed` |
 | `error` | `request failed`: an API request that answered 500; `recovered a panic` | `abandoning dispatch`, `recovered a panic` | `recovered a panic` |
 
 `upkeep task failed` names its task in `task`: `refreshing provider
@@ -165,6 +167,12 @@ capabilities`, `refreshing quota usage`, `reading disabled providers and nodes`,
 `reading and rotating the signing keys`, with a `proxy`
 block `refreshing service routes`, or, on `SIGHUP`, `reloading the TLS
 certificates` ([Background services](background-services.md)).
+
+`deleted old caches` carries `count`, the caches past the `cache` block's
+`max_age` that a collection deleted. `cache unavailable, the task runs without
+it` carries `cache_key` and the bucket's `error`, with the execution's context
+fields; the task is submitted without its cache
+([Job specification: `cache` block](job-specification.md#cache-block)).
 
 The deployment lines carry `deployment_id` and `provider`. `deploying
 service` and `removed service deployment` also carry `namespace`, `job` and
@@ -201,16 +209,22 @@ server and the agent alike, when `-telemetry-bind` is set
 
 ### Agent
 
-| Level | `component=agent` | `component=executor` |
-|---|---|---|
-| `info` | `node read`, `connected`, `released a workload the server has no use for`, `cancelled a workload the server stopped`, `stopped an idle service instance`, `reloaded the certificate` | `removed an unused image` |
-| `warn` | `lost the server`, `connecting to the server failed`, `reporting workloads failed`, `releasing a workload the server has no use for failed`, `cancelling a workload the server stopped failed`, `stopping an idle service instance failed`, `reloading the certificate failed` | `trimming a workload's output failed`, `removing unused images failed` |
-| `error` | `recovered a panic` | |
+| Level | `component=agent` | `component=executor` | `component=cache` |
+|---|---|---|---|
+| `info` | `node read`, `connected`, `released a workload the server has no use for`, `cancelled a workload the server stopped`, `stopped an idle service instance`, `reloaded the certificate` | `removed an unused image` | `restored cache`, `saved cache` |
+| `warn` | `lost the server`, `connecting to the server failed`, `reporting workloads failed`, `releasing a workload the server has no use for failed`, `cancelling a workload the server stopped failed`, `stopping an idle service instance failed`, `reloading the certificate failed` | `trimming a workload's output failed`, `removing unused images failed`, `saving cache failed` | `restoring cache failed, the workload starts without it`, `saving cache failed` |
+| `error` | `recovered a panic` | | |
 
 `cancelled a workload the server stopped` covers a workload still running
 past its node's drain deadline, and a service instance whose deployment is
 gone or being removed. It and `stopped an idle service instance` carry the
 workload's `execution_id`.
+
+The cache lines carry `cache_key`, and the failures `error`. `saving cache
+failed` from `component=executor` is a cache that could not be moved aside
+when its workload was released; from `component=cache`, a pack or upload that
+failed. Either way the key stays unsaved, and the next run restores from a
+restore key ([Cache save](background-services.md#cache-save)).
 
 ## Levels
 

@@ -87,17 +87,22 @@ func boundedErr(ctx context.Context, call func(ctx context.Context) error) error
 // SUBMISSION
 // -------------------------------------------------------------------------
 
-// submit renders the task's templates for rec, once, then hands that
-// submission's copy of the task to provider, returning what masks its secret
-// values in its output. The execution ID is the submission's idempotency key,
-// so retrying it on a refreshed credential is safe. A render that fails is
-// internal: nothing ran, and rerouting would fail the same way.
+// submit renders the task's templates for rec, once, resolves its cache when
+// the provider keeps caches, then hands that submission's copy of the task to
+// provider, returning what masks its secret values in its output. The
+// execution ID is the submission's idempotency key, so retrying it on a
+// refreshed credential is safe. A render that fails is internal: nothing ran,
+// and rerouting would fail the same way.
 func (d *Dispatcher) submit(
-	ctx context.Context, provider plugin.Provider, rec *execution.Record, task *job.Task,
+	ctx context.Context, provider plugin.Provider, rec *execution.Record, task *job.Task, caches bool,
 ) (plugin.Submission, *job.Masker, error) {
 	task, err := d.render(ctx, rec, task)
 	if err != nil {
 		return plugin.Submission{}, nil, plugin.Internal(err)
+	}
+
+	if caches {
+		task = d.withCache(ctx, rec, task)
 	}
 
 	sub, err := authorized(ctx, d, provider, "submit", func(ctx context.Context) (plugin.Submission, error) {
@@ -105,6 +110,25 @@ func (d *Dispatcher) submit(
 	})
 
 	return sub, task.Masker(), task.Scrub(err)
+}
+
+// withCache is task restoring and saving its cache as the bucket resolves it
+// for rec, or task itself without a cache block or a bucket. A resolve that
+// fails is logged and the task runs without its cache, which changes only how
+// fast it runs.
+func (d *Dispatcher) withCache(ctx context.Context, rec *execution.Record, task *job.Task) *job.Task {
+	if task.Cache == nil || d.caches == nil {
+		return task
+	}
+
+	transfer, err := d.caches.Resolve(ctx, rec.Namespace, task.Cache, task.Timeout.StdOr(0))
+	if err != nil {
+		d.tel.WarnContext(ctx, "cache unavailable, the task runs without it", "cache_key", task.Cache.Key, "error", err)
+
+		return task
+	}
+
+	return task.WithCache(transfer)
 }
 
 // errNoRenderer reports a task with templates or identities on a dispatcher

@@ -14,10 +14,12 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/afreidah/vagabond/internal/config"
 	"github.com/afreidah/vagabond/internal/telemetry"
 	"github.com/afreidah/vagabond/internal/testkit"
 )
@@ -217,5 +219,31 @@ func TestServer_NeedsAStore(t *testing.T) {
 
 	if code != ExitFailure || !strings.Contains(stderr, "store block, or -dev") {
 		t.Errorf("exit %d, stderr:\n%s", code, stderr)
+	}
+}
+
+// No cache block is no bucket, a secret key that cannot be read is an error
+// naming the cache's credentials, and one that can builds the bucket.
+func TestCacheBucket(t *testing.T) {
+	if bucket, err := cacheBucket(t.Context(), nil, telemetry.Discard()); bucket != nil || err != nil {
+		t.Errorf("cacheBucket(nil) = %v, %v; want neither", bucket, err)
+	}
+
+	cfg := &config.CacheBlock{
+		Endpoint: "http://s3.example.com", Bucket: "caches", AccessKeyID: "vagabond",
+		Credentials: &config.CredentialsBlock{Env: new("VAGABOND_TEST_CACHE_SECRET")},
+	}
+
+	t.Setenv("VAGABOND_TEST_CACHE_SECRET", "")
+	_ = os.Unsetenv("VAGABOND_TEST_CACHE_SECRET")
+
+	if _, err := cacheBucket(t.Context(), cfg, telemetry.Discard()); err == nil || !strings.Contains(err.Error(), "cache credentials") {
+		t.Errorf("cacheBucket() without its secret = %v, want the credentials named", err)
+	}
+
+	t.Setenv("VAGABOND_TEST_CACHE_SECRET", "secret")
+
+	if bucket, err := cacheBucket(t.Context(), cfg, telemetry.Discard()); bucket == nil || err != nil {
+		t.Errorf("cacheBucket() = %v, %v; want the bucket", bucket, err)
 	}
 }

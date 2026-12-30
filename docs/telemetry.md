@@ -223,6 +223,7 @@ dispatch                        vagabond.dispatch_id, vagabond.namespace, vagabo
     store.<query>               reserving quota and recording the execution
     execution                   vagabond.execution_id, .task, .provider, .node, .attempt
       vault.login               with a vault block, then vault.read per secret and vault.revoke unless one leased
+      cache.resolve             with a cache block, on a provider with provider.caches
       provider.submit           the submission; on a pool, the call to the node's agent
         vagabond.agent.v1.AgentExecutions/Submit    the agent's own span, in the agent's service
       provider.capture_logs     while the output streams
@@ -232,9 +233,11 @@ dispatch                        vagabond.dispatch_id, vagabond.namespace, vagabo
       provider.release
 ```
 
-- A call to a provider, Vault or the store is a client span carrying
-  `peer.service`: the provider's configured name, `vault` or `postgres`.
-  The collector's service graph draws an edge to each.
+- A call to a provider, Vault, the cache bucket or the store is a client span
+  carrying `peer.service`: the provider's configured name, `vault`, `s3` or
+  `postgres`. The collector's service graph draws an edge to each. A
+  `POST /v1/system/gc` holds a `cache.prune` span the same way; the hourly
+  pass starts no trace.
 - A request that registers, dispatches, runs or plans a job holds a
   `job_plugin.describe`, `job_plugin.mutate` or `job_plugin.validate` client
   span for each call to a [job plugin](job-plugins.md), its `peer.service` the
@@ -247,7 +250,7 @@ dispatch                        vagabond.dispatch_id, vagabond.namespace, vagabo
 - Storing output every second and renewing the dispatch's lease are left out:
   they would fill a long run's trace with the same span.
 - Not traced: vagabond-firecracker's calls, the agent's calls to containerd,
-  and the task's own work.
+  its cache downloads and uploads, and the task's own work.
 
 ### Sampling
 

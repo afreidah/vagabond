@@ -53,12 +53,14 @@ type Task struct {
 	Identities       []Identity             `hcl:"identity,block" json:"identity,omitempty"`
 	Secrets          []Secret               `hcl:"secret,block" json:"secret,omitempty"`
 	Service          *Service               `hcl:"service,block" json:"service,omitempty"`
+	Cache            *Cache                 `hcl:"cache,block" json:"cache,omitempty"`
 
 	Vars       *hcl.EvalContext  `json:"-"` // what config and env are evaluated against
 	Meta       map[string]string `json:"-"` // the job's metadata as this task sees it
 	SecretMeta []string          `json:"-"` // the keys of Meta whose values no record or message shows
 
-	rendered Rendered // what was fetched and rendered for one submission
+	rendered Rendered       // what was fetched and rendered for one submission
+	transfer *CacheTransfer // how one submission restores and saves its cache, nil for none
 }
 
 // MetaEnvPrefix names the environment variables every task receives for its
@@ -99,6 +101,21 @@ func (t *Task) WithRendered(rendered Rendered) *Task {
 	}
 
 	return &out
+}
+
+// WithCache is a copy of the task restoring and saving its cache through
+// transfer, for one submission to a provider that keeps caches.
+func (t *Task) WithCache(transfer *CacheTransfer) *Task {
+	out := *t
+	out.transfer = transfer
+
+	return &out
+}
+
+// CacheTransfer is how this submission restores and saves the task's cache,
+// nil before WithCache or when the provider keeps none.
+func (t *Task) CacheTransfer() *CacheTransfer {
+	return t.transfer
 }
 
 // Files is what the task's templates and identities wrote for this

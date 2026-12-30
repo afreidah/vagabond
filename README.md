@@ -78,6 +78,12 @@ does not use or require Nomad.
   environment or as files. With `oidc_issuer` set, the server answers OpenID
   Connect discovery, so a cloud's workload identity federation can trust the
   tokens.
+- Caches: a task's `cache` block names directories, such as a module or
+  build cache, and the key they are kept under in an S3-compatible bucket.
+  On `containerd` agent nodes a run starts from the cache saved under its
+  key, or the newest under a restore key, and saves its own after exiting 0;
+  elsewhere the task runs without it. The server signs every URL, so nodes
+  hold no bucket credentials.
 - Periodic jobs: a registered job with a `periodic` block launches whenever
   one of its crons matches, in a time zone of its choosing, once across every
   server sharing the store, optionally skipping a launch while the last one

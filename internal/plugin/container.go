@@ -24,7 +24,8 @@ import (
 // the image's entrypoint, and Args follow it, or the image's own command when
 // both are empty. Its size is what it declared, or the provider's defaults,
 // and a zero Timeout is none set. Files are what its templates wrote, which
-// only a provider with FeatureFiles is given.
+// only a provider with FeatureFiles is given, and Cache how it restores and
+// saves its cache, which only a provider with FeatureCaches is given.
 type Container struct {
 	Resources
 	Image      string
@@ -32,6 +33,7 @@ type Container struct {
 	Args       []string
 	Env        map[string]string
 	Files      []job.RenderedFile
+	Cache      *job.CacheTransfer
 	WorkingDir string
 	Timeout    time.Duration
 }
@@ -51,7 +53,9 @@ func ContainerOf(task *job.Task, defaults Resources) (Container, error) {
 		return Container{}, err
 	}
 
-	out := Container{Resources: Declared(task).Or(defaults), Image: image, Env: env, Files: task.Files()}
+	out := Container{
+		Resources: Declared(task).Or(defaults), Image: image, Env: env, Files: task.Files(), Cache: task.CacheTransfer(),
+	}
 
 	if command, ok := task.ConfigString("command"); ok {
 		out.Command = []string{command}

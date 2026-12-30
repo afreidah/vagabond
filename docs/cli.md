@@ -57,7 +57,7 @@ Available commands are:
 | [`provider status`](#provider-status) | List the providers and what each has left | yes |
 | [`provider disable`](#provider-disable-and-provider-enable) | Stop new work going to a provider | yes |
 | [`provider enable`](#provider-disable-and-provider-enable) | Let new work go to a disabled provider | yes |
-| [`system gc`](#system-gc) | Delete old executions now | yes |
+| [`system gc`](#system-gc) | Delete old executions and caches now | yes |
 | [`server`](#server) | Run the Vagabond server | runs one |
 | [`agent`](#agent) | Run the agent that executes workloads on this node | dials one |
 
@@ -1482,14 +1482,17 @@ namespace, under its configured retention. It deletes the output of
 executions that ended more than `log_retention` ago (7 days by default),
 then every dispatch done more than `execution_retention` ago (30 days by
 default), with its executions, then every event written more than
-`event_retention` ago (7 days by default). A dispatch still running, or with
-an execution still releasing, is never deleted. Takes only the
+`event_retention` ago (7 days by default), and on a server with a
+[`cache` block](configuration.md#cache-block) every cache saved more than its
+`max_age` ago (7 days by default). A dispatch still running, or with an
+execution still releasing, is never deleted. Takes only the
 [client flags](#connecting-to-the-server); on a server that declares tokens
 it needs a management token. See
 [Background services](background-services.md#garbage-collection).
 
 It prints how many executions lost their output, and how many dispatches,
-executions and events were deleted.
+executions, events and caches were deleted. `Caches deleted` is `0` on a
+server without a `cache` block.
 
 ```shell
 $ vagabond system gc
@@ -1497,12 +1500,13 @@ Output deleted     = 12
 Dispatches deleted = 3
 Executions deleted = 4
 Events deleted     = 5120
+Caches deleted     = 2
 ```
 
 | Exit | Meaning |
 |---|---|
 | `0` | Collected, including when nothing was old enough |
-| `1` | Server error, a token that is not a management token, or any argument |
+| `1` | Server error, among them a cache bucket that could not be pruned, a token that is not a management token, or any argument |
 
 ## `server`
 
@@ -1675,8 +1679,9 @@ snapshotter and a vagabond-firecracker answering on the socket too.
 | `-firecracker` | off | Run workloads in microVMs as well, through a vagabond-firecracker the agent starts |
 | `-firecracker-uid <uid>`, `-firecracker-gid <gid>` | `990` | User and group Firecracker runs as |
 | `-firecracker-uplink <interface>` | the default route's | Interface microVM traffic leaves through |
-| `-data-dir <path>` | `/var/lib/vagabond` | Where workload output is kept. In a container, must be the same path inside and out |
+| `-data-dir <path>` | `/var/lib/vagabond` | Where workload output, files and cache copies are kept. In a container, must be the same path inside and out |
 | `-max-log-mib <MiB>` | `16` | How much of each workload's output the node keeps, its front dropped past it. At least the server's `max_log_mib`, or the server keeps less |
+| `-cache-max-mib <MiB>` | `5120` | How much of the caches it restores and saves the node keeps under `<data-dir>/caches`, least recently used going first; `0` keeps only the copy last used ([cache copies](agent.md#cache-copies)) |
 | `-image-retention <duration>` | `168h` | How long an image no workload has used is kept before it is removed; `0` keeps every image ([agent workloads](agent.md#workloads)) |
 | `-cgroup-parent <path>` | agent's own cgroup | Operator-prepared cgroup to create workloads under, instead of delegating from the agent's own |
 | `-host-network` | off | Run containers on the node's own network. Off, each container gets its own network, which reaches the internet but not the node or its private networks unless the task sets `network.private` ([containerd networking](containerd.md#networking)). On, the node's containers host no [services](services.md), since instances would contend for one port |
@@ -1714,6 +1719,8 @@ namespace `vagabond`.
 | `the agent's certificate has no common name` | TLS certificate has an empty CN |
 | `Invalid -max-log-mib <n>: a node keeps at least 1 MiB of each workload's output.` | `-max-log-mib` below 1 |
 | `Invalid -image-retention <duration>: use a duration of 0 or more.` | `-image-retention` below 0 |
+| `Invalid -cache-max-mib <n>: use 0 or more; 0 keeps only the copy last used.` | `-cache-max-mib` below 0 |
+| `emptying the cache staging directory: ...` / `creating the cache <dir> directory: ...` | `<data-dir>/caches` cannot be written |
 | `Invalid -server address "<addr>": use host:port, such as 10.0.0.5:4748.` | A `-server` address without a port |
 | `invalid value "<value>" for flag -log-level: use debug, info, warn or error` | Bad log level |
 | Telemetry flag errors | As on the server |

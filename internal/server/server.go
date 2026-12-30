@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/afreidah/vagabond/internal/cache"
 	"github.com/afreidah/vagabond/internal/deployment"
 	"github.com/afreidah/vagabond/internal/dispatch"
 	"github.com/afreidah/vagabond/internal/events"
@@ -188,6 +189,7 @@ type Server struct {
 	renderer *render.Renderer  // fetches tasks' secrets and renders their templates and identities at submit and at each service instance's start
 
 	plugins *submission.Plugins // the job plugins a submitted job passes through and plugin secrets are fetched from; nil for none
+	caches  *cache.Bucket       // where tasks' caches are kept, nil on a server without a cache block
 }
 
 // -------------------------------------------------------------------------
@@ -258,6 +260,13 @@ func WithVault(client *vault.Client) Option {
 	return func(s *Server) { s.vault = client }
 }
 
+// WithCaches keeps tasks' caches in bucket, resolved at each submission to a
+// provider that keeps caches and pruned with each collection. Without it, or
+// with nil, every task runs without its cache.
+func WithCaches(bucket *cache.Bucket) Option {
+	return func(s *Server) { s.caches = bucket }
+}
+
 // WithIssuer has every token name issuer, and answers OpenID Connect discovery
 // for it. Without it, tokens name no issuer and discovery is a 404.
 func WithIssuer(issuer string) Option {
@@ -316,10 +325,18 @@ func New(reg serverRegistry, ledger serverLedger, stores *Stores, tel *telemetry
 		s.nodeConns.ShareEvents(stores.Events)
 	}
 
-	s.dispatcher = dispatch.New(reg, ledger, stores.Executions,
+	dispatchOpts := []dispatch.Option{
 		dispatch.WithOwner(s.owner), dispatch.WithLease(s.leaseTTL, s.leaseRenew), dispatch.WithTierMode(s.tiers),
 		dispatch.WithMaxLogBytes(s.maxLogBytes), dispatch.WithTelemetry(tel), dispatch.WithRenderer(s.renderer),
-		dispatch.WithWaker(stores.Events))
+		dispatch.WithWaker(stores.Events),
+	}
+
+	// Passed only when set, since a nil bucket in the interface would not read as none
+	if s.caches != nil {
+		dispatchOpts = append(dispatchOpts, dispatch.WithCaches(s.caches))
+	}
+
+	s.dispatcher = dispatch.New(reg, ledger, stores.Executions, dispatchOpts...)
 
 	s.watch()
 

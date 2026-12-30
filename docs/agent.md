@@ -1,7 +1,7 @@
 ---
 title: "Agent"
 seoTitle: "Agent: Running Workloads on Your Own Nodes"
-description: "The vagabond agent: flags, capacity, cgroup delegation, deployment, pools and placement, draining a node, the executor contract, service instances, node status, the agent protocol and its tunnels, and troubleshooting."
+description: "The vagabond agent: flags, capacity, cgroup delegation, deployment, pools and placement, draining a node, the executor contract, cache copies, service instances, node status, the agent protocol and its tunnels, and troubleshooting."
 weight: 510
 ---
 
@@ -67,8 +67,9 @@ vagabond agent -server 10.0.0.5:4748 -pool homelab -label gpu=no -memory 12288 \
 | `-firecracker` | off | Runs workloads in microVMs as well as containers, through a [vagabond-firecracker](firecracker.md) the agent starts with its socket, records and jails under `<data-dir>/firecracker`, their images' snapshots in the containerd namespace `vagabond-firecracker`. The agent stops when the daemon exits, and the daemon with the agent. |
 | `-firecracker-uid <uid>`, `-firecracker-gid <gid>` | `990` | User and group Firecracker runs as. Give them to nothing else on the node. |
 | `-firecracker-uplink <interface>` | the default route's | Interface microVM traffic leaves through, behind NAT. |
-| `-data-dir <path>` | `/var/lib/vagabond` | Workload output, under `<data-dir>/logs`. Created mode `0750` if missing. In a container it must be the same path inside and out. |
+| `-data-dir <path>` | `/var/lib/vagabond` | Workload output under `<data-dir>/logs`, workloads' files and caches under `<data-dir>/files`, and [cache copies](#cache-copies) under `<data-dir>/caches`. Created mode `0750` if missing. In a container it must be the same path inside and out. |
 | `-max-log-mib <MiB>` | `16` | How much of each workload's output the node keeps, on both executors; the front of longer output is freed in 256 KiB chunks. Set it to at least the server's `max_log_mib`, or the server stores only what the node kept. At least `1`. |
+| `-cache-max-mib <MiB>` | `5120` | How much of the caches it restores and saves the node keeps under `<data-dir>/caches`, so the next workload restoring one skips the download. The least recently used copies go past it; `0` keeps only the copy last used ([Cache copies](#cache-copies)). A negative value is refused. |
 | `-image-retention <duration>` | `168h` | How long an image no workload has used is kept, on both executors, before it is removed with its content and snapshots ([Workloads](#workloads)). Every submission counts as a use. `0` keeps every image; a negative value is refused. |
 | `-cgroup-parent <path>` | empty | cgroup v2 path to create workloads under, prepared by the operator. Skips [cgroup delegation](#cgroup-delegation). |
 | `-host-network` | off | Run containers on the node's own network, reaching everything the node reaches. Off, each container gets a network of its own ([Networking](containerd.md#networking)). On, the node's containers host no services, since instances would contend for one port on the node ([Service instances](#service-instances)). |
@@ -96,8 +97,10 @@ The full CLI reference is in [CLI](cli.md).
 3. Delegate the agent's cgroup, unless `-cgroup-parent` is set
    ([cgroup delegation](#cgroup-delegation)).
 4. Connect to containerd, which starts the hourly removal of unused images,
-   and create `<data-dir>/logs`. Unless `-host-network`, check the CNI plugins
-   are in `-cni-path` and write `<data-dir>/cni/resolv.conf`.
+   and create `<data-dir>/logs` and `<data-dir>/caches`, emptying its
+   `staging` directory of saves cut off when the agent last stopped
+   ([Cache copies](#cache-copies)). Unless `-host-network`, check the CNI
+   plugins are in `-cni-path` and write `<data-dir>/cni/resolv.conf`.
 5. With `-firecracker`, start vagabond-firecracker, its log on the agent's
    stderr, and wait up to 30s for it to serve; then connect to containerd
    again for the `vagabond-firecracker` namespace.
@@ -659,6 +662,7 @@ Each node is one member of the provider, with its own capability snapshot:
 | `provider.arbitrary_images` | `true` |
 | `provider.files` | `true`: the executor places the files a task's templates write, under `/local` and `/secrets` |
 | `provider.services` | `true` when the node's executor serves requests: always on a `firecracker` provider, and on a `containerd` one unless the agent runs with `-host-network`. A service's task is rejected `service-unsupported` on a node where it is `false` |
+| `provider.caches` | `true` on a `containerd` provider, which restores and saves a task's [cache](job-specification.md#cache-block); `false` on a `firecracker` one, where the task runs without it |
 | `provider.isolation` | `container` on a `containerd` provider, `vm` on a `firecracker` one |
 | `provider.estimated_cost` | `0` |
 | `node.label.<key>` | Each `-label` |
@@ -872,6 +876,35 @@ microVM differs from a container in its own kernel, its network behind NAT,
 its memory charged with Firecracker's overhead, and a workload that is not
 PID 1, so `SIGTERM` ends a plain `sh -c` at once with 143.
 
+### Cache copies
+
+A `containerd` node restores and saves tasks'
+[caches](job-specification.md#cache-block) through URLs the server signs, and
+keeps a copy of every archive it downloads or uploads, so the next workload on
+the node restoring the same cache skips the download
+([Caches](containerd.md#caches)).
+
+```text
+<data-dir>/caches/
+  copies/    one archive per cache, named for the SHA-256 of the bucket's host and the object's path
+  staging/   downloads, uploads and caches being saved; emptied when the agent starts
+```
+
+- **Limit:** after each copy is added, the least recently used go until the
+  rest fit `-cache-max-mib`, 5120 MiB by default. The copy just added is
+  never removed, so `0` keeps only the copy last used. Restoring from a copy
+  counts as a use.
+- **Reuse:** a copy stands for its object for as long as the node has it,
+  since a saved key is never written again. A cache the server deleted after
+  `max_age` and a later run saved again under the same key is restored from
+  the node's older copy until that copy is evicted.
+- **Disk:** a save moves the cache directories under
+  `<data-dir>/caches/staging` and needs room for their archive beside them
+  until the upload ends. `<data-dir>/caches` and `<data-dir>/files` must be
+  on one filesystem, as they are by default.
+- **No credentials:** the node holds no bucket keys. Each URL reads or writes
+  one object, and stops working when the server's signature expires.
+
 ## Service instances
 
 A [service](services.md) deployed to a `containerd` or `firecracker`
@@ -988,8 +1021,8 @@ regenerate with `make generate`.
 
 | RPC | Request | Response |
 |---|---|---|
-| `Node.Register` | `name`, `pool`, `labels`, `architecture`, `capacity` (cpu, memory), `version`, `held[]` (execution ID, what it takes, running, and on a service instance `deployment_id`), `executors[]` (`name`, `overhead`, `serves`). Field 6, `runtimes`, is reserved | `release[]`: held execution IDs to release, empty when the server cannot tell; `cancel[]`: held execution IDs to cancel unless they have ended, those a drain's deadline overran and service instances whose deployment is gone |
-| `AgentExecutions.Submit` | `execution_id`, `workload`: `image`, `command`, `args`, `env`, `working_dir`, `resources`, `timeout`, `executor`, `private_network`, `files`, and on a service instance `service` (`deployment_id`, `port`, `idle`). Field 8, `runtime`, is reserved | `state`, `provider_id` |
+| `Node.Register` | `name`, `pool`, `labels`, `architecture`, `capacity` (cpu, memory), `version`, `held[]` (execution ID, what it takes, running, and on a service instance `deployment_id`), `executors[]` (`name`, `overhead`, `serves`, `unavailable`, `caches`). Field 6, `runtimes`, is reserved | `release[]`: held execution IDs to release, empty when the server cannot tell; `cancel[]`: held execution IDs to cancel unless they have ended, those a drain's deadline overran and service instances whose deployment is gone |
+| `AgentExecutions.Submit` | `execution_id`, `workload`: `image`, `command`, `args`, `env`, `working_dir`, `resources`, `timeout`, `executor`, `private_network`, `files`, `cache` (`paths`, `key`, `restored`, `restore_url`, `save_url`) for a task with a cache the server resolved, and on a service instance `service` (`deployment_id`, `port`, `idle`). Field 8, `runtime`, is reserved | `state`, `provider_id` |
 | `AgentExecutions.Status` | `execution_id` | `state`, `provider_id`, `started_at`, `ended_at`, `address`: on a `firecracker` workload the guest's address, as vagabond-firecracker reports it; empty on a `containerd` one, whose address the agent reads from the container's labels |
 | `AgentExecutions.Result` | `execution_id` | `exit_code` (unset if never exited), `duration`. Fields 3 and 4, which carried a tail of the output, are reserved |
 | `AgentExecutions.Cancel` | `execution_id` | empty |

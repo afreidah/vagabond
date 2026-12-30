@@ -1455,30 +1455,36 @@ Runs the server's hourly garbage collection at once, in every namespace,
 under its configured retention: deletes the output of executions that ended
 more than `log_retention` ago, then every dispatch done more than
 `execution_retention` ago, with its executions and any output they still
-have, then every event written more than `event_retention` ago. A dispatch
-still running, or with an execution still releasing, is never deleted. See
+have, then every event written more than `event_retention` ago, then, on a
+server with a [`cache` block](configuration.md#cache-block), every cache
+saved more than its `max_age` ago. A dispatch still running, or with an
+execution still releasing, is never deleted. See
 [Background services](background-services.md#garbage-collection).
 
 No body. Response: how many executions lost their output (`Logs`), how many
 dispatches were deleted (`Dispatches`) with how many executions
-(`Executions`), and how many events were deleted (`Events`).
+(`Executions`), and how many events (`Events`) and caches (`Caches`) were
+deleted. `Caches` is `0` on a server without a `cache` block.
 
 ```json
 {
   "Logs": 12,
   "Dispatches": 3,
   "Executions": 4,
-  "Events": 5120
+  "Events": 5120,
+  "Caches": 2
 }
 ```
 
 | Status | When |
 |---|---|
 | 403 | On a server with tokens, the token is not a management token |
-| 503 | The store is unreachable; nothing was deleted |
+| 500 | The cache bucket could not be listed, or a cache in it deleted; what the store and the bucket could delete was deleted |
+| 503 | The store is unreachable; no record was deleted, and the bucket was still pruned |
 
-A pass that deleted anything is logged at `info` as
-`collected old executions`, with the four counts.
+A pass that deleted anything from the store is logged at `info` as
+`collected old executions`, with the four counts, and one that deleted
+caches as `deleted old caches`, with `count`.
 
 ```bash
 curl -s -X POST http://127.0.0.1:4747/v1/system/gc
