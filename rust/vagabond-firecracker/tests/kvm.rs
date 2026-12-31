@@ -792,8 +792,9 @@ async fn nothing_outside_reaches_a_microvm() {
     }
 }
 
-// A microVM whose Firecracker cannot boot fails its Submit at once with what
-// Firecracker said, and is forgotten, so it can be submitted again.
+// A microVM whose Firecracker cannot boot fails its Submit at once with how
+// Firecracker ended and what it said, and is forgotten, so it can be submitted
+// again.
 #[tokio::test]
 #[ignore = "boots microVMs, which needs root and /dev/kvm; run make firecracker-test"]
 async fn a_microvm_that_cannot_boot_fails_its_submit() {
@@ -812,7 +813,7 @@ async fn a_microvm_that_cannot_boot_fails_its_submit() {
     assert!(
         refused
             .to_string()
-            .contains("Firecracker exited while booting"),
+            .contains("Firecracker exited while booting (exit status: "),
         "{refused}"
     );
     let unknown = daemon
@@ -825,7 +826,9 @@ async fn a_microvm_that_cannot_boot_fails_its_submit() {
 }
 
 // A microVM whose root drive cannot be mounted fails its Submit at once with
-// what vagabond-init said, the step and the device named.
+// what vagabond-init said, the step and the device named. The kernel's panic
+// then resets the guest through the keyboard controller, which Firecracker
+// exits 0 on.
 #[tokio::test]
 #[ignore = "boots microVMs, which needs root and /dev/kvm; run make firecracker-test"]
 async fn a_root_drive_that_cannot_mount_fails_its_submit() {
@@ -834,7 +837,7 @@ async fn a_root_drive_that_cannot_mount_fails_its_submit() {
     let run = workload("unmountable", &drive, &["/bin/true"]);
 
     let refused = daemon.client.submit(context(), &run).await.unwrap_err();
-    let said = "vagabond-init: mounting /dev/vda at /mnt/root as ext4";
+    let said = "Firecracker exited while booting (exit status: 0): vagabond-init: mounting /dev/vda at /mnt/root as ext4";
     assert!(refused.to_string().contains(said), "{refused}");
 }
 

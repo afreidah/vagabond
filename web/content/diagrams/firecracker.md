@@ -129,7 +129,7 @@ window.vagabondDiagram = {
     BOOTFAIL: {
       title: 'Boot Failure',
       badge: 'reject', badgeText: 'Internal',
-      body: '<p><code>Firecracker exited while booting: ...</code>. What was made is removed and the execution forgotten, so the agent&rsquo;s executor deletes its snapshot and the same ID can come again.</p><p><a href="../../docs/firecracker/#troubleshooting">Troubleshooting &rarr;</a></p>'
+      body: '<p><code>Firecracker exited while booting (exit status: 1): ...</code>, naming the exit code or the signal that killed it, and the console&rsquo;s last lines. What was made is removed and the execution forgotten, so the agent&rsquo;s executor deletes its snapshot and the same ID can come again.</p><p><a href="../../docs/firecracker/#troubleshooting">Troubleshooting &rarr;</a></p>'
     },
     START: {
       title: 'Start the Workload',

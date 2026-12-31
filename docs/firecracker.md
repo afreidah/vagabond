@@ -68,7 +68,7 @@ Both programs build from one Rust crate, `rust/vagabond-firecracker`:
 
 | Requirement | Checked at | Failure |
 |---|---|---|
-| Linux on x86_64 with KVM, `/dev/kvm` present, and a host kernel Firecracker supports | first `Submit` | `Internal` `Firecracker exited while booting: ...` with Firecracker's reason |
+| Linux on x86_64 with KVM, `/dev/kvm` present, and a host kernel Firecracker supports | first `Submit` | `Internal` `Firecracker exited while booting (exit status: ...): ...` with Firecracker's reason |
 | Root | startup | `failed error=enabling IPv4 forwarding: Permission denied (os error 13)` |
 | `nft` (nftables) | startup | `failed error=nft: No such file or directory (os error 2)` |
 | `ip` (iproute2) | first `Submit` | `Internal` `ip: No such file or directory (os error 2)` |
@@ -76,8 +76,8 @@ Both programs build from one Rust crate, `rust/vagabond-firecracker`:
 | cgroup v2 mounted at `/sys/fs/cgroup` | first `Submit` | `Internal` `creating the cgroup /sys/fs/cgroup/...: ...` |
 | `cpu` and `memory` in the `cgroup.subtree_control` of every cgroup a `Submit` names | each `Submit` | `Internal` `writing /sys/fs/cgroup/<cgroup>/<id>/memory.max: ...` |
 | Firecracker and its jailer from the same release | first `Submit` | `Internal` `/usr/bin/jailer: No such file or directory (os error 2)` |
-| A guest kernel with the options in [Kernel](#kernel) | first `Submit` | A file Firecracker cannot load: `Firecracker exited while booting: ...`. A kernel missing an option: [Troubleshooting](#troubleshooting) |
-| `--chroot-base` on a filesystem that allows device files (not mounted `nodev`) | first `Submit` | `Internal` `Firecracker exited while booting: ...` |
+| A guest kernel with the options in [Kernel](#kernel) | first `Submit` | A file Firecracker cannot load: `Firecracker exited while booting (exit status: ...): ...`. A kernel missing an option: [Troubleshooting](#troubleshooting) |
+| `--chroot-base` on a filesystem that allows device files (not mounted `nodev`) | first `Submit` | `Internal` `Firecracker exited while booting (exit status: ...): ...` |
 | `<chroot-base>/firecracker/<execution ID>/root/v.sock` within 107 bytes | each `Submit` | `InvalidArgument` `<path> is too long for a Unix socket; shorten --chroot-base` |
 | The root drive a block device | each `Submit` | `InvalidArgument` `root drive <path> is not a block device` |
 | The root drive's filesystem type one plain word, such as `ext4` | each `Submit` | `InvalidArgument` `root drive filesystem "<type>" is not one word, such as ext4` |
@@ -235,10 +235,11 @@ The kernel's own built-in initramfs supplies `/dev/console` underneath.
 A failure in any step ends `vagabond-init`, which panics the kernel and ends
 the microVM. It first writes one line to the console naming the step, and
 waits for the console to send it; the `Submit` that booted the microVM fails
-with that line:
+with that line. The panic resets the guest through its keyboard controller
+(`panic=1 reboot=k`), which Firecracker exits 0 on:
 
 ```text
-Firecracker exited while booting: vagabond-init: mounting /dev/vda at /mnt/root as ext4: Invalid argument (os error 22)
+Firecracker exited while booting (exit status: 0): vagabond-init: mounting /dev/vda at /mnt/root as ext4: Invalid argument (os error 22)
 ```
 
 The workload is the request's `process`:
@@ -668,8 +669,9 @@ levels.
 | `Internal /usr/bin/jailer: No such file or directory (os error 2)` | No jailer there | Set `--jailer`. |
 | `Internal creating the cgroup /sys/fs/cgroup/<cgroup>/<id>: No such file or directory ...` | The request's cgroup does not exist | Create it, or name an existing one. |
 | `Internal writing /sys/fs/cgroup/<cgroup>/<id>/memory.max: ...` | `cpu` and `memory` not delegated to the request's cgroup | Add them to its parent's `cgroup.subtree_control`; under systemd, `Delegate=yes`. |
-| `Firecracker exited while booting: ... Cannot load kernel ...` | `--kernel` is not a kernel Firecracker can load | Point it at a `vmlinux`. |
-| `Firecracker exited while booting: ...` naming `/dev/kvm` | No KVM, or `--chroot-base` mounted `nodev` | Load `kvm_intel` or `kvm_amd`; move `--chroot-base`. |
+| `Firecracker exited while booting (exit status: ...): ... Cannot load kernel ...` | `--kernel` is not a kernel Firecracker can load | Point it at a `vmlinux`. |
+| `Firecracker exited while booting (exit status: ...): ...` naming `/dev/kvm` | No KVM, or `--chroot-base` mounted `nodev` | Load `kvm_intel` or `kvm_amd`; move `--chroot-base`. |
+| `Firecracker exited while booting (signal: 9 (SIGKILL)): ...` | Something outside Firecracker killed it: the kernel's OOM killer when Firecracker passed `memory.max`, or another process | Look in the kernel log for an OOM kill in its cgroup and raise `--vmm-overhead`; otherwise find what sends `SIGKILL` on the node. |
 | `... as xfs: No such device (os error 19)` | The guest kernel lacks that filesystem | Build it in. |
 | `... vagabond-init: reading /proc/net/pnp: No such file or directory (os error 2)` | Guest kernel without `CONFIG_IP_PNP` | Build it in. |
 | `... vagabond-init: mounting cgroup2 at /sys/fs/cgroup: ...` | Guest kernel without `CONFIG_CGROUPS` | Build it in. |
