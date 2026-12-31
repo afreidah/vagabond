@@ -203,7 +203,7 @@ func TestKeepAndRestore(t *testing.T) {
 
 	for i := range 2 {
 		dst := t.TempDir()
-		if err := other.Restore(t.Context(), wc, dst, os.Getuid()); err != nil {
+		if err := other.Restore(t.Context(), wc, dst, os.Getuid(), os.Getgid()); err != nil {
 			t.Fatalf("Restore() = %v", err)
 		}
 
@@ -218,7 +218,7 @@ func TestKeepAndRestore(t *testing.T) {
 
 	// The saving node already holds the copy
 	dst := t.TempDir()
-	if err := saver.Restore(t.Context(), wc, dst, os.Getuid()); err != nil || read(t, filepath.Join(dst, "go", "pkg", "mod", "a.txt")) != "a" {
+	if err := saver.Restore(t.Context(), wc, dst, os.Getuid(), os.Getgid()); err != nil || read(t, filepath.Join(dst, "go", "pkg", "mod", "a.txt")) != "a" {
 		t.Errorf("Restore() on the saving node = %v, want the files", err)
 	}
 
@@ -237,7 +237,7 @@ func TestRestoreBringsOnlyItsPaths(t *testing.T) {
 	dst := t.TempDir()
 	wc := &agentrpc.WorkloadCache{Paths: []string{"/a", "/c/d"}, Restored: "k", RestoreUrl: base + "/caches/ci/k"}
 
-	if err := s.Restore(t.Context(), wc, dst, os.Getuid()); err != nil {
+	if err := s.Restore(t.Context(), wc, dst, os.Getuid(), os.Getgid()); err != nil {
 		t.Fatalf("Restore() = %v", err)
 	}
 
@@ -273,7 +273,7 @@ func TestRestoreFailureStartsEmpty(t *testing.T) {
 			dst := t.TempDir()
 			wc := &agentrpc.WorkloadCache{Paths: []string{"/go/pkg/mod"}, RestoreUrl: u}
 
-			if err := s.Restore(t.Context(), wc, dst, os.Getuid()); err != nil {
+			if err := s.Restore(t.Context(), wc, dst, os.Getuid(), os.Getgid()); err != nil {
 				t.Fatalf("Restore() = %v, want the failure only logged", err)
 			}
 
@@ -292,7 +292,7 @@ func TestRestoreCannotMakeDirectories(t *testing.T) {
 
 	wc := &agentrpc.WorkloadCache{Paths: []string{"/go/pkg/mod"}}
 
-	if err := newStore(t, DefaultMaxBytes).Restore(t.Context(), wc, dst, os.Getuid()); err == nil {
+	if err := newStore(t, DefaultMaxBytes).Restore(t.Context(), wc, dst, os.Getuid(), os.Getgid()); err == nil {
 		t.Error("Restore() succeeded, want the directory refused")
 	}
 }

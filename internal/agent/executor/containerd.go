@@ -467,7 +467,8 @@ func (c *Containerd) restore(ctx context.Context, id string, wc *agentrpc.Worklo
 		return nil
 	}
 
-	if err := c.cfg.Caches.Restore(ctx, wc, c.filePath(id, cacheDir), int(rootID(n))); err != nil {
+	root := int(rootID(n))
+	if err := c.cfg.Caches.Restore(ctx, wc, c.filePath(id, cacheDir), root, root); err != nil {
 		return err
 	}
 
