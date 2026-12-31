@@ -12,7 +12,7 @@ use std::fs;
 use std::io;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, chown};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{ExitStatus, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -22,6 +22,7 @@ use nix::unistd::Pid;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::process::Command;
+use tokio::task::JoinHandle;
 
 use crate::config::Config;
 use crate::context;
@@ -50,14 +51,15 @@ const CONFIG_FILE: &str = "/config.json";
 // launch starts the microVM a record describes, its root on root_drive, of
 // filesystem root_fstype: its jail, cgroup and tap, then the jailer, which
 // moves into the cgroup, drops to Firecracker's user and becomes Firecracker,
-// booting at once. It returns Firecracker's process. The jailer's errors and
-// the guest's console go to console.log beside the record.
+// booting at once. It returns Firecracker's process and the task that waits
+// for it, which ends with how Firecracker ended. The jailer's errors and the
+// guest's console go to console.log beside the record.
 pub async fn launch(
     config: Arc<Config>,
     record: &Record,
     root_drive: &Path,
     root_fstype: &str,
-) -> io::Result<Firecracker> {
+) -> io::Result<(Firecracker, JoinHandle<io::Result<ExitStatus>>)> {
     // The jail, a kernel copied across filesystems among it, the cgroup and the
     // console are written on a blocking thread, keeping the runtime's free.
     let (owned, drive, fstype) = (
@@ -100,11 +102,11 @@ pub async fn launch(
     let exited = || io::Error::other("the jailer exited as it started");
     let pid = child.id().ok_or_else(exited)?;
     let firecracker = Firecracker::of(pid as i32).ok_or_else(exited)?;
-    // Waiting here collects Firecracker's exit, so a stopped one is no zombie.
-    tokio::spawn(async move {
-        let _ = child.wait().await;
-    });
-    Ok(firecracker)
+    // The jailer becomes Firecracker, so its status is how Firecracker ended. The
+    // task collects it even once its handle is dropped, so a stopped Firecracker
+    // is no zombie.
+    let ended = tokio::spawn(async move { child.wait().await });
+    Ok((firecracker, ended))
 }
 
 // remove stops a microVM whose Firecracker still runs and deletes what the

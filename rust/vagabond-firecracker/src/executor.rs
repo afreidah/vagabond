@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use std::io;
 use std::os::unix::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::process::ExitStatus;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
@@ -257,7 +258,7 @@ impl Executor {
     ) -> io::Result<GuestClient> {
         let id = &record.execution_id;
         let drive = Path::new(&request.root_drive);
-        let firecracker = vm::launch(
+        let (firecracker, mut ended) = vm::launch(
             Arc::clone(&self.config),
             record,
             drive,
@@ -268,7 +269,10 @@ impl Executor {
         let vsock = vm::vsock_path(&self.config, id);
         let guest = tokio::select! {
             connected = guest::connect(&vsock, BOOT_PATIENCE) => connected?,
-            () = firecracker.exited() => return Err(self.boot_failure(id)),
+            status = &mut ended => {
+                let status = status.map_err(io::Error::other).flatten();
+                return Err(self.boot_failure(id, status));
+            }
         };
         let context = ttrpc::context::with_duration(BOOT_PATIENCE);
         guest
@@ -281,9 +285,10 @@ impl Executor {
     }
 
     // boot_failure is the error for a Firecracker that exited while booting,
-    // carrying the last lines of its console, where the jailer and Firecracker
-    // say why, as the console goes with the execution once it is forgotten.
-    fn boot_failure(&self, id: &str) -> io::Error {
+    // carrying how it ended, its exit code or the signal that killed it, and the
+    // last lines of its console, where the jailer and Firecracker say why, as
+    // the console goes with the execution once it is forgotten.
+    fn boot_failure(&self, id: &str, status: io::Result<ExitStatus>) -> io::Error {
         let console = std::fs::read(vm::console_path(&self.config, id)).unwrap_or_default();
         let console = String::from_utf8_lossy(&console);
         let lines: Vec<&str> = console
@@ -300,7 +305,15 @@ impl Executor {
             Some(line) => line.to_string(),
             None => lines[lines.len().saturating_sub(3)..].join("; "),
         };
-        io::Error::other(format!("Firecracker exited while booting: {said}"))
+
+        // "exit status: 1" or "signal: 9 (SIGKILL)", as the standard library says it.
+        let ended = match status {
+            Ok(status) => status.to_string(),
+            Err(err) => format!("status unknown: {err}"),
+        };
+        io::Error::other(format!(
+            "Firecracker exited while booting ({ended}): {said}"
+        ))
     }
 
     // supervise follows a started workload to its end in a task of its own: its
@@ -754,6 +767,7 @@ mod tests {
     use crate::proto::executor_ttrpc::{ExecutorClient, create_executor};
     use crate::proto::guest::Exit;
     use crate::proto::guest_ttrpc::{Guest, create_guest};
+    use std::os::unix::process::ExitStatusExt;
     use std::sync::atomic::{AtomicBool, Ordering};
     use ttrpc::r#async::{Server, Service};
 
@@ -1346,6 +1360,33 @@ mod tests {
 
         assert_eq!(executor.record(&request.execution_id), None);
         assert!(!dir.path().join(&request.execution_id).exists());
+    }
+
+    // A boot failure says how Firecracker ended, its exit code or the signal
+    // that killed it, beside the last lines of its console.
+    #[test]
+    fn boot_failure_says_how_firecracker_ended() {
+        let dir = tempfile::tempdir().unwrap();
+        let executor = Executor::new(Config::sample(dir.path())).unwrap();
+        let record = executor.admit(&request()).unwrap().unwrap();
+        let id = &record.execution_id;
+        let console = vm::console_path(&executor.config, id);
+        std::fs::write(console, "booting\nCannot load kernel\n").unwrap();
+
+        let cases = [
+            (Ok(ExitStatus::from_raw(1 << 8)), "exit status: 1"),
+            (Ok(ExitStatus::from_raw(9)), "signal: 9 (SIGKILL)"),
+            (
+                Err(io::Error::other("no child")),
+                "status unknown: no child",
+            ),
+        ];
+        for (status, ended) in cases {
+            assert_eq!(
+                executor.boot_failure(id, status).to_string(),
+                format!("Firecracker exited while booting ({ended}): booting; Cannot load kernel"),
+            );
+        }
     }
 
     // A delete that fails keeps the record, so a later Release can try again. A
