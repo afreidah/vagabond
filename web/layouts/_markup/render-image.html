@@ -1,7 +1,8 @@
 {{- /*
   Images, with the relative paths docs/ uses on GitHub, such as
   "assets/pool.svg", resolved against the linking file. docs/assets is served
-  at /images, so those become /images/<name>.
+  at /images, so those become /images/<name>. Each links to itself, opening in
+  a new tab at full size, where the browser zooms it.
 */ -}}
 
 {{- $src := .Destination -}}
@@ -14,6 +15,6 @@
   {{- end -}}
 {{- end -}}
 
-<img src="{{ $src }}" alt="{{ .PlainText }}" loading="lazy" class="vb-doc-image"
-  {{- with .Title }} title="{{ . }}"{{ end }} />
+<a href="{{ $src }}" target="_blank" rel="noopener" class="vb-doc-image-link"><img src="{{ $src }}" alt="{{ .PlainText }}" loading="lazy" class="vb-doc-image"
+  {{- with .Title }} title="{{ . }}"{{ end }} /></a>
 {{- /* No trailing newline, so an image inline with text stays inline. */ -}}

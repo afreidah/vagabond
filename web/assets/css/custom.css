@@ -75,6 +75,11 @@ body {
   margin: 1.5rem 0;
 }
 
+/* A doc image links to itself at full size. */
+.content a.vb-doc-image-link {
+  cursor: zoom-in;
+}
+
 .content table th {
   background-color: var(--vb-surface);
 }

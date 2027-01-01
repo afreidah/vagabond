@@ -4,10 +4,10 @@
 // Author: Alex Freidah
 //
 // Renders the flowchart a page declares in window.vagabondDiagram - its mermaid
-// source and the detail shown for each node - and wires hover tooltips and
-// highlighting of every path through the hovered node. Every colour comes from
-// the --dg-* variables in diagrams.css, so the diagrams follow the site's
-// palette and re-render when the theme toggles.
+// source and the detail shown for each node - and wires hover tooltips,
+// highlighting of every path through the hovered node, and the full screen
+// button. Every colour comes from the --dg-* variables in diagrams.css, so the
+// diagrams follow the site's palette and re-render when the theme toggles.
 // -------------------------------------------------------------------------------
 
 import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11.8.0/dist/mermaid.esm.min.mjs";
@@ -74,9 +74,10 @@ function config() {
     // is drawn, clipping the last line. This CSS is embedded in the svg under
     // its own id, so it outranks the page and applies to both.
     themeCSS: ".label p, .nodeLabel p, .edgeLabel p { margin: 0; line-height: 1.4; }",
-    // Fit to the column, with spacing tight enough that the fit does not
-    // shrink the text.
-    flowchart: { curve: "basis", padding: 10, nodeSpacing: 24, rankSpacing: 36, useMaxWidth: true },
+    // Drawn at its natural size, which full screen shows; on the page the
+    // stylesheet scales it down to fit the frame. The spacing is tight so that
+    // fit shrinks the text as little as it can.
+    flowchart: { curve: "basis", padding: 10, nodeSpacing: 24, rankSpacing: 36, useMaxWidth: false },
   };
 }
 
@@ -207,6 +208,34 @@ function wire(svg, spec) {
       showInfo(spec.info, spec.roles, id);
     });
     node.addEventListener("mouseleave", () => { hoveringNode = false; scheduleHide(); });
+  });
+}
+
+// -------------------------------------------------------------------------
+// FULL SCREEN
+// -------------------------------------------------------------------------
+
+// The figure goes full screen, frame and tooltip together, as only what is
+// inside the full screen element is drawn; there the diagram is at its natural
+// size. The button, or a click on the diagram, enters it, and only where the
+// browser can put an element full screen.
+const figure = document.getElementById("dg-figure");
+const fullscreen = document.getElementById("dg-fullscreen");
+
+if (figure && fullscreen && document.fullscreenEnabled) {
+  fullscreen.hidden = false;
+  figure.classList.add("dg-zoomable");
+  fullscreen.addEventListener("click", () => {
+    if (document.fullscreenElement) document.exitFullscreen();
+    else figure.requestFullscreen();
+  });
+  document.getElementById("dg-diagram").addEventListener("click", () => {
+    if (!document.fullscreenElement) figure.requestFullscreen();
+  });
+
+  // The label follows the state, which Escape also changes.
+  document.addEventListener("fullscreenchange", () => {
+    fullscreen.textContent = document.fullscreenElement ? "Exit full screen" : "Full screen";
   });
 }
 
