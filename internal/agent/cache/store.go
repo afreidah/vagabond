@@ -94,9 +94,10 @@ func New(dir string, maxBytes int64, tel *telemetry.Telemetry) (*Store, error) {
 // -------------------------------------------------------------------------
 
 // Restore fills dst with the cache wc restores, a directory per path at dst
-// and the path, everything owned by uid. A restore that fails is logged and
-// the directories start empty; only failing to make or own them is an error.
-func (s *Store) Restore(ctx context.Context, wc *agentrpc.WorkloadCache, dst string, uid int) error {
+// and the path, everything owned by uid and gid. A restore that fails is
+// logged and the directories start empty; only failing to make or own them is
+// an error.
+func (s *Store) Restore(ctx context.Context, wc *agentrpc.WorkloadCache, dst string, uid, gid int) error {
 	if wc.GetRestoreUrl() != "" {
 		if err := s.restore(ctx, wc, dst); err != nil {
 			s.tel.WarnContext(ctx, "restoring cache failed, the workload starts without it",
@@ -112,16 +113,16 @@ func (s *Store) Restore(ctx context.Context, wc *agentrpc.WorkloadCache, dst str
 		}
 	}
 
-	if err := own(dst, uid); err != nil {
+	if err := own(dst, uid, gid); err != nil {
 		return fmt.Errorf("giving the cache to the workload: %w", err)
 	}
 
 	return nil
 }
 
-// own gives everything under dir to uid, through a root opened on dir, so no
-// link a workload left can lead the walk or a change of owner outside it.
-func own(dir string, uid int) error {
+// own gives everything under dir to uid and gid, through a root opened on dir,
+// so no link a workload left can lead the walk or a change of owner outside it.
+func own(dir string, uid, gid int) error {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return err
@@ -135,7 +136,7 @@ func own(dir string, uid int) error {
 			return err
 		}
 
-		return root.Lchown(path, uid, uid)
+		return root.Lchown(path, uid, gid)
 	})
 }
 
