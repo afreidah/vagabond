@@ -75,7 +75,7 @@ func (e *executions) Submit(ctx context.Context, req *agentrpc.SubmitRequest) (*
 	}
 
 	// Reserved under the lock, so racing submissions cannot share the last room.
-	release, err := e.reserve(ctx, id, agentrpc.Charge(w.GetResources(), exec.info.GetOverhead()))
+	release, err := e.reserve(ctx, id, exec.info.Charge(w.GetResources()))
 	if err != nil {
 		return nil, err
 	}

@@ -28,21 +28,23 @@ import (
 // every workload printed, of which only the part from Start is kept. Pull runs
 // before a submission is held, as an image pull does, and may block or fail
 // it; Started runs once it is held, before Submit returns. It registers as
-// Name, containerd when empty, each workload taking Overhead on top of what it
-// declared. Every workload listens on Host, and the fake serves services when
-// it is set. Caches says it keeps workloads' caches. Down makes it stop
-// answering, as one the agent cannot reach.
+// Name, containerd when empty, each workload taking Overhead and OverheadPerGiB
+// MiB for each GiB of its memory on top of what it declared. Every workload
+// listens on Host, and the fake serves services when it is set. Caches says it
+// keeps workloads' caches. Down makes it stop answering, as one the agent
+// cannot reach.
 type Fake struct {
-	Finish   bool
-	ExitCode int
-	Output   string
-	Start    int64
-	Pull     func(ctx context.Context, id string) error
-	Started  func(id string)
-	Name     string
-	Overhead *agentrpc.Resources
-	Host     string
-	Caches   bool
+	Finish         bool
+	ExitCode       int
+	Output         string
+	Start          int64
+	Pull           func(ctx context.Context, id string) error
+	Started        func(id string)
+	Name           string
+	Overhead       *agentrpc.Resources
+	OverheadPerGiB int64
+	Host           string
+	Caches         bool
 
 	mu        sync.Mutex
 	workloads map[string]*agentrpc.Workload
@@ -67,7 +69,13 @@ func (f *Fake) Info(context.Context) (*agentrpc.NodeExecutor, error) {
 		name = agentrpc.ExecutorContainerd
 	}
 
-	return &agentrpc.NodeExecutor{Name: name, Overhead: f.Overhead, Serves: f.Host != "", Caches: f.Caches}, nil
+	return &agentrpc.NodeExecutor{
+		Name:                 name,
+		Overhead:             f.Overhead,
+		MemoryOverheadPerGib: f.OverheadPerGiB,
+		Serves:               f.Host != "",
+		Caches:               f.Caches,
+	}, nil
 }
 
 // Address is Host for a held workload; any other is executor.ErrUnknown.
@@ -190,7 +198,7 @@ func (f *Fake) Held(context.Context) ([]*agentrpc.Held, error) {
 	for id, w := range f.workloads {
 		held = append(held, &agentrpc.Held{
 			ExecutionId: id,
-			Resources:   agentrpc.Charge(w.GetResources(), f.Overhead),
+			Resources:   (&agentrpc.NodeExecutor{Overhead: f.Overhead, MemoryOverheadPerGib: f.OverheadPerGiB}).Charge(w.GetResources()),
 			Running:     !f.Finish && !f.cancelled[id],
 		})
 	}

@@ -30,8 +30,8 @@ the provider behaves with no nodes connected, are in
 `pool` defaults to the provider's label, so a provider sharing a pool with a
 `containerd` one names it, as here. Its nodes publish `provider.isolation` as
 `vm` and `provider.services` as `true` ([Services](#services)), and each
-workload takes `--vmm-overhead` of memory from a node's room on top of its
-declared size ([Sizing](#sizing)).
+workload takes `--vmm-overhead` and 4 MiB per GiB of its memory from a node's
+room on top of its declared size ([Sizing](#sizing)).
 
 ## vagabond-firecracker
 
@@ -105,7 +105,7 @@ vagabond-firecracker --kernel /usr/share/vagabond-firecracker/vmlinux \
 | `--uid <uid>` | required | User Firecracker runs as inside its jail. Give it to nothing else on the node. |
 | `--gid <gid>` | required | Group Firecracker runs as inside its jail. |
 | `--chroot-base <path>` | `/srv/jailer` | Directory the jailer builds each microVM's jail under. See [Requirements](#requirements) for the filesystem and path length it needs. |
-| `--vmm-overhead <MiB>` | `32` | Memory added to each microVM's declared memory in its cgroup's `memory.max`, for Firecracker itself. |
+| `--vmm-overhead <MiB>` | `32` | Memory added to each microVM's declared memory in its cgroup's `memory.max`, for Firecracker itself. The page tables mapping its memory are added on top ([Sizing](#sizing)). |
 | `--max-log-mib <MiB>` | `16` | How much of each workload's output is kept; see [Output](#output). The agent passes its own `-max-log-mib`. At least `1`. |
 | `--pool <cidr>` | `172.16.0.0/16` | IPv4 range each microVM's `/30` is taken from. A `/16` holds 16384 microVMs. Must not overlap a network the node routes to. |
 | `--uplink <interface>` | required | Host interface microVM traffic leaves through, behind NAT. |
@@ -266,17 +266,25 @@ own, cannot keep the execution running. The exit is still the program's own.
 | Request | MicroVM | cgroup |
 |---|---|---|
 | `resources.cpu`, millicores | `vcpu_count`: whole cores rounded up, then up to an even count above 1, the counts Firecracker accepts | `cpu.max`: `cpu` x 100 per 100000 microsecond period, or `max 100000` for 0 |
-| `resources.memory`, MiB | `mem_size_mib`: the declared memory | `memory.max`: declared memory plus `--vmm-overhead` |
+| `resources.memory`, MiB | `mem_size_mib`: the declared memory | `memory.max`: the microVM's charge, declared memory plus `--vmm-overhead` plus 4 MiB per GiB of declared memory for page tables, rounded up to a whole MiB |
 
 | `cpu` | `memory` | vCPUs | `cpu.max` | `memory.max`, default overhead |
 |---|---|---|---|---|
-| 500 | 256 | 1 | `50000 100000` | 301989888 (288 MiB) |
-| 1000 | 128 | 1 | `100000 100000` | 167772160 (160 MiB) |
-| 1500 | 512 | 2 | `150000 100000` | 570425344 (544 MiB) |
-| 2500 | 1024 | 4 | `250000 100000` | 1107296256 (1056 MiB) |
+| 500 | 256 | 1 | `50000 100000` | 303038464 (289 MiB) |
+| 1000 | 128 | 1 | `100000 100000` | 168820736 (161 MiB) |
+| 1500 | 512 | 2 | `150000 100000` | 572522496 (546 MiB) |
+| 2500 | 1024 | 4 | `250000 100000` | 1111490560 (1060 MiB) |
+| 2000 | 8192 | 2 | `200000 100000` | 8657043456 (8256 MiB) |
 
 A guest sees more vCPUs than it declared whenever its share is not a whole,
 even count; `cpu.max` still holds it to the declared share.
+
+A guest fills its memory with page cache, so a busy microVM's cgroup holds
+all of it, plus the page tables that map it: 8 bytes for each 4 KiB page in
+Firecracker's and 8 in KVM's. `--vmm-overhead` covers Firecracker itself. The
+server reserves the same charge on the node, from the overhead and per-GiB
+figure the daemon reports in `Info`, so a node's room and its microVMs'
+cgroups agree.
 
 ### cgroup
 
@@ -566,8 +574,8 @@ and `make generate` the Go client the agent's firecracker executor uses.
 |---|---|---|
 | `Submit` | `execution_id`, `process` (`args`, `env`, `working_dir`, `uid`, `gid`, `additional_gids`), `resources` (`cpu` millicores, `memory` MiB), `timeout`, `root_drive`, `root_fstype`, `cgroup`, `private_network` | `state`, `provider_id`: the execution ID |
 | `ReadLogs` | `execution_id`, `offset` | `data`, `ended`, and `offset`, where `data` begins |
-| `Held` | empty | `held[]`: every execution held, ended or not, with its declared `resources` plus `--vmm-overhead` of memory, and `running` until its Firecracker has exited |
-| `Info` | empty | `name`, `firecracker`; `overhead`, `--vmm-overhead` as memory, which the agent registers and the server adds to each reservation; and `serves`, always `true` |
+| `Held` | empty | `held[]`: every execution held, ended or not, with its declared `cpu` and its charge of memory ([Sizing](#sizing)), and `running` until its Firecracker has exited |
+| `Info` | empty | `name`, `firecracker`; `overhead`, `--vmm-overhead` as memory, and `memory_overhead_per_gib`, `4`, which the agent registers and the server adds to each reservation; and `serves`, always `true` |
 
 `Status`, `Result`, `Cancel` and `Release` take an `execution_id` and answer
 as the agent's own do ([RPCs](agent.md#rpcs)). `Status` also answers

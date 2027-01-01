@@ -196,15 +196,14 @@ func (p *Provider) LiveCapabilities() (plugin.Capabilities, error) {
 	return out, nil
 }
 
-// member describes one node as admission sees it. MaxResources is the room it
-// has left for one more workload after the executor's overhead, not its size,
-// so a busy node is rejected for a task that would fit it empty, and a full one
-// for any task. It hosts services when its executor's workloads have
-// addresses of their own, and keeps caches when its executor does.
+// member describes one node as admission sees it. MaxResources is the most one
+// more workload can declare in the room the node has left, after the
+// executor's take, not its size, so a busy node is rejected for a task that
+// would fit it empty, and a full one for any task. It hosts services when its
+// executor's workloads have addresses of their own, and keeps caches when its
+// executor does.
 func (p *Provider) member(conn *nodes.Conn) plugin.Member {
-	cpu, memory := p.conns.Free(conn.Node.GetName())
-	overhead := p.overhead(conn)
-	cpu, memory = cpu-overhead.GetCpu(), memory-overhead.GetMemory()
+	cpu, memory := conn.Node.Executor(p.executor).Room(p.conns.Free(conn.Node.GetName()))
 
 	// Workloads share the node's network, so both are reachable, and both executors place rendered files
 	features := plugin.FeatureInternetEgress | plugin.FeaturePrivateNetwork | plugin.FeatureArbitraryImages |
@@ -250,7 +249,7 @@ func (p *Provider) Reserve(ctx context.Context, id execution.ID, task *job.Task)
 
 	size := resourcesOf(plugin.Declared(task).Or(defaultResources))
 
-	if err := p.conns.Reserve(ctx, p.node, id.String(), agentrpc.Charge(size, p.overhead(conn))); err != nil {
+	if err := p.conns.Reserve(ctx, p.node, id.String(), conn.Node.Executor(p.executor).Charge(size)); err != nil {
 		return fmt.Errorf("%w: %w", plugin.ErrNoRoom, err)
 	}
 
@@ -304,10 +303,4 @@ func (p *Provider) submit(
 	}
 
 	return plugin.Submission{ProviderID: sub.GetProviderId(), State: state}, nil
-}
-
-// overhead is what each workload of the provider's executor takes of conn's
-// node beyond what it declared.
-func (p *Provider) overhead(conn *nodes.Conn) *agentrpc.Resources {
-	return conn.Node.Executor(p.executor).GetOverhead()
 }

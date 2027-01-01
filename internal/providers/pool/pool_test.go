@@ -258,11 +258,12 @@ func TestPool_SkipsAnUnavailableExecutor(t *testing.T) {
 }
 
 // A firecracker provider is made of the pool's nodes running firecracker
-// alone. It publishes their isolation and room after the microVM's overhead,
-// charges the overhead when it reserves, and names its executor to the node.
+// alone. It publishes their isolation and room after the microVM's overhead
+// and its share per GiB, charges both when it reserves, and names its executor
+// to the node. 4048 MiB charges 4048 + 32 + 16, the whole node.
 func TestPool_FirecrackerTakesItsNodesAndOverhead(t *testing.T) {
 	h := newHarness(t, nil)
-	vm := &executortest.Fake{Name: TypeFirecracker, Overhead: &agentrpc.Resources{Memory: 32}}
+	vm := &executortest.Fake{Name: TypeFirecracker, Overhead: &agentrpc.Resources{Memory: 32}, OverheadPerGiB: 4}
 
 	h.join(t, "box1", 4096, &executortest.Fake{})
 	h.join(t, "box2", 4096, vm)
@@ -275,22 +276,22 @@ func TestPool_FirecrackerTakesItsNodesAndOverhead(t *testing.T) {
 	}
 
 	member := &caps.Members[0].Capabilities
-	if *member.MaxResources.Memory != 4064 || member.Isolation != plugin.IsolationVM {
-		t.Errorf("member = %+v, want 4064 MiB of room and vm isolation", member)
+	if *member.MaxResources.Memory != 4048 || member.Isolation != plugin.IsolationVM {
+		t.Errorf("member = %+v, want 4048 MiB of room and vm isolation", member)
 	}
 
 	id := testkit.NewID(t)
 	on := micro.Target("box2")
 
-	if err := on.(plugin.Reserver).Reserve(t.Context(), id, task(t, 4064)); err != nil {
+	if err := on.(plugin.Reserver).Reserve(t.Context(), id, task(t, 4048)); err != nil {
 		t.Fatalf("Reserve() = %v", err)
 	}
 
 	if _, memory := h.conns.Free("box2"); memory != 0 {
-		t.Errorf("free after reserving 4064 MiB with 32 overhead = %d MiB, want 0", memory)
+		t.Errorf("free after reserving 4048 MiB with its overhead = %d MiB, want 0", memory)
 	}
 
-	if _, err := on.Submit(t.Context(), id, task(t, 4064)); err != nil {
+	if _, err := on.Submit(t.Context(), id, task(t, 4048)); err != nil {
 		t.Fatalf("Submit() = %v", err)
 	}
 

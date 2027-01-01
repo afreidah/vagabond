@@ -656,7 +656,7 @@ Each node is one member of the provider, with its own capability snapshot:
 | `provider.drivers` | `container` |
 | `provider.architecture` | The agent binary's `GOARCH`, e.g. `amd64`, `arm64` |
 | `provider.max_cpu` | Room left after the executor's overhead, millicores; `0` when full |
-| `provider.max_memory` | Room left after the executor's overhead, MiB; `0` when full |
+| `provider.max_memory` | The most one more workload can declare in the room left, after the executor's overhead, MiB; `0` when full |
 | `provider.internet` | `true` |
 | `provider.private_network` | `true`; a workload reaches the node's private networks only when its task sets `network.private` |
 | `provider.arbitrary_images` | `true` |
@@ -711,7 +711,8 @@ Dispatch takes the candidates in rank order. For a node:
    sized from the task's `resources` with **1000 millicores** for an unset or
    zero `cpu` and **1024 MiB** for an unset or zero `memory`, plus the
    overhead the node registered for the provider's executor: none for
-   containerd, `--vmm-overhead` of memory for a microVM. A node with too
+   containerd; for a microVM, `--vmm-overhead` of memory and 4 MiB per GiB of
+   its memory for page tables, rounded up. A node with too
    little room left, or no longer connected, is refused: the quota is given
    back, nothing is recorded, no attempt is spent, and dispatch goes on to the
    next candidate, another node or another provider.

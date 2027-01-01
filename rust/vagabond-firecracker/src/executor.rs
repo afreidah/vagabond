@@ -612,11 +612,11 @@ impl ExecutorService for Executor {
     // held lists every execution the executor holds, with what it takes of the
     // node and whether it still does.
     async fn held(&self, _ctx: &TtrpcContext, _: Empty) -> ttrpc::Result<HeldList> {
-        let overhead = self.overhead();
+        let overhead = self.config.vmm_overhead;
         let records = self.records.lock().expect("records lock poisoned");
         let held = records
             .values()
-            .map(|record| record.held(&overhead))
+            .map(|record| record.held(overhead))
             .collect();
         Ok(HeldList {
             held,
@@ -625,12 +625,18 @@ impl ExecutorService for Executor {
     }
 
     // info is the executor as the agent registers it: its name, what each
-    // microVM takes beyond what its workload declared, and that it serves, each
-    // microVM having an address of its own.
+    // microVM takes beyond what its workload declared, the memory for
+    // Firecracker itself and per GiB for page tables, as its cgroup allows, and
+    // that it serves, each microVM having an address of its own.
     async fn info(&self, _ctx: &TtrpcContext, _: Empty) -> ttrpc::Result<NodeExecutor> {
+        let overhead = Resources {
+            memory: self.config.vmm_overhead as i64,
+            ..Default::default()
+        };
         Ok(NodeExecutor {
             name: NAME.to_string(),
-            overhead: MessageField::some(self.overhead()),
+            overhead: MessageField::some(overhead),
+            memory_overhead_per_gib: vm::PAGE_TABLES_MIB_PER_GIB,
             serves: true,
             ..Default::default()
         })
@@ -638,15 +644,6 @@ impl ExecutorService for Executor {
 }
 
 impl Executor {
-    // overhead is what each microVM takes of the node beyond what its workload
-    // declared: the memory its cgroup allows Firecracker itself.
-    fn overhead(&self) -> Resources {
-        Resources {
-            memory: self.config.vmm_overhead as i64,
-            ..Default::default()
-        }
-    }
-
     // max_log is how many bytes of each workload's output are kept, the front
     // of a longer log dropped.
     fn max_log(&self) -> u64 {
@@ -902,7 +899,8 @@ mod tests {
     }
 
     // Info names the executor as workloads do, with the memory each microVM's
-    // cgroup allows Firecracker beyond its workload, and says it serves.
+    // cgroup allows Firecracker beyond its workload and per GiB for page
+    // tables, and says it serves.
     #[tokio::test]
     async fn info_names_the_executor_and_its_overhead() {
         let dir = tempfile::tempdir().unwrap();
@@ -917,6 +915,7 @@ mod tests {
         assert_eq!(info.name, NAME);
         assert_eq!(info.overhead.memory, 32);
         assert_eq!(info.overhead.cpu, 0);
+        assert_eq!(info.memory_overhead_per_gib, 4);
         assert!(info.serves);
     }
 

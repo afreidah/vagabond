@@ -55,13 +55,26 @@ func Free(capacity *Resources, held []*Held, pending map[string]*Resources) (cpu
 	return cpu, memory
 }
 
-// Charge is what a workload takes of a node: what it declared, and its
-// executor's overhead on top.
-func Charge(declared, overhead *Resources) *Resources {
+// Charge is what a workload takes of a node: what it declared, and on top the
+// executor's overhead and its share per GiB of the declared memory, rounded up.
+// A nil executor takes nothing on top.
+func (e *NodeExecutor) Charge(declared *Resources) *Resources {
+	memory := declared.GetMemory()
+	perGiB := (memory*e.GetMemoryOverheadPerGib() + 1023) / 1024
+
 	return &Resources{
-		Cpu:    declared.GetCpu() + overhead.GetCpu(),
-		Memory: declared.GetMemory() + overhead.GetMemory(),
+		Cpu:    declared.GetCpu() + e.GetOverhead().GetCpu(),
+		Memory: memory + e.GetOverhead().GetMemory() + perGiB,
 	}
+}
+
+// Room is the most a workload can declare and still fit in cpu and memory once
+// Charge adds the executor's take. A size that fits its memory to the MiB is
+// the largest, since its charge rounds up to no more than memory.
+func (e *NodeExecutor) Room(cpu, memory int64) (int64, int64) {
+	memory -= e.GetOverhead().GetMemory()
+
+	return cpu - e.GetOverhead().GetCpu(), memory * 1024 / (1024 + e.GetMemoryOverheadPerGib())
 }
 
 // Executor is the node's executor called name, nil when it runs none by that

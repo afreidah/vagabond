@@ -321,7 +321,8 @@ provider "homelab" {
   `containerd` and a `firecracker` provider on one pool share each node's
   room. The second sets `pool`, since it defaults to the label.
 - A `firecracker` provider charges each workload Firecracker's overhead too,
-  the `--vmm-overhead` each node registers, and publishes
+  the `--vmm-overhead` and 4 MiB per GiB of memory each node registers, and
+  publishes
   `provider.isolation = "vm"`; a `containerd` one publishes `"container"`.
 - An agent joining a pool no provider draws on connects, but nothing
   schedules onto it.
