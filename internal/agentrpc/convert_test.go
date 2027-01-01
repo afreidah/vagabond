@@ -3,7 +3,8 @@
 //
 // Author: Alex Freidah
 //
-// A workload's charge on a node, a node's executor found by name, and a status
+// A workload's charge on a node and the room left for one, a node's executor
+// found by name, and a status
 // whose state internal/execution does not name refused on the way in.
 // -------------------------------------------------------------------------------
 
@@ -16,17 +17,54 @@ import (
 	"github.com/afreidah/vagabond/internal/execution"
 )
 
-// A workload takes what it declared, plus its executor's overhead when it has
-// one.
+// A workload takes what it declared, plus its executor's overhead and its share
+// per GiB of the declared memory, rounded up.
 func TestCharge(t *testing.T) {
-	declared := &Resources{Cpu: 1000, Memory: 512}
+	microVM := &NodeExecutor{Overhead: &Resources{Memory: 32}, MemoryOverheadPerGib: 4}
 
-	if got := Charge(declared, nil); got.GetCpu() != 1000 || got.GetMemory() != 512 {
-		t.Errorf("Charge() with no overhead = %+v, want what was declared", got)
+	tests := []struct {
+		name     string
+		exec     *NodeExecutor
+		declared *Resources
+		cpu, mem int64
+	}{
+		{"no executor", nil, &Resources{Cpu: 1000, Memory: 512}, 1000, 512},
+		{"overhead only", &NodeExecutor{Overhead: &Resources{Cpu: 50, Memory: 32}}, &Resources{Cpu: 1000, Memory: 512}, 1050, 544},
+		{"whole GiBs", microVM, &Resources{Cpu: 2000, Memory: 8192}, 2000, 8256},
+		{"part of a GiB rounds up", microVM, &Resources{Memory: 64}, 0, 97},
 	}
 
-	if got := Charge(declared, &Resources{Memory: 32}); got.GetCpu() != 1000 || got.GetMemory() != 544 {
-		t.Errorf("Charge() with 32 MiB overhead = %+v, want 1000 and 544", got)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.exec.Charge(tt.declared); got.GetCpu() != tt.cpu || got.GetMemory() != tt.mem {
+				t.Errorf("Charge() = %+v, want %d and %d", got, tt.cpu, tt.mem)
+			}
+		})
+	}
+}
+
+// Room is the largest size whose charge fits: it fits, and a MiB more does
+// not.
+func TestRoom(t *testing.T) {
+	exec := &NodeExecutor{Overhead: &Resources{Cpu: 50, Memory: 32}, MemoryOverheadPerGib: 4}
+
+	for free := int64(33); free <= 20_000; free++ {
+		cpu, mem := exec.Room(1000, free)
+		if cpu != 950 {
+			t.Fatalf("Room(1000, %d) cpu = %d, want 950", free, cpu)
+		}
+
+		if got := exec.Charge(&Resources{Memory: mem}).GetMemory(); got > free {
+			t.Fatalf("Room(_, %d) = %d, which charges %d", free, mem, got)
+		}
+
+		if got := exec.Charge(&Resources{Memory: mem + 1}).GetMemory(); got <= free {
+			t.Fatalf("Room(_, %d) = %d, but %d MiB also fits at %d", free, mem, mem+1, got)
+		}
+	}
+
+	if cpu, mem := (*NodeExecutor)(nil).Room(1000, 512); cpu != 1000 || mem != 512 {
+		t.Errorf("Room() with no executor = %d, %d, want 1000, 512", cpu, mem)
 	}
 }
 

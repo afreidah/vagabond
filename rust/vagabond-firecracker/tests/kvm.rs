@@ -639,8 +639,8 @@ async fn a_restarted_daemon_takes_back_its_microvms() {
 }
 
 // A microVM's memory counts against the cgroup it was given: Firecracker runs in
-// a cgroup under it capped at the declared memory and the VMM's allowance, and
-// what the guest fills is charged there.
+// a cgroup under it capped at the declared memory, the VMM's overhead and 1 MiB
+// of page tables for 128 MiB, and what the guest fills is charged there.
 #[tokio::test]
 #[ignore = "boots microVMs, which needs root and /dev/kvm; run make firecracker-test"]
 async fn memory_counts_against_the_cgroup() {
@@ -659,7 +659,7 @@ async fn memory_counts_against_the_cgroup() {
     let leaf = Path::new("/sys/fs/cgroup").join(&record.cgroup);
 
     let max = std::fs::read_to_string(leaf.join("memory.max")).unwrap();
-    assert_eq!(max.trim(), ((128 + 32) << 20).to_string());
+    assert_eq!(max.trim(), ((128 + 32 + 1) << 20).to_string());
     let pid = record.firecracker.expect("the microVM was launched").pid;
     // The cgroup v2 line is the one numbered 0, beside any v1 hierarchy's.
     let membership = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).unwrap();

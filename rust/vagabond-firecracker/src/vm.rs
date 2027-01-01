@@ -39,6 +39,11 @@ const CPU_PERIOD: i64 = 100_000;
 // STOP_WAIT is how long remove waits for a killed Firecracker to exit.
 const STOP_WAIT: Duration = Duration::from_secs(10);
 
+// PAGE_TABLES_MIB_PER_GIB is the memory the page tables mapping a GiB of guest
+// take in the microVM's cgroup: 8 bytes for each 4 KiB page in Firecracker's
+// and 8 in KVM's, 2 MiB a GiB each.
+pub const PAGE_TABLES_MIB_PER_GIB: i64 = 4;
+
 // Paths inside the jail, which Firecracker sees as its root: the kernel, the
 // initramfs, the image's drive, the socket the guest's vsock is reached on, and
 // the configuration Firecracker boots from.
@@ -306,7 +311,8 @@ pub fn leaf_cgroup(parent: &str, execution_id: &str) -> String {
 }
 
 // create_cgroup makes a microVM's cgroup and holds it to what the microVM
-// declared: its memory with Firecracker's allowance, and its share of CPU.
+// declared: its memory with Firecracker's overhead and page tables, and its
+// share of CPU.
 fn create_cgroup(config: &Config, record: &Record) -> io::Result<()> {
     let dir = Path::new(CGROUP_ROOT).join(&record.cgroup);
     fs::create_dir(&dir).map_err(context(format!("creating the cgroup {}", dir.display())))?;
@@ -345,10 +351,17 @@ fn cpu_max(millicores: i64) -> String {
     format!("{} {CPU_PERIOD}", millicores * CPU_PERIOD / 1000)
 }
 
-// memory_max is the cgroup's memory.max in bytes: the microVM's memory and the
-// allowance for Firecracker itself, both in MiB.
+// charge is what a microVM of memory MiB takes of the node, in MiB: its memory,
+// the overhead for Firecracker itself, and the page tables mapping its memory,
+// rounded up.
+pub fn charge(memory: i64, overhead: u64) -> i64 {
+    let page_tables = (memory * PAGE_TABLES_MIB_PER_GIB + 1023) / 1024;
+    memory + overhead as i64 + page_tables
+}
+
+// memory_max is the cgroup's memory.max in bytes: the microVM's charge.
 fn memory_max(memory: i64, overhead: u64) -> String {
-    ((memory as u64 + overhead) * 1024 * 1024).to_string()
+    (charge(memory, overhead) * 1024 * 1024).to_string()
 }
 
 #[cfg(test)]
@@ -488,9 +501,12 @@ mod tests {
         assert_eq!(cpu_max(0), "max 100000");
     }
 
-    // memory.max is the microVM's memory and Firecracker's allowance in bytes.
+    // A microVM's charge is its memory, Firecracker's overhead, and 4 MiB a GiB
+    // for page tables, part of a MiB rounded up; memory.max is it in bytes.
     #[test]
-    fn memory_max_adds_the_allowance() {
-        assert_eq!(memory_max(512, 32), (544 * 1024 * 1024).to_string());
+    fn charge_adds_the_overhead_and_page_tables() {
+        assert_eq!(charge(8192, 32), 8256);
+        assert_eq!(charge(64, 32), 97);
+        assert_eq!(memory_max(512, 32), (546 * 1024 * 1024).to_string());
     }
 }

@@ -61,9 +61,10 @@ func (m *meanwhile) Held(ctx context.Context) ([]*agentrpc.Held, error) {
 }
 
 // firecracker is a fake registering as the firecracker executor, each of its
-// workloads taking 32 MiB beyond what it declared.
+// workloads taking 32 MiB and 4 MiB a GiB of its memory beyond what it
+// declared.
 func firecracker() *executortest.Fake {
-	return &executortest.Fake{Name: agentrpc.ExecutorFirecracker, Overhead: &agentrpc.Resources{Memory: 32}}
+	return &executortest.Fake{Name: agentrpc.ExecutorFirecracker, Overhead: &agentrpc.Resources{Memory: 32}, OverheadPerGiB: 4}
 }
 
 // on is a submission of a 1-core workload of memory MiB to the named executor.
@@ -142,17 +143,18 @@ func TestSubmit_AnswersWithCodesOfItsOwn(t *testing.T) {
 	}
 }
 
-// A workload is charged its executor's overhead, held or reserved, so one that
-// fits only by what it declared is refused.
+// A workload is charged its executor's overhead and share per GiB, held or
+// reserved, so one that fits only without them is refused. 988 MiB charges
+// 988 + 32 + 4, the whole node; 989 charges a MiB more.
 func TestSubmit_ChargesTheExecutorsOverhead(t *testing.T) {
 	ep := newTestEndpoint(t, 4000, 1024, firecracker())
 
-	if _, err := ep.Submit(t.Context(), on("too-big", agentrpc.ExecutorFirecracker, 1000)); codeOf(err) != codes.ResourceExhausted {
-		t.Errorf("Submit() of 1000 MiB with 32 overhead on 1024 = %v, want ResourceExhausted", err)
+	if _, err := ep.Submit(t.Context(), on("too-big", agentrpc.ExecutorFirecracker, 989)); codeOf(err) != codes.ResourceExhausted {
+		t.Errorf("Submit() of 989 MiB on 1024 = %v, want ResourceExhausted", err)
 	}
 
-	if _, err := ep.Submit(t.Context(), on("fits", agentrpc.ExecutorFirecracker, 992)); err != nil {
-		t.Errorf("Submit() of 992 MiB with 32 overhead on 1024 = %v, want it to fit", err)
+	if _, err := ep.Submit(t.Context(), on("fits", agentrpc.ExecutorFirecracker, 988)); err != nil {
+		t.Errorf("Submit() of 988 MiB on 1024 = %v, want it to fit", err)
 	}
 }
 

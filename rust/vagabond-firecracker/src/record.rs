@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use crate::context;
 use crate::network::Slot;
 use crate::proto::agent::{ExecutionResult, ExecutionStatus, Held, Resources};
-use crate::vm::Firecracker;
+use crate::vm::{self, Firecracker};
 
 // Record is one microVM: what the agent asked for, what the daemon gave it, and
 // how its workload went.
@@ -140,14 +140,14 @@ impl Record {
         }
     }
 
-    // held is the execution as Held lists it: what it takes of the node, what
-    // it declared and each microVM's overhead, and whether it still does, as an
-    // accepted one is about to, and an ended one does until its Firecracker has
-    // exited.
-    pub fn held(&self, overhead: &Resources) -> Held {
+    // held is the execution as Held lists it: what it takes of the node, its
+    // CPU and its microVM's charge of memory with overhead MiB for Firecracker,
+    // and whether it still does, as an accepted one is about to, and an ended
+    // one does until its Firecracker has exited.
+    pub fn held(&self, overhead: u64) -> Held {
         let resources = Resources {
-            cpu: self.cpu + overhead.cpu,
-            memory: self.memory + overhead.memory,
+            cpu: self.cpu,
+            memory: vm::charge(self.memory, overhead),
             ..Default::default()
         };
         let firecracker = self.firecracker.as_ref().is_some_and(Firecracker::running);
@@ -239,7 +239,7 @@ mod tests {
     // what it declared and that it no longer runs.
     #[test]
     fn a_finished_execution_reports_how_it_went() {
-        assert!(Record::sample().held(&Resources::default()).running);
+        assert!(Record::sample().held(0).running);
 
         let mut record = Record::sample();
         let started = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
@@ -257,25 +257,22 @@ mod tests {
         assert_eq!(result.exit_code, Some(3));
         assert_eq!(result.duration.seconds, 90);
 
-        let held = record.held(&Resources::default());
-        assert_eq!((held.resources.cpu, held.resources.memory), (1000, 512));
+        let held = record.held(0);
+        assert_eq!((held.resources.cpu, held.resources.memory), (1000, 514));
         assert!(!held.running);
     }
 
-    // Held charges each microVM its overhead, and an ended one until its
-    // Firecracker has exited, as its memory is the cgroup's until then.
+    // Held charges each microVM as its cgroup does, overhead and page tables
+    // included, and an ended one until its Firecracker has exited, as its memory
+    // is the cgroup's until then.
     #[test]
     fn held_counts_the_overhead_until_firecracker_exits() {
-        let overhead = Resources {
-            memory: 32,
-            ..Default::default()
-        };
         let mut record = Record::sample();
         record.ended = Some(SystemTime::now());
         record.firecracker = Firecracker::of(std::process::id() as i32);
 
-        let held = record.held(&overhead);
-        assert_eq!((held.resources.cpu, held.resources.memory), (1000, 544));
+        let held = record.held(32);
+        assert_eq!((held.resources.cpu, held.resources.memory), (1000, 546));
         assert!(held.running);
     }
 

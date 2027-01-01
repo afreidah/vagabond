@@ -109,7 +109,7 @@ window.vagabondDiagram = {
     CGROUP: {
       title: 'The cgroup',
       badge: 'process', badgeText: 'limits',
-      body: '<p><code>&lt;cgroup&gt;/&lt;execution-id&gt;</code> under the agent&rsquo;s cgroup. <code>cpu.max</code> holds it to its declared millicores; <code>memory.max</code> is its declared memory plus <code>--vmm-overhead</code>, 32 MiB by default, for Firecracker itself. That sum is what <code>Held</code> reports and the server reserves.</p><p><a href="../../docs/firecracker/#sizing">Sizing &rarr;</a></p>'
+      body: '<p><code>&lt;cgroup&gt;/&lt;execution-id&gt;</code> under the agent&rsquo;s cgroup. <code>cpu.max</code> holds it to its declared millicores; <code>memory.max</code> is its declared memory plus <code>--vmm-overhead</code>, 32 MiB by default, for Firecracker itself, and 4 MiB per GiB of its memory for page tables. That sum is what <code>Held</code> reports and the server reserves.</p><p><a href="../../docs/firecracker/#sizing">Sizing &rarr;</a></p>'
     },
     TAP: {
       title: 'Tap and Its /30',
