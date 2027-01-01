@@ -4,8 +4,8 @@
  * Author: Alex Freidah
  *
  * Presentation for the pages under diagrams/. Every page renders into
- * #dg-diagram and shows details in #dg-tooltip, so styling both here reaches
- * all of them. Every colour the diagram script uses is a --dg-* variable here,
+ * #dg-diagram and shows details in #dg-tooltip, both inside #dg-figure with
+ * its full screen button, so styling them here reaches all of them. Every colour the diagram script uses is a --dg-* variable here,
  * built on the site palette in custom.css, so the diagrams follow the light
  * and dark themes.
  * ------------------------------------------------------------------------------- */
@@ -62,11 +62,36 @@
 .dg-reject { background: var(--dg-reject-fill); border-color: var(--dg-reject-stroke); }
 .dg-background { background: var(--dg-background-fill); border-color: var(--dg-background-stroke); }
 
-/* The frame matches the site's code blocks, and the diagram is scaled to fit
-   it. */
-#dg-diagram {
+/* The figure holds the frame, the tooltip and the full screen button, which
+   sits in the frame's top corner. */
+#dg-figure {
+  position: relative;
   margin: 2rem 0;
-  padding: 1.5rem 1rem;
+}
+
+#dg-fullscreen {
+  position: absolute;
+  top: 0.5rem;
+  right: 0.5rem;
+  z-index: 1;
+  padding: 0.15rem 0.55rem;
+  font-size: 0.75rem;
+  color: var(--vb-muted);
+  background-color: var(--vb-bg);
+  border: 1px solid var(--vb-border);
+  border-radius: 0.4rem;
+  cursor: pointer;
+}
+
+#dg-fullscreen:hover {
+  color: var(--vb-link);
+  border-color: var(--vb-link);
+}
+
+/* The frame matches the site's code blocks, with room at the top for the
+   button, and the diagram is scaled down to fit it. */
+#dg-diagram {
+  padding: 2.25rem 1rem 1.5rem;
   background-color: var(--vb-surface);
   border: 1px solid var(--vb-border);
   border-radius: 0.75rem;
@@ -74,8 +99,34 @@
 
 #dg-diagram svg {
   display: block;
+  max-width: 100%;
   height: auto;
   margin: 0 auto;
+}
+
+/* A click on the diagram zooms it, where the browser can go full screen. */
+#dg-figure.dg-zoomable:not(:fullscreen) #dg-diagram,
+#dg-figure.dg-zoomable:not(:fullscreen) #dg-diagram .node {
+  cursor: zoom-in;
+}
+
+/* Full screen, the frame fills the screen and the diagram is at its natural
+   size, scrolling where it is larger than the screen. */
+#dg-figure:fullscreen {
+  display: flex;
+  background-color: var(--vb-bg);
+}
+
+#dg-figure:fullscreen #dg-diagram {
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+  border: none;
+  border-radius: 0;
+}
+
+#dg-figure:fullscreen #dg-diagram svg {
+  max-width: none;
 }
 
 #dg-diagram .node rect {

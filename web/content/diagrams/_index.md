@@ -9,6 +9,8 @@ cascade:
 Interactive diagrams of Vagabond's internals. **Hover over any component** for
 what it does and which package owns it. A component that another diagram covers
 in detail links to it, and its panel stays in place so the link can be clicked.
+**Click a diagram**, or **Full screen** in its top corner, to see it full size
+across the whole screen.
 
 {{< cards >}}
   {{< card link="architecture/" title="System Architecture" icon="cube" subtitle="The CLI, the server's internals, the store, providers and agent nodes." >}}
