@@ -108,6 +108,9 @@ does not use or require Nomad.
 - Server: HTTP API over the same operations, optionally over TLS with client
   certificates and API tokens. Dispatches are leased; a server resumes ones a dead process
   left running.
+- Audit log: one line for every request that changes something and every
+  request refused, naming the caller and what it acted on, written at every
+  log level.
 - Store outages: new work is refused with 503, running work finishes, and what
   the outage lost is repaired when the store returns. `GET /v1/health` reports
   it.
@@ -328,13 +331,13 @@ Not implemented yet. Tracked in [issues](https://github.com/afreidah/vagabond/is
   long-running jobs that checkpoint before a run limit or an exhausted pool
   and resume on the next provider, with checkpoint and restore on agent nodes
   for jobs that have no checkpoint code of their own.
-- Jobs: dispatch payloads, artifacts, build caches, checking out a task's
-  source, variables, and an identity a task can present to a cloud.
+- Jobs: artifacts, checking out a task's source, variables, and exec into a
+  running execution.
 - CI: commit statuses and push webhooks.
 - Own nodes: Firecracker on arm64.
-- Server: degraded mode that keeps dispatching through a store outage, an
-  audit log, an image policy, and redacting secrets from task output.
-- Operations: blocking queries, backpressure limits, and version gating for
+- Server: degraded mode that keeps dispatching through a store outage, and an
+  image policy.
+- Operations: blocking queries, robustness tests, and version gating for
   rolling upgrades.
 - Interfaces: a web interface and a read-only terminal UI.
 - Providers: a `worker` plugin.

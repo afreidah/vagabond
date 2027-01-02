@@ -226,7 +226,7 @@ func (s *Server) disableNode(r *http.Request) (any, error) {
 			return err
 		}
 
-		s.tel.InfoContext(ctx, "node disabled", "node", ref.Name, "by", d.By)
+		s.tel.InfoContext(ctx, "node disabled", "node", ref.Name)
 
 		return nil
 	})
@@ -240,7 +240,7 @@ func (s *Server) enableNode(r *http.Request) (any, error) {
 			return err
 		}
 
-		s.tel.InfoContext(ctx, "node enabled", "node", ref.Name, "by", caller(r))
+		s.tel.InfoContext(ctx, "node enabled", "node", ref.Name)
 
 		return nil
 	})
@@ -263,7 +263,7 @@ func (s *Server) drainNode(r *http.Request) (any, error) {
 			return err
 		}
 
-		s.tel.InfoContext(ctx, "node drained", "node", ref.Name, "by", d.By, "deadline", d.Deadline)
+		s.tel.InfoContext(ctx, "node drained", "node", ref.Name, "deadline", d.Deadline)
 
 		return nil
 	})

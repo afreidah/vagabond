@@ -97,11 +97,16 @@ func invalidJob(diags hcl.Diagnostics) error {
 	return &statusError{status: http.StatusBadRequest, body: body}
 }
 
-// fail answers err with its status and body. Anything unrecognised is a 500
-// and is logged, since it is the server's fault rather than the request's. A
-// refused 503 carries Retry-After; one from a store outage does not, since the
-// request may have half run.
+// fail answers err with its status and body, keeping its message on the call
+// for the audit log. Anything unrecognised is a 500 and is logged, since it is
+// the server's fault rather than the request's. A refused 503 carries
+// Retry-After; one from a store outage does not, since the request may have
+// half run.
 func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
+	if c := callOf(r); c != nil {
+		c.err = err.Error()
+	}
+
 	if known, ok := errors.AsType[*statusError](err); ok {
 		if known.status == http.StatusServiceUnavailable {
 			w.Header().Set("Retry-After", retryAfter)
@@ -134,7 +139,7 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 // -------------------------------------------------------------------------
 
 // wrap turns a handler into an http.HandlerFunc: a bounded body in, JSON out,
-// 200 on success.
+// 200 on success, with the answer kept on the call for the audit log.
 func (s *Server) wrap(h handler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		r.Body = http.MaxBytesReader(w, r.Body, maxBody)
@@ -144,6 +149,10 @@ func (s *Server) wrap(h handler) http.HandlerFunc {
 			s.fail(w, r, err)
 
 			return
+		}
+
+		if c := callOf(r); c != nil {
+			c.answer = out
 		}
 
 		write(w, http.StatusOK, out)
@@ -270,10 +279,13 @@ func (s *Server) observeRequests(next http.Handler) http.Handler {
 
 // namespace resolves the namespace for j from ?namespace=, and refuses with a
 // 403 a token without the route's access there. A nil j is a request naming a
-// registered job, which lives where it was registered.
+// registered job, which lives where it was registered; any other is a job its
+// body carried, whose name the call keeps for the audit log.
 func (s *Server) namespace(r *http.Request, j *job.Job) (string, error) {
 	if j == nil {
 		j = &job.Job{}
+	} else if c := callOf(r); c != nil {
+		c.job = j.Name
 	}
 
 	ns, err := jobs.Namespace(r.URL.Query().Get("namespace"), j, s.registry.HasNamespace)

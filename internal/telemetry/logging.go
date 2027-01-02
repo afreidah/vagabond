@@ -24,11 +24,15 @@ import (
 // LOGGER
 // -------------------------------------------------------------------------
 
+// LevelAudit is the level audit lines are written at. It is above error, so
+// every -log-level writes them, and they print as AUDIT.
+const LevelAudit = slog.LevelError + 4
+
 // NewLogger builds the logger o describes, writing to w. Every line carries
 // the fields its context holds and the span it was logged under, and a
 // duration prints as text, such as "1.5s", in JSON as well.
 func NewLogger(w io.Writer, o Options) *slog.Logger {
-	opts := &slog.HandlerOptions{Level: o.Level, ReplaceAttr: durationText}
+	opts := &slog.HandlerOptions{Level: o.Level, ReplaceAttr: replaceAttr}
 
 	var h slog.Handler = slog.NewTextHandler(w, opts)
 	if o.JSON {
@@ -38,11 +42,15 @@ func NewLogger(w io.Writer, o Options) *slog.Logger {
 	return slog.New(contextHandler{h})
 }
 
-// durationText writes a duration as its String form, which the JSON handler
-// would otherwise write as a count of nanoseconds.
-func durationText(_ []string, a slog.Attr) slog.Attr {
-	if a.Value.Kind() == slog.KindDuration {
+// replaceAttr writes a duration as its String form, which the JSON handler
+// would otherwise write as a count of nanoseconds, and LevelAudit as AUDIT in
+// place of slog's ERROR+4.
+func replaceAttr(_ []string, a slog.Attr) slog.Attr {
+	switch {
+	case a.Value.Kind() == slog.KindDuration:
 		a.Value = slog.StringValue(a.Value.Duration().String())
+	case a.Key == slog.LevelKey && a.Value.Any() == LevelAudit:
+		a.Value = slog.StringValue("AUDIT")
 	}
 
 	return a

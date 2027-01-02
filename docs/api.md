@@ -1682,6 +1682,9 @@ The namespace checked:
   guess. No secret is logged; the token's name is.
 - With client certificates as well ([TLS](#tls)), a request needs both. The
   certificate is checked first, and the token decides what the request may do.
+- Every request to a write or management route, and every 401 and 403 on any
+  route, is written to the server's [audit log](logging.md#audit-log) with
+  the token's name.
 
 ## TLS
 

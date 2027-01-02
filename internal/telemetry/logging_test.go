@@ -70,6 +70,27 @@ func TestNewLogger_TextAtLevel(t *testing.T) {
 	}
 }
 
+// An audit line is written at every level, even error, as AUDIT in both
+// formats.
+func TestNewLogger_AuditAtEveryLevel(t *testing.T) {
+	t.Parallel()
+
+	for _, asJSON := range []bool{false, true} {
+		var buf bytes.Buffer
+
+		NewLogger(&buf, Options{Level: slog.LevelError, JSON: asJSON}).Log(t.Context(), LevelAudit, "audit")
+
+		want := `level=AUDIT msg=audit`
+		if asJSON {
+			want = `"level":"AUDIT","msg":"audit"`
+		}
+
+		if got := buf.String(); !strings.Contains(got, want) {
+			t.Errorf("logged %q, want %q", got, want)
+		}
+	}
+}
+
 // Fields added to the logger come before the context's, and a group the
 // logger opens holds the context's fields too.
 func TestNewLogger_AttrsAndGroups(t *testing.T) {

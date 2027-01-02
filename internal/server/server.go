@@ -164,6 +164,7 @@ type Server struct {
 	claimEvery  time.Duration // how often lapsed leases are claimed
 	tel         *telemetry.Telemetry
 	rootTel     *telemetry.Telemetry // unnamed, for the packages the server starts to name their own
+	auditor     *telemetry.Telemetry // writes the audit log, under component=audit
 	now         func() time.Time
 	tiers       job.TierMode // the deployment's tier mode; empty is the default
 
@@ -299,6 +300,7 @@ func New(reg serverRegistry, ledger serverLedger, stores *Stores, tel *telemetry
 		claimEvery:  claimInterval,
 		tel:         tel.Named("server"),
 		rootTel:     tel,
+		auditor:     tel.Named("audit"),
 		now:         time.Now,
 		maxLogBytes: execution.DefaultMaxLogBytes,
 		retain:      execution.DefaultRetention,
@@ -413,7 +415,7 @@ func (s *Server) Serve(ctx context.Context, listener net.Listener, tlsConfig *tl
 
 	var routes http.Handler = s.routes()
 	if tlsConfig != nil && tlsConfig.ClientCAs != nil {
-		routes = requireCertificate(routes)
+		routes = s.requireCertificate(routes)
 	}
 
 	// A live output stream would otherwise hold shutdown open until it timed out

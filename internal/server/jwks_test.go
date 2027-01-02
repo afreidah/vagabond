@@ -31,7 +31,7 @@ const issuer = "https://vagabond.example.com"
 
 // keyed is the URL of a server built with opts that has read its keys, its
 // routes wrapped in wrap.
-func keyed(t *testing.T, wrap func(http.Handler) http.Handler, opts ...Option) string {
+func keyed(t *testing.T, wrap func(*Server, http.Handler) http.Handler, opts ...Option) string {
 	t.Helper()
 
 	reg, led := fixtures(t)
@@ -41,14 +41,14 @@ func keyed(t *testing.T, wrap func(http.Handler) http.Handler, opts ...Option) s
 		t.Fatalf("Refresh() = %v", err)
 	}
 
-	srv := httptest.NewServer(wrap(s.Handler()))
+	srv := httptest.NewServer(wrap(s, s.Handler()))
 	t.Cleanup(srv.Close)
 
 	return srv.URL
 }
 
 // unwrapped serves a handler as it is.
-func unwrapped(h http.Handler) http.Handler { return h }
+func unwrapped(_ *Server, h http.Handler) http.Handler { return h }
 
 // fetch requests path with no token, decoding a 200's body into out, and
 // returns the status.
@@ -112,7 +112,7 @@ func TestDiscovery(t *testing.T) {
 // With client certificates required, the keys and discovery are served without
 // one, as health is, and every other route still refuses.
 func TestRequireCertificate_LeavesTheKeysOpen(t *testing.T) {
-	url := keyed(t, requireCertificate, WithIssuer(issuer))
+	url := keyed(t, (*Server).requireCertificate, WithIssuer(issuer))
 
 	var out any
 	for _, path := range []string{jwksPath, discoveryPath} {

@@ -599,7 +599,7 @@ token "ci" {
 
 | Name | Type | Required | Default | Description |
 |---|---|---|---|---|
-| label | string | yes | | Token name; unique. Logs and a disabled provider's `By` show it, never the secret |
+| label | string | yes | | Token name; unique. Logs, the [audit log](logging.md#audit-log) and a disabled provider's `By` show it, never the secret |
 | `credentials` | block | yes | | Where the secret comes from: [`credentials` block](#credentials-block) |
 | `management` | bool | no | `false` | Every access in every namespace, and the routes that turn providers and nodes off and on, drain a node, and collect garbage |
 | `namespace` | block, repeatable | unless `management` | | A namespace the token acts in |
