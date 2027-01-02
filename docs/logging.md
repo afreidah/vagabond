@@ -1,7 +1,7 @@
 ---
 title: "Logging"
 seoTitle: "Logging: Format, Components, Fields and Messages"
-description: "How the server and agent log: text or JSON, the component every line names, the IDs a dispatch's and an execution's lines carry, the standard keys, every message by level, and the conventions the code follows."
+description: "How the server and agent log: text or JSON, the component every line names, the IDs a dispatch's and an execution's lines carry, the standard keys, every message by level, the audit log, and the conventions the code follows."
 weight: 450
 ---
 
@@ -65,6 +65,7 @@ Every line carries `component`, the part of Vagabond that wrote it:
 | `component` | Writes about | Package |
 |---|---|---|
 | `server` | The API, upkeep tasks, periodic launches, service deployments, and each dispatch starting, resuming and finishing | `internal/server` |
+| `audit` | Each API request that changes something, and each one refused ([Audit log](#audit-log)) | `internal/server` |
 | `proxy` | Providers that failed to answer a request for a service | `internal/proxy` |
 | `dispatch` | Store writes retried, output capture, provider releases, abandoned dispatches | `internal/dispatch` |
 | `render` | A task's Vault token that could not be revoked after its secrets and templates rendered | `internal/render` |
@@ -131,7 +132,7 @@ for the whole run, so request lines pass them themselves.
 | `count` | How many were acted on |
 | `epoch`, `state`, `reason` | A resumed dispatch's lease epoch, its verdict and why |
 | `retry_in` | How long until the next attempt |
-| `by` | Who disabled or enabled a provider: their token's name or, on a server without tokens, their client certificate's |
+| `caller` | Who sent an audited request: its API token's name, or else its client certificate's common name |
 | `token` | The name of the API token a request carried, on what its handler logs |
 | `in`, `panic`, `stack` | Where a recovered panic happened, its value and its stack |
 | `error` | The error, as its message |
@@ -226,6 +227,46 @@ when its workload was released; from `component=cache`, a pack or upload that
 failed. Either way the key stays unsaved, and the next run restores from a
 restore key ([Cache save](background-services.md#cache-save)).
 
+## Audit log
+
+The server writes one line for each API request to a route that changes
+something, whatever it answered, and for each request it refuses with a 401 or
+403 on any route. A read it lets through is not audited, and neither is agent
+or peer traffic, which mutual TLS authenticates.
+
+The audited routes register, run, stop and dispatch jobs, cancel dispatches
+and executions, turn providers and nodes off and on, drain nodes, and collect
+garbage ([API](api.md)).
+
+- Lines carry `component=audit` and the message `audit`, in the format
+  `-log-json` picks.
+- They are written at their own level, `AUDIT`, above `error`, so every
+  `-log-level` writes them. A collector that maps levels sees a name it does
+  not know; select audit lines by `component=audit`.
+- No request body is written: no metadata value, which may be
+  [secret](job-specification.md#secret-metadata), no
+  [payload](job-specification.md#payload), and no job source, which is
+  stored with the job's version.
+
+| Field | Holds |
+|---|---|
+| `remote_addr` | The address the request came from |
+| `method`, `path`, `status` | The request and the status it was answered with |
+| `duration` | How long it took. Left out for a request refused for lacking a client certificate |
+| `caller` | Its API token's name, or else its client certificate's common name. Left out when it authenticated with neither |
+| `namespace` | The namespace it acted in, once the server resolved it |
+| `job` | The job its path or body named |
+| `dispatch_id`, `execution_id`, `provider`, `node` | What its path named |
+| `job_version`, `dispatch_id` | The version a register stored; the version and dispatch a dispatch or run started |
+| `error` | Why it was refused or failed, as the response's error says it |
+| `trace_id`, `span_id` | The request's span |
+
+```text
+time=2027-01-02T10:14:03.512-08:00 level=AUDIT msg=audit component=audit remote_addr=10.0.0.12:51432 method=POST path=/v1/job/go-test/dispatch status=200 duration=38.2ms caller=ci namespace=ci job=go-test job_version=3 dispatch_id=0192a4c8-7f3e-7b21-9c4d-5e6f7a8b9c0d trace_id=... span_id=...
+time=2027-01-02T10:15:41.007-08:00 level=AUDIT msg=audit component=audit remote_addr=203.0.113.7:40112 method=DELETE path=/v1/job/go-test status=403 duration=1.2ms caller=reader namespace=ci job=go-test error="token \"reader\" has no write access to namespace \"ci\"" trace_id=... span_id=...
+time=2027-01-02T10:16:02.220-08:00 level=AUDIT msg=audit component=audit remote_addr=203.0.113.7:40118 method=GET path=/v1/jobs status=401 duration=1.1ms error="this server does not accept the API token sent" trace_id=... span_id=...
+```
+
 ## Levels
 
 | Level | For |
@@ -234,6 +275,7 @@ restore key ([Cache save](background-services.md#cache-save)).
 | `info` | Starting and stopping, and work that finished or was acted on |
 | `warn` | A failure the process carries on through: retried, skipped, or left for the next pass |
 | `error` | An operation given up on: an API request that answered 500, an abandoned dispatch, a recovered panic |
+| `audit` | The [audit log](#audit-log), written at every `-log-level` |
 
 ## Writing log lines
 

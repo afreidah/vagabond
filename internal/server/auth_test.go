@@ -223,7 +223,7 @@ func TestAuth_PermitWithoutAuthenticating(t *testing.T) {
 }
 
 // Only a management token turns a provider off and on. The provider records
-// the token's name as who disabled it, and the server's log names it too.
+// the token's name as who disabled it, and the server's log line names it.
 func TestAuth_Management(t *testing.T) {
 	var out testkit.Buffer
 
@@ -246,7 +246,7 @@ func TestAuth_Management(t *testing.T) {
 	for line := range strings.Lines(out.String()) {
 		var fields map[string]any
 		if json.Unmarshal([]byte(line), &fields) == nil && fields["msg"] == "provider disabled" {
-			if fields["token"] != "admin" || fields["by"] != "admin" {
+			if fields["token"] != "admin" {
 				t.Errorf("provider disabled line = %v, want the admin token named", fields)
 			}
 
