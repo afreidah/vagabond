@@ -88,6 +88,12 @@ func (j *Job) Metadata() map[string]string {
 	return kept
 }
 
+// MissingPayload reports whether the job requires a payload and its tasks
+// were given none, which a run refuses before it starts.
+func (j *Job) MissingPayload() bool {
+	return j.Parameterized.RequiresPayload() && len(j.Tasks) > 0 && len(j.Tasks[0].Payload) == 0
+}
+
 // -------------------------------------------------------------------------
 // JOB TYPE
 // -------------------------------------------------------------------------
@@ -135,11 +141,39 @@ func (t Type) String() string {
 // PARAMETERIZED JOBS
 // -------------------------------------------------------------------------
 
-// Parameterized declares the metadata a caller supplies at submission, which
-// turns one job definition into a template run against many inputs. A
-// dispatch supplying a key it does not declare is refused.
+// The settings of a parameterized block's payload. An optional payload may be
+// sent or not, a required one is refused missing when a run starts, and a
+// forbidden one is refused whenever it is sent. A block setting none takes an
+// optional payload.
+const (
+	PayloadOptional  = "optional"
+	PayloadRequired  = "required"
+	PayloadForbidden = "forbidden"
+)
+
+// MaxPayload bounds a payload in bytes. It travels inside a request and a
+// workload's files, so it is sized for a config or a patch, not an artifact.
+const MaxPayload = 256 << 10
+
+// Parameterized declares what a caller supplies at submission, which turns one
+// job definition into a template run against many inputs: metadata keys, and
+// a payload its templates read, as Payload allows. A dispatch supplying a key
+// it does not declare is refused.
 type Parameterized struct {
-	Meta []MetaKey `hcl:"meta,block" json:"meta,omitempty"`
+	Payload *string   `hcl:"payload,optional" json:"payload,omitempty"`
+	Meta    []MetaKey `hcl:"meta,block" json:"meta,omitempty"`
+}
+
+// TakesPayload reports whether a run may be sent a payload: any parameterized
+// job's, unless its payload is forbidden.
+func (p *Parameterized) TakesPayload() bool {
+	return p != nil && ptr.DerefOr(p.Payload, PayloadOptional) != PayloadForbidden
+}
+
+// RequiresPayload reports whether a run must be sent a payload, false for a
+// job that is not parameterized.
+func (p *Parameterized) RequiresPayload() bool {
+	return p != nil && ptr.Deref(p.Payload) == PayloadRequired
 }
 
 // MetaKey is one key a submission may supply. A key is required unless

@@ -28,12 +28,19 @@ import (
 // TYPES
 // -------------------------------------------------------------------------
 
-// Config is everything parsing needs besides the file. Meta carries the values
-// a caller supplied; an absent key is the caller's concern, not the parser's.
+// Input is what a caller supplies with a job: metadata values, and a payload
+// its templates read, empty when none was sent.
+type Input struct {
+	Meta    map[string]string
+	Payload []byte
+}
+
+// Config is everything parsing needs besides the file. Its Input is what a
+// caller supplied; an absent key is the caller's concern, not the parser's.
 type Config struct {
 	Filename string
 	Source   []byte
-	Meta     map[string]string
+	Input
 }
 
 // Parsed is a decoded specification with its source, so diagnostics can be
@@ -77,6 +84,8 @@ func Parse(cfg Config) (*Parsed, hcl.Diagnostics) {
 		return parsed, append(diags, missing...)
 	}
 
+	diags = append(diags, checkPayload(decls, cfg.Payload)...)
+
 	// A file declares one job, which Validate enforces, so its metadata is the file's
 	var decl Declaration
 	if len(decls) > 0 {
@@ -99,7 +108,7 @@ func Parse(cfg Config) (*Parsed, hcl.Diagnostics) {
 		spec.Jobs[i].Parameterized = decls[i].Keys
 	}
 
-	diags = append(diags, bindTasks(&spec, ctx, meta)...)
+	diags = append(diags, bindTasks(&spec, ctx, meta, cfg.Payload)...)
 
 	parsed.Spec = &spec
 
@@ -127,9 +136,9 @@ func sourceName(cfg Config) string {
 
 // bindTasks gives every task what its undecoded blocks are evaluated against,
 // with its secrets standing as their own references, its metadata, the job's
-// meta block overridden by what was supplied, and which of its keys are
-// secret.
-func bindTasks(file *job.File, ctx *hcl.EvalContext, meta map[string]string) hcl.Diagnostics {
+// meta block overridden by what was supplied, which of its keys are secret,
+// and the payload when its job takes one.
+func bindTasks(file *job.File, ctx *hcl.EvalContext, meta map[string]string, payload []byte) hcl.Diagnostics {
 	var diags hcl.Diagnostics
 
 	for i := range file.Jobs {
@@ -138,6 +147,12 @@ func bindTasks(file *job.File, ctx *hcl.EvalContext, meta map[string]string) hcl
 		var secret []string
 		if j.Parameterized != nil {
 			secret = j.Parameterized.Secrets()
+		}
+
+		// Never nil in a job that takes one, so its templates may call payload with none sent
+		var taken []byte
+		if j.Parameterized.TakesPayload() {
+			taken = append([]byte{}, payload...)
 		}
 
 		for k := range j.Tasks {
@@ -150,6 +165,7 @@ func bindTasks(file *job.File, ctx *hcl.EvalContext, meta map[string]string) hcl
 
 			task.Meta = meta
 			task.SecretMeta = secret
+			task.Payload = taken
 
 			diags = append(diags, task.CheckReferences()...)
 		}

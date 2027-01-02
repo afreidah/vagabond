@@ -78,7 +78,7 @@ func (c *JobValidateCommand) Run(args []string) int {
 		return ExitFailure
 	}
 
-	src, parsed, code := c.checkJob(paths[0])
+	src, parsed, code := c.checkJob(paths[0], jobspec.Input{Meta: c.jobMeta})
 	if code != ExitSuccess {
 		return code
 	}

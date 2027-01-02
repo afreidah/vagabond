@@ -534,13 +534,15 @@ metadata.
 
 ```json
 {
-  "Meta": { "commit": "4f1c2ab", "branch": "main" }
+  "Meta": { "commit": "4f1c2ab", "branch": "main" },
+  "Payload": "LS0tIGEvbWFpbi5nbworKysgYi9tYWluLmdvCg=="
 }
 ```
 
 | Field | Description |
 |---|---|
 | `Meta` | String map of dispatch metadata. `null` or omitted means none |
+| `Payload` | The bytes the run's templates read with `payload`, base64, at most 256 KiB decoded. Omitted means none. Never stored and never sent to a job plugin ([Payload](job-specification.md#payload)) |
 
 Response, `DispatchResponse`:
 
@@ -565,7 +567,7 @@ Errors:
 
 | Status | Cause |
 |---|---|
-| 400 | Empty or malformed body; metadata the job does not permit (`job "build" is not parameterized, so dispatch takes no metadata`, undeclared key, missing required key); job invalid with this metadata, refused by a job plugin, or changed by one into an invalid job (with `Diagnostics`); a kept patch that no longer applies; namespace; a [service](services.md), which has no runs: `job "<job>" is a service, deployed while it is registered; it has no runs to dispatch` |
+| 400 | Empty or malformed body; metadata the job does not permit (`job "build" is not parameterized, so dispatch takes no metadata`, undeclared key, missing required key); a payload the job does not take, or one past 256 KiB (with `Diagnostics`); a payload the job requires left out: `job "<job>" requires a payload, and none was sent`; job invalid with this metadata, refused by a job plugin, or changed by one into an invalid job (with `Diagnostics`); a kept patch that no longer applies; namespace; a [service](services.md), which has no runs: `job "<job>" is a service, deployed while it is registered; it has no runs to dispatch` |
 | 404 | Job not registered in the namespace |
 | 409 | Job is stopped |
 | 503 | Store unreachable, a job plugin got no usable answer, or the server runs `max_dispatches` dispatches already; no run was started. The last two carry `Retry-After` ([Retries](#retries)) |
@@ -602,15 +604,16 @@ Request, `RunRequest`:
 |---|---|
 | `Source` | Job file HCL |
 | `Meta` | Metadata the file's `${meta.<key>}` references resolve against, over the job's `meta` block |
+| `Payload` | As for [dispatch](#dispatch-a-registered-job) |
 
 Response: `DispatchResponse`, as for [dispatch](#dispatch-a-registered-job).
 The job with its metadata filled in passes the [job plugins](job-plugins.md),
 mutate and validate, and the run uses the job as they left it.
 
-Errors: 400 (invalid job or metadata, or refused by a job plugin, with
-`Diagnostics`; a periodic job; a service; namespace), 503 (store, a job
-plugin with no usable answer, or the server at `max_dispatches`; the last two
-with `Retry-After`).
+Errors: 400 (invalid job, metadata or payload, or refused by a job plugin,
+with `Diagnostics`; a required payload left out; a periodic job; a service;
+namespace), 503 (store, a job plugin with no usable answer, or the server at
+`max_dispatches`; the last two with `Retry-After`).
 
 ### List dispatches
 

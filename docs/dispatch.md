@@ -163,9 +163,10 @@ For each submission of a task with secrets, templates or
    evaluated with the secrets fetched before it. Then evaluate the task's
    `config` and `env` with the values, so a key a secret lacks fails here.
 3. Render each template in declaration order, `secret` reading Vault as that
-   login and `env` reading the task's environment, secrets filled in, as it
-   stood before any template rendered. An `env` template's output is read as
-   `KEY=value` lines; a file template's is kept whole.
+   login, `env` reading the task's environment, secrets filled in, as it
+   stood before any template rendered, and `payload` returning the run's
+   payload. An `env` template's output is read as `KEY=value` lines; a file
+   template's is kept whole.
 4. Revoke the Vault token, whether the render succeeded or not, unless a read
    took out a lease ([Revoking the Vault token](#revoking-the-vault-token)).
 5. Sign a token for each identity with `env` or `file`, naming the execution,
@@ -191,6 +192,10 @@ For each submission of a task with secrets, templates or
   without secrets, templates or identities handed over renders nothing.
 - `job plan` renders nothing, and a [restored](#resuming) runner never submits
   again, so it renders nothing either.
+- The run's [payload](job-specification.md#payload) is held in the server's
+  memory for the run only. It is never written to the dispatch record or the
+  job's versions, and never sent to a job plugin; a restored runner, which
+  never submits again, has no use for it.
 
 ### Render failures
 

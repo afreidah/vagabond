@@ -34,10 +34,10 @@ type Reader interface {
 // LOADING
 // -------------------------------------------------------------------------
 
-// Load parses and validates source with meta, for a job about to run or be
-// planned.
-func Load(filename string, source []byte, meta map[string]string) (*jobspec.Parsed, hcl.Diagnostics) {
-	parsed, diags := jobspec.Parse(jobspec.Config{Filename: filename, Source: source, Meta: meta})
+// Load parses and validates source with what the caller supplied in, for a
+// job about to run or be planned.
+func Load(filename string, source []byte, in jobspec.Input) (*jobspec.Parsed, hcl.Diagnostics) {
+	parsed, diags := jobspec.Parse(jobspec.Config{Filename: filename, Source: source, Input: in})
 
 	if !diags.HasErrors() {
 		diags = append(diags, jobspec.Validate(parsed.Spec)...)
@@ -54,24 +54,25 @@ func ForRegister(filename string, source []byte) (*jobspec.Parsed, hcl.Diagnosti
 		return nil, diags
 	}
 
-	return Load(filename, source, decl.References())
+	return Load(filename, source, jobspec.Input{Meta: decl.References()})
 }
 
-// ForDispatch refuses metadata the job does not permit, then loads it with the
-// real values. A refusal is an error; a job that fails to load is diagnostics.
+// ForDispatch refuses metadata the job does not permit, then loads it with
+// what the caller supplied in. A refusal is an error; a job that fails to load
+// is diagnostics.
 func ForDispatch(
-	filename string, source []byte, meta map[string]string,
+	filename string, source []byte, in jobspec.Input,
 ) (*jobspec.Parsed, hcl.Diagnostics, error) {
 	decl, diags := jobspec.Declared(filename, source)
 	if diags.HasErrors() {
 		return nil, diags, nil
 	}
 
-	if err := decl.CheckDispatch(meta); err != nil {
+	if err := decl.CheckDispatch(in.Meta); err != nil {
 		return nil, nil, err
 	}
 
-	parsed, diags := Load(filename, source, meta)
+	parsed, diags := Load(filename, source, in)
 
 	return parsed, diags, nil
 }

@@ -133,7 +133,7 @@ func TestCluster_RunsOnAnotherServersNode(t *testing.T) {
 		return listedOn(t, clientA, "box1", "server-a") && listedOn(t, clientB, "box1", "server-a")
 	})
 
-	started, err := clientB.Run(ctx, "", poolJob, nil)
+	started, err := clientB.Run(ctx, "", api.RunRequest{Source: poolJob})
 	if err != nil {
 		t.Fatalf("Run() = %v", err)
 	}
@@ -230,7 +230,7 @@ func TestCluster_AgentMovesWhenItsServerStops(t *testing.T) {
 
 	testkit.Eventually(t, runTimeout, "box1 on server-a", func() bool { return listedOn(t, clientA, "box1", "server-a") })
 
-	started, err := clientA.Run(ctx, "", poolJob, nil)
+	started, err := clientA.Run(ctx, "", api.RunRequest{Source: poolJob})
 	if err != nil {
 		t.Fatalf("Run() = %v", err)
 	}

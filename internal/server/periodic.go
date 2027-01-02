@@ -21,6 +21,7 @@ import (
 
 	"github.com/afreidah/vagabond/internal/dispatch"
 	"github.com/afreidah/vagabond/internal/jobs"
+	"github.com/afreidah/vagabond/internal/jobspec"
 	"github.com/afreidah/vagabond/internal/ptr"
 )
 
@@ -134,7 +135,7 @@ func (s *Server) launchScheduled(ctx context.Context, j *jobs.Job, now time.Time
 		return err
 	}
 
-	spec, err := loadVersion(version, nil)
+	spec, err := loadVersion(version, jobspec.Input{})
 	if err != nil {
 		return err
 	}

@@ -6,15 +6,19 @@
 // Covers a job plugin's change as an RFC 6902 JSON patch: encoded alike however
 // the plugin wrote it, applied to a job's JSON form, refused when it is not a
 // patch, does not apply, or names a field a job does not have, and a version's
-// patches applied and loaded again after a parse.
+// patches applied and loaded again after a parse, keeping the payload a job's
+// JSON never holds.
 // -------------------------------------------------------------------------------
 
 package jobs
 
 import (
+	"bytes"
+	"encoding/base64"
 	"strings"
 	"testing"
 
+	"github.com/afreidah/vagabond/internal/jobspec"
 	"github.com/afreidah/vagabond/internal/ptr"
 )
 
@@ -24,6 +28,26 @@ import (
 
 // noCost gives a job routing that spends nothing.
 const noCost = `[{"op": "add", "path": "/routing", "value": {"max_cost_usd": 0}}]`
+
+// patchJob takes a payload, which its template writes to a file.
+const patchJob = `
+job "patch" {
+  parameterized {}
+
+  task "apply" {
+    driver = "container"
+
+    config {
+      image = "alpine:3.20"
+    }
+
+    template {
+      destination = "local/change.patch"
+      data        = "{{ payload }}"
+    }
+  }
+}
+`
 
 // patch is plugin ci-rules' change ops, failing the test when it is refused.
 func patch(t *testing.T, ops string) Patch {
@@ -134,6 +158,32 @@ func TestPatched(t *testing.T) {
 
 	if got := ptr.Deref(changed.Routing.MaxCost); got != 2 {
 		t.Errorf("max_cost_usd = %d, want 2, the last patch's", got)
+	}
+}
+
+// A patched job keeps the payload its tasks were sent, though the JSON a
+// patch applies to, and a job plugin reads, never holds it.
+func TestPatched_KeepsThePayload(t *testing.T) {
+	sent := []byte("--- a/main.go\n+++ b/main.go\n")
+
+	parsed, diags := Load("test", []byte(patchJob), jobspec.Input{Payload: sent})
+	if diags.HasErrors() {
+		t.Fatalf("Load() = %s", diags.Error())
+	}
+
+	j := &parsed.Spec.Jobs[0]
+
+	if raw := encoded(t, j); bytes.Contains(raw, sent) || bytes.Contains(raw, []byte(base64.StdEncoding.EncodeToString(sent))) {
+		t.Errorf("the job's JSON holds the payload: %s", raw)
+	}
+
+	changed, diags := Patched("test", j, []Patch{patch(t, noCost)})
+	if diags.HasErrors() {
+		t.Fatalf("Patched() = %s", diags.Error())
+	}
+
+	if got := changed.Tasks[0].Payload; !bytes.Equal(got, sent) {
+		t.Errorf("the patched job's payload = %q, want %q", got, sent)
 	}
 }
 

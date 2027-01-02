@@ -189,20 +189,14 @@ func (c *Client) StopJob(ctx context.Context, namespace, name string, purge bool
 
 // Dispatch starts a run of a registered job's current version.
 func (c *Client) Dispatch(
-	ctx context.Context, namespace, name string, meta map[string]string,
+	ctx context.Context, namespace, name string, req DispatchRequest,
 ) (*DispatchResponse, error) {
-	return call[DispatchResponse](
-		ctx, c, http.MethodPost, jobPath(name)+"/dispatch", inNamespace(namespace), DispatchRequest{Meta: meta},
-	)
+	return call[DispatchResponse](ctx, c, http.MethodPost, jobPath(name)+"/dispatch", inNamespace(namespace), req)
 }
 
 // Run starts a run of a job file without registering it.
-func (c *Client) Run(
-	ctx context.Context, namespace, source string, meta map[string]string,
-) (*DispatchResponse, error) {
-	return call[DispatchResponse](
-		ctx, c, http.MethodPost, "/v1/jobs/run", inNamespace(namespace), RunRequest{Source: source, Meta: meta},
-	)
+func (c *Client) Run(ctx context.Context, namespace string, req RunRequest) (*DispatchResponse, error) {
+	return call[DispatchResponse](ctx, c, http.MethodPost, "/v1/jobs/run", inNamespace(namespace), req)
 }
 
 // Plan shows where each task of a job file or registered job would run.

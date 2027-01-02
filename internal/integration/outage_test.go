@@ -70,7 +70,7 @@ func TestStoreOutage_RefusesNewWorkAndRecovers(t *testing.T) {
 	h := &harness{t: t, registry: providers(t, containerProvider), store: proxy.Open(t, pgtest.Postgres())}
 	client := h.serve(server.WithLeases(outageLease, outageRenew, outageClaim))
 
-	started, err := client.Run(ctx, "", sleepyJob, nil)
+	started, err := client.Run(ctx, "", api.RunRequest{Source: sleepyJob})
 	if err != nil {
 		t.Fatalf("Run() = %v", err)
 	}
@@ -85,7 +85,7 @@ func TestStoreOutage_RefusesNewWorkAndRecovers(t *testing.T) {
 		return ok && failure.Status == http.StatusServiceUnavailable
 	}
 
-	if _, err := client.Run(ctx, "", sleepyJob, nil); !unavailable(err) {
+	if _, err := client.Run(ctx, "", api.RunRequest{Source: sleepyJob}); !unavailable(err) {
 		t.Errorf("Run() during the outage = %v, want 503", err)
 	}
 

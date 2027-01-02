@@ -52,6 +52,7 @@ type Meta struct {
 	token     string
 	tls       tlsFlags
 	jobMeta   metaFlags
+	payload   string
 }
 
 // color reports whether diagnostics should carry escape sequences.
@@ -116,6 +117,11 @@ func (m *Meta) namespaceFlag(fs *flag.FlagSet) {
 // metaFlag registers -meta, for the commands that take a job's metadata.
 func (m *Meta) metaFlag(fs *flag.FlagSet) {
 	fs.Var(&m.jobMeta, "meta", "job metadata as key=value, repeatable")
+}
+
+// payloadFlag registers -payload, for the commands that start a run.
+func (m *Meta) payloadFlag(fs *flag.FlagSet) {
+	fs.StringVar(&m.payload, "payload", "", `file the run's templates read as payload, "-" for standard input`)
 }
 
 // connect parses args into fs, which holds the client flags, and returns a

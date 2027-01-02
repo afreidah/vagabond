@@ -305,17 +305,27 @@ func validateTask(jobName string, task *job.Task) hcl.Diagnostics {
 // a function called is named, not how it is called.
 func stub(...any) any { return nil }
 
-// stubs names the functions task's templates may call, as rendering gives
-// them: env always, and secret only when the task has a vault block to read
-// Vault with. A template calling one it lacks fails to parse.
-func stubs(task *job.Task) template.FuncMap {
-	funcs := template.FuncMap{job.EnvFunc: stub}
-
-	if task.Vault != nil {
-		funcs[job.SecretFunc] = stub
+// stubs stands a stub in for each function names, as rendering gives them. A
+// template calling one they lack fails to parse.
+func stubs(names []string) template.FuncMap {
+	funcs := make(template.FuncMap, len(names))
+	for _, name := range names {
+		funcs[name] = stub
 	}
 
 	return funcs
+}
+
+// lackable are the template functions a task may lack, each with what a
+// template calling one its task lacks is told, where the detail's verbs are
+// the template's number and the function's name.
+var lackable = []struct{ name, summary, detail string }{
+	{job.SecretFunc, "Template reads Vault without a vault block",
+		"Template %d calls %s, which reads Vault, but the task has no vault block to log in with. " +
+			"Add a vault block, or remove the call."},
+	{job.PayloadFunc, "Template reads a payload its job does not take",
+		"Template %d calls %s, but the job takes no payload: it has no parameterized block, or its " +
+			"parameterized block forbids one. Allow one there, or remove the call."},
 }
 
 // validateTemplates checks that each template parses with the functions its
@@ -344,20 +354,28 @@ func validateTemplates(jobName string, task *job.Task) hcl.Diagnostics {
 }
 
 // validateParse checks that template n parses with the functions its task
-// allows. One that parses only once secret is allowed calls it without a vault
-// block, which is said plainly rather than as a parse error.
+// allows. One that parses only once a lackable function is allowed calls it
+// where the task lacks it, which is said plainly rather than as a parse error.
 func validateParse(jobName string, task *job.Task, n int) hcl.Diagnostics {
 	tmpl := &task.Templates[n-1]
+	allowed := task.TemplateFuncs()
 
-	_, err := tmpl.Parse(n, stubs(task))
+	_, err := tmpl.Parse(n, stubs(allowed))
 	if err == nil {
 		return nil
 	}
 
-	if _, withVault := tmpl.Parse(n, stubs(&job.Task{Vault: &job.Vault{}})); withVault == nil {
-		return hcl.Diagnostics{taskError(jobName, task, "Template reads Vault without a vault block",
-			fmt.Sprintf("Template %d calls %s, which reads Vault, but the task has no vault block to "+
-				"log in with. Add a vault block, or remove the call.", n, job.SecretFunc))}
+	for _, f := range lackable {
+		if slices.Contains(allowed, f.name) {
+			continue
+		}
+
+		funcs := stubs(allowed)
+		funcs[f.name] = stub
+
+		if _, lacked := tmpl.Parse(n, funcs); lacked == nil {
+			return hcl.Diagnostics{taskError(jobName, task, f.summary, fmt.Sprintf(f.detail, n, f.name))}
+		}
 	}
 
 	return hcl.Diagnostics{taskError(jobName, task, "Invalid template",

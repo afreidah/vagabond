@@ -59,7 +59,7 @@ func TestEvents_StreamedAcrossServers(t *testing.T) {
 		t.Fatalf("Register() = %v", err)
 	}
 
-	started, err := b.Dispatch(ctx, "", "hello", nil)
+	started, err := b.Dispatch(ctx, "", "hello", api.DispatchRequest{})
 	if err != nil {
 		t.Fatalf("Dispatch() = %v", err)
 	}

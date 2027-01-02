@@ -26,6 +26,7 @@ import (
 	"github.com/posener/complete"
 
 	"github.com/afreidah/vagabond/internal/api"
+	"github.com/afreidah/vagabond/internal/jobspec"
 )
 
 // -------------------------------------------------------------------------
@@ -104,7 +105,7 @@ func (c *JobPlanCommand) Run(args []string) int {
 	req := api.PlanRequest{Name: paths[0], Meta: c.jobMeta}
 
 	if isFile(paths[0]) {
-		src, _, code := c.checkJob(paths[0])
+		src, _, code := c.checkJob(paths[0], jobspec.Input{Meta: c.jobMeta})
 		if src == nil {
 			return code
 		}

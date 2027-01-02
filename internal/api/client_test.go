@@ -156,7 +156,7 @@ func TestRetrying_LeavesAlone(t *testing.T) {
 			return err
 		}},
 		"a submission": {http.StatusServiceUnavailable, func(c *Client) error {
-			_, err := c.Run(t.Context(), "", "job {}", nil)
+			_, err := c.Run(t.Context(), "", RunRequest{Source: "job {}"})
 
 			return err
 		}},
@@ -214,7 +214,7 @@ func TestRetrying_ResendsARefusedSubmission(t *testing.T) {
 
 			var retried atomic.Int32
 
-			_, err := client.Retrying(quick(&retried)).Run(t.Context(), "", "job {}", nil)
+			_, err := client.Retrying(quick(&retried)).Run(t.Context(), "", RunRequest{Source: "job {}"})
 			if served.Load() != tt.served || (err == nil) != (tt.served == 2) {
 				t.Errorf("Run() = %v after %d requests, want %d", err, served.Load(), tt.served)
 			}
@@ -289,7 +289,7 @@ func TestClient_Token(t *testing.T) {
 		t.Fatalf("DispatchStatus() = %v", err)
 	}
 
-	if _, err := client.Run(t.Context(), "", "job {}", nil); err != nil {
+	if _, err := client.Run(t.Context(), "", RunRequest{Source: "job {}"}); err != nil {
 		t.Fatalf("Run() = %v", err)
 	}
 

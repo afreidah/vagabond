@@ -25,6 +25,7 @@ import (
 	"github.com/afreidah/vagabond/internal/agent/executor/executortest"
 	"github.com/afreidah/vagabond/internal/agent/fingerprint"
 	"github.com/afreidah/vagabond/internal/agentrpc"
+	"github.com/afreidah/vagabond/internal/api"
 	"github.com/afreidah/vagabond/internal/execution"
 	"github.com/afreidah/vagabond/internal/nodes"
 	"github.com/afreidah/vagabond/internal/registry"
@@ -205,7 +206,7 @@ func TestNodes_DrainMovesWorkElsewhere(t *testing.T) {
 		return err == nil && len(listed) == 2
 	})
 
-	started, err := client.Run(ctx, "", drainJob, nil)
+	started, err := client.Run(ctx, "", api.RunRequest{Source: drainJob})
 	if err != nil {
 		t.Fatalf("Run() = %v", err)
 	}

@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/afreidah/vagabond/internal/api"
 	"github.com/afreidah/vagabond/internal/execution"
 	"github.com/afreidah/vagabond/internal/server"
 	"github.com/afreidah/vagabond/internal/state/postgres/pgtest"
@@ -77,7 +78,7 @@ func TestLease_CutOffOwnerStopsWhenTheStoreReturns(t *testing.T) {
 
 	client := cut.serve(server.WithOwner("server-a"), leases)
 
-	started, err := client.Run(ctx, "", sleepyJob, nil)
+	started, err := client.Run(ctx, "", api.RunRequest{Source: sleepyJob})
 	if err != nil {
 		t.Fatalf("Run() = %v", err)
 	}

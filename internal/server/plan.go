@@ -14,6 +14,7 @@ import (
 	"net/http"
 
 	"github.com/afreidah/vagabond/internal/api"
+	"github.com/afreidah/vagabond/internal/jobspec"
 	"github.com/afreidah/vagabond/internal/scheduler"
 	"github.com/afreidah/vagabond/internal/submission"
 )
@@ -58,17 +59,19 @@ func (s *Server) planJob(r *http.Request) (any, error) {
 // planned loads the job a plan request names, from its Source or its registered
 // Name, as the job plugins left it, and resolves the namespace it plans in.
 func (s *Server) planned(r *http.Request, req *api.PlanRequest) (*submission.Result, string, error) {
+	in := jobspec.Input{Meta: req.Meta}
+
 	switch {
 	case req.Source != "" && req.Name != "":
 		return nil, "", badRequest(errors.New("a plan names a Source or a Name, not both"))
 
 	case req.Name != "":
-		res, origin, err := s.registered(r, submission.Plan, req.Name, req.Meta)
+		res, origin, err := s.registered(r, submission.Plan, req.Name, in)
 
 		return res, origin.Namespace, err
 
 	default:
-		res, origin, err := s.fromSource(r, submission.Plan, req.Source, req.Meta)
+		res, origin, err := s.fromSource(r, submission.Plan, req.Source, in)
 
 		return res, origin.Namespace, err
 	}

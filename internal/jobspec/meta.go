@@ -149,9 +149,23 @@ func declaration(block *hcl.Block) (Declaration, hcl.Diagnostics) {
 		d.Keys = new(job.Parameterized)
 		diags = append(diags, gohcl.DecodeBody(params[0].Body, nil, d.Keys)...)
 		diags = append(diags, duplicateKeys(d.Job, d.Keys)...)
+		diags = append(diags, payloadSetting(d.Job, d.Keys)...)
 	}
 
 	return d, diags
+}
+
+// payloadSetting refuses a payload setting other than optional, required and
+// forbidden, which would leave whether a run takes one to chance.
+func payloadSetting(jobName string, keys *job.Parameterized) hcl.Diagnostics {
+	settings := []string{job.PayloadOptional, job.PayloadRequired, job.PayloadForbidden}
+	if keys.Payload == nil || slices.Contains(settings, *keys.Payload) {
+		return nil
+	}
+
+	return hcl.Diagnostics{hclx.Error(fmt.Sprintf("Invalid payload setting in job %q", jobName),
+		fmt.Sprintf("The parameterized block sets payload to %q. Set it to one of %s.",
+			*keys.Payload, hclx.Join(settings)))}
 }
 
 // duplicateKeys refuses a key declared more than once, at each later
@@ -261,6 +275,32 @@ func checkRequired(decls []Declaration, supplied map[string]string) hcl.Diagnost
 					"Pass each one with -meta <key>=<value>.", hclx.Join(names(missing))),
 				Subject: missing[0].Range.Ptr(),
 			})
+		}
+	}
+
+	return diags
+}
+
+// checkPayload refuses a payload larger than MaxPayload, or sent to a job that
+// takes none. A required payload is checked when a run starts, since a plan
+// or a validation of the job is sent none.
+func checkPayload(decls []Declaration, payload []byte) hcl.Diagnostics {
+	if len(payload) == 0 {
+		return nil
+	}
+
+	var diags hcl.Diagnostics
+
+	if len(payload) > job.MaxPayload {
+		diags = append(diags, hclx.Error("Payload too large",
+			fmt.Sprintf("The payload is %d bytes, and at most %d are accepted.", len(payload), job.MaxPayload)))
+	}
+
+	for i := range decls {
+		if d := &decls[i]; !d.Keys.TakesPayload() {
+			diags = append(diags, hclx.Error(fmt.Sprintf("Unexpected payload for job %q", d.Job),
+				"The job takes no payload: it has no parameterized block, or its parameterized block "+
+					"forbids one. Send none, or allow one there."))
 		}
 	}
 

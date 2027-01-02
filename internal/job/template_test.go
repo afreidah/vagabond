@@ -5,8 +5,8 @@
 //
 // Where a template's file may go is the one rule the server and the agent
 // share, so the cases are the paths that try to leave the task directory or
-// name no file. Perms, and which values a submission scrubs from an error and
-// how, follow.
+// name no file. Perms, the functions a task's templates may call, and which
+// values a submission scrubs from an error and how, follow.
 // -------------------------------------------------------------------------------
 
 package job
@@ -73,6 +73,34 @@ func TestTemplate_Mode(t *testing.T) {
 		if got, ok := (&Template{Perms: tt.perms}).Mode(); got != tt.want || ok != tt.ok {
 			t.Errorf("Mode() with perms %v = %v, %v; want %v, %v", tt.perms, got, ok, tt.want, tt.ok)
 		}
+	}
+}
+
+// -------------------------------------------------------------------------
+// FUNCTIONS
+// -------------------------------------------------------------------------
+
+// A task's templates may call env always, secret only with a vault block, and
+// payload only when its job takes one, which parsing marks with a payload that
+// is not nil, empty included.
+func TestTask_TemplateFuncs(t *testing.T) {
+	tests := []struct {
+		name string
+		task Task
+		want []string
+	}{
+		{"neither", Task{}, []string{EnvFunc}},
+		{"vault block", Task{Vault: &Vault{}}, []string{EnvFunc, SecretFunc}},
+		{"payload taken, none sent", Task{Payload: []byte{}}, []string{EnvFunc, PayloadFunc}},
+		{"both", Task{Vault: &Vault{}, Payload: []byte("x")}, []string{EnvFunc, SecretFunc, PayloadFunc}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.task.TemplateFuncs(); !slices.Equal(got, tt.want) {
+				t.Errorf("TemplateFuncs() = %v, want %v", got, tt.want)
+			}
+		})
 	}
 }
 

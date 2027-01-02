@@ -36,6 +36,7 @@ import (
 	"github.com/afreidah/vagabond/internal/identity"
 	"github.com/afreidah/vagabond/internal/job"
 	"github.com/afreidah/vagabond/internal/jobs"
+	"github.com/afreidah/vagabond/internal/jobspec"
 	"github.com/afreidah/vagabond/internal/ptr"
 	"github.com/afreidah/vagabond/internal/submission/submissiontest"
 	"github.com/afreidah/vagabond/internal/telemetry"
@@ -95,7 +96,7 @@ var register = Request{Operation: Register, Namespace: job.DefaultNamespace, Cal
 func loaded(t *testing.T, source string, meta map[string]string) *job.Job {
 	t.Helper()
 
-	parsed, diags := jobs.Load("test", []byte(source), meta)
+	parsed, diags := jobs.Load("test", []byte(source), jobspec.Input{Meta: meta})
 	if diags.HasErrors() {
 		t.Fatalf("loading the job: %s", diags.Error())
 	}

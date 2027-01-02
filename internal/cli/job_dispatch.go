@@ -5,8 +5,9 @@
 //
 // Runs a registered job's current version by name on the server, and waits for
 // it, reporting as job run does. A job that is not parameterized takes no
-// metadata, and a parameterized one refuses keys it did not declare and
-// requires the ones it marked required.
+// metadata or payload, and a parameterized one refuses keys it did not
+// declare, requires the ones it marked required, and takes a payload as its
+// parameterized block allows.
 // -------------------------------------------------------------------------------
 
 package cli
@@ -15,6 +16,8 @@ import (
 	"flag"
 
 	"github.com/posener/complete"
+
+	"github.com/afreidah/vagabond/internal/api"
 )
 
 // JobDispatchCommand implements `vagabond job dispatch`.
@@ -44,6 +47,11 @@ Usage: vagabond job dispatch [options] <name>
   marked optional. Each task receives VAGABOND_META_<KEY>; a key marked secret
   reads [redacted] in the dispatch record.
 
+  A parameterized job takes a payload, which its templates read with
+  {{ payload }}, unless its parameterized block sets payload = "forbidden",
+  and requires one when it sets payload = "required". The payload is never
+  stored.
+
   Exit codes are those of job run.
 
 Dispatch Options:
@@ -57,6 +65,10 @@ Dispatch Options:
 
   -no-logs
     Do not print the task's output. The exit status is still reported.
+
+  -payload <path>
+    Send the file's contents as the run's payload, at most 256 KiB. Reads
+    from standard input for "-".
 `
 
 	return clientHelp(text)
@@ -70,11 +82,16 @@ func (c *JobDispatchCommand) Run(args []string) int {
 		return ExitFailure
 	}
 
+	in, err := c.input()
+	if err != nil {
+		return c.Errorf("%s", err)
+	}
+
 	ctx, stop := interruptible()
 	defer stop()
 
 	// Sent again while the server refuses it as busy
-	started, err := c.retrying(client).Dispatch(ctx, c.namespace, names[0], c.jobMeta)
+	started, err := c.retrying(client).Dispatch(ctx, c.namespace, names[0], api.DispatchRequest{Input: api.Input(in)})
 	if err != nil {
 		return c.apiFailure(err)
 	}
@@ -82,11 +99,12 @@ func (c *JobDispatchCommand) Run(args []string) int {
 	return c.follow(ctx, client, started, c.noLogs)
 }
 
-// flags registers what Run parses: -meta, -no-logs, -namespace and the client
-// options.
+// flags registers what Run parses: -meta, -payload, -no-logs, -namespace and
+// the client options.
 func (c *JobDispatchCommand) flags() *flag.FlagSet {
 	fs := c.FlagSet("job dispatch")
 	c.metaFlag(fs)
+	c.payloadFlag(fs)
 	fs.BoolVar(&c.noLogs, "no-logs", false, "do not print the task's output")
 	c.namespaceFlag(fs)
 	c.clientFlags(fs)

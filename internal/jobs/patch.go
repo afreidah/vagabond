@@ -83,7 +83,8 @@ func (d *Document) Apply(p Patch) (*Document, error) {
 	decoder := json.NewDecoder(bytes.NewReader(patched))
 	decoder.DisallowUnknownFields()
 
-	var out Document
+	// The payload is outside the JSON a change applies to
+	out := Document{payload: d.payload}
 	if err := decoder.Decode(&out); err != nil {
 		return nil, fmt.Errorf("the changed job is not a job: %w", err)
 	}

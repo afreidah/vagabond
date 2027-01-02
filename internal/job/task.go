@@ -32,8 +32,9 @@ import (
 //
 // Timeout is the task's own bound. Admission compares it against each
 // candidate's limit, so a provider killing a task below it is an admission bug.
-// Vars, Meta and SecretMeta are set by the parser, not decoded, and rendered
-// only on one submission's copy, by WithRendered. Service is set on a service
+// Vars, Meta, SecretMeta and Payload are set by the parser, not decoded, and
+// rendered only on one submission's copy, by WithRendered. Payload is nil when
+// the job takes none, and empty when it takes one and none was sent. Service is set on a service
 // job's one task, and on no other. Config and Env are raw blocks, which
 // jobs.DocumentTask supplies evaluated in a task's JSON form.
 type Task struct {
@@ -58,6 +59,7 @@ type Task struct {
 	Vars       *hcl.EvalContext  `json:"-"` // what config and env are evaluated against
 	Meta       map[string]string `json:"-"` // the job's metadata as this task sees it
 	SecretMeta []string          `json:"-"` // the keys of Meta whose values no record or message shows
+	Payload    []byte            `json:"-"` // what its templates' payload function returns
 
 	rendered Rendered       // what was fetched and rendered for one submission
 	transfer *CacheTransfer // how one submission restores and saves its cache, nil for none
