@@ -253,18 +253,23 @@ func templates(ctx context.Context, session *vault.Session, task *job.Task, rend
 	// What a failed read was asked, said without anything Vault answered
 	var failed error
 
-	funcs := template.FuncMap{job.EnvFunc: func(name string) string { return environ[name] }}
-
-	// Registration refused a template calling secret in a task with no vault block
-	if session != nil {
-		funcs[job.SecretFunc] = func(path string) (*api.Secret, error) {
+	every := template.FuncMap{
+		job.EnvFunc: func(name string) string { return environ[name] },
+		job.SecretFunc: func(path string) (*api.Secret, error) {
 			secret, err := session.Read(ctx, path)
 			if err != nil {
 				failed = err
 			}
 
 			return secret, err
-		}
+		},
+		job.PayloadFunc: func() string { return string(task.Payload) },
+	}
+
+	// Registration refused a template calling one its task lacks, such as secret without a vault block
+	funcs := make(template.FuncMap)
+	for _, name := range task.TemplateFuncs() {
+		funcs[name] = every[name]
 	}
 
 	for i := range task.Templates {

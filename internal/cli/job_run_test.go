@@ -12,6 +12,8 @@
 package cli
 
 import (
+	"bytes"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -274,6 +276,71 @@ func TestJobDispatch_RegisteredStoppedAndPurged(t *testing.T) {
 
 	if _, stdout, _ := s.at([]string{"job", "register"}, path); !strings.Contains(stdout, "version 1") {
 		t.Errorf("register after a purge:\n%s", stdout)
+	}
+}
+
+// payloadJob is functionJob requiring a payload, which a template reads.
+const payloadJob = `
+job "hello" {
+  type = "batch"
+
+  parameterized {
+    payload = "required"
+  }
+
+  task "greet" {
+    driver = "function"
+
+    config {
+      function = "hello"
+    }
+
+    template {
+      env  = true
+      data = "BRANCH={{ payload }}"
+    }
+  }
+}
+`
+
+// A registered job requiring a payload dispatches with one read from a file,
+// and is refused without one or with a file that cannot be read.
+func TestJobDispatch_Payload(t *testing.T) {
+	s := serve(t, functionConfig)
+
+	if code, stdout, stderr := s.at([]string{"job", "register"}, testkit.JobFile(t, payloadJob)); code != ExitSuccess {
+		t.Fatalf("register: exit %d\n%s%s", code, stdout, stderr)
+	}
+
+	if code, _, stderr := s.at([]string{"job", "dispatch"}, "-payload", testkit.JobFile(t, "main"), "hello"); code != ExitSuccess {
+		t.Errorf("dispatch with a payload: exit %d\n%s", code, stderr)
+	}
+
+	if code, _, stderr := s.at([]string{"job", "dispatch"}, "hello"); code != ExitFailure || !strings.Contains(stderr, "requires a payload") {
+		t.Errorf("dispatch without a payload: exit %d\n%s", code, stderr)
+	}
+
+	missing := filepath.Join(t.TempDir(), "missing.patch")
+	if code, _, stderr := s.at([]string{"job", "dispatch"}, "-payload", missing, "hello"); code != ExitFailure || !strings.Contains(stderr, missing) {
+		t.Errorf("dispatch with a missing payload file: exit %d\n%s", code, stderr)
+	}
+}
+
+// job run reads a payload from standard input beside a job file, and refuses
+// to read both from it.
+func TestJobRun_PayloadFromStdin(t *testing.T) {
+	s := serve(t, functionConfig)
+
+	var stdout, stderr bytes.Buffer
+
+	args := []string{"job", "run", "-address", s.address, "-payload", "-", testkit.JobFile(t, payloadJob)}
+	if code := Run(args, strings.NewReader("main"), &stdout, &stderr); code != ExitSuccess {
+		t.Errorf("run with a piped payload: exit %d\n%s", code, stderr.String())
+	}
+
+	code, _, said := s.at([]string{"job", "run"}, "-payload", "-", "-")
+	if code != ExitFailure || !strings.Contains(said, "cannot both be read from standard input") {
+		t.Errorf("run reading both from standard input: exit %d\n%s", code, said)
 	}
 }
 
@@ -579,7 +646,7 @@ func TestDispatchCancel(t *testing.T) {
 		t.Fatalf("NewClient() = %v", err)
 	}
 
-	started, err := client.Run(t.Context(), "", containerJob, nil)
+	started, err := client.Run(t.Context(), "", api.RunRequest{Source: containerJob})
 	if err != nil {
 		t.Fatalf("Run() = %v", err)
 	}
@@ -685,7 +752,7 @@ func TestExecutionLogs_Follow(t *testing.T) {
 		t.Fatalf("NewClient() = %v", err)
 	}
 
-	started, err := client.Run(t.Context(), "", containerJob, nil)
+	started, err := client.Run(t.Context(), "", api.RunRequest{Source: containerJob})
 	if err != nil {
 		t.Fatalf("Run() = %v", err)
 	}

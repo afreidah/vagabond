@@ -121,7 +121,7 @@ first two steps, and is not described for them. The third ignores
 | `operation` | `OPERATION_REGISTER`, `OPERATION_DISPATCH`, `OPERATION_RUN` or `OPERATION_PLAN` |
 | `namespace` | The namespace the job goes to: its own, else the one the request named, else `default` |
 | `caller` | The name of the [API token](configuration.md#token-block) the request carried, else the common name on its client certificate. Empty when there is neither |
-| `job` | The job as `vagabond job validate -json` prints it, UTF-8 JSON in a `bytes` field ([Job specification: JSON form](job-specification.md#json-form)) |
+| `job` | The job as `vagabond job validate -json` prints it, UTF-8 JSON in a `bytes` field ([Job specification: JSON form](job-specification.md#json-form)). A run's [payload](job-specification.md#payload) is not part of it |
 
 Registering
 [`lint.vagabond.hcl`](https://github.com/afreidah/vagabond/blob/main/examples/job-plugins/guardrails/lint.vagabond.hcl)

@@ -4,11 +4,12 @@
 // Author: Alex Freidah
 //
 // Templates that read nothing from Vault, rendered with no Vault at all: how
-// their lines become the environment or a file, what env reads, and that every
-// failure says where it happened without quoting what was rendered. Identities
-// are signed with a keyring over the memory store and handed over as variables
-// and files, and plugin secrets are fetched from a job plugin served over real
-// gRPC. Reading Vault is tested against a real one in the integration suite.
+// their lines become the environment or a file, what env and payload read, and
+// that every failure says where it happened without quoting what was rendered.
+// Identities are signed with a keyring over the memory store and handed over
+// as variables and files, and plugin secrets are fetched from a job plugin
+// served over real gRPC. Reading Vault is tested against a real one in the
+// integration suite.
 // -------------------------------------------------------------------------------
 
 package render
@@ -208,6 +209,30 @@ func TestRender_Env(t *testing.T) {
 
 	if b := environment(t, got)["B"]; b != "xmunchboxxx" {
 		t.Errorf("Render() B = %q, want only the metadata", b)
+	}
+}
+
+// payload renders the bytes the run was sent exactly, binary and template
+// syntax included, and renders empty when none was sent.
+func TestRender_Payload(t *testing.T) {
+	t.Parallel()
+
+	sent := []byte("\x00\xff{{ not a template }}\n--- a\n+++ b\n")
+
+	for name, payload := range map[string][]byte{"sent": sent, "none sent": {}} {
+		task := &job.Task{Name: "apply", Payload: payload, Templates: []job.Template{
+			{Data: "{{ payload }}", Destination: new("local/change.patch")},
+		}}
+
+		got, err := noVault.Render(t.Context(), workload, task)
+		if err != nil {
+			t.Fatalf("Render() with the payload %s = %v", name, err)
+		}
+
+		want := []job.RenderedFile{{Path: "local/change.patch", Content: string(payload), Mode: 0o644}}
+		if diff := cmp.Diff(want, got.Files()); diff != "" {
+			t.Errorf("Render() with the payload %s (-want +got):\n%s", name, diff)
+		}
 	}
 }
 

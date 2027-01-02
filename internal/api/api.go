@@ -91,16 +91,23 @@ type Deployment struct {
 // DISPATCH
 // -------------------------------------------------------------------------
 
+// Input is what a run is started with: metadata values, and a payload its
+// templates read, base64 in JSON and at most 256 KiB.
+type Input struct {
+	Meta    map[string]string
+	Payload []byte `json:",omitempty"`
+}
+
 // DispatchRequest is the body of POST /v1/job/{name}/dispatch.
 type DispatchRequest struct {
-	Meta map[string]string
+	Input
 }
 
 // RunRequest is the body of POST /v1/jobs/run: a job file run once, not
 // registered.
 type RunRequest struct {
 	Source string
-	Meta   map[string]string
+	Input
 }
 
 // DispatchResponse identifies a run that has started, with what the job

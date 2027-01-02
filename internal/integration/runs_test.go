@@ -182,7 +182,7 @@ func TestRegisteredJob_Lifecycle(t *testing.T) {
 		t.Errorf("dispatch of a stopped job: exit %d\n%s", code, stderr)
 	}
 
-	_, err = client.Dispatch(context.Background(), "", "hello", nil)
+	_, err = client.Dispatch(context.Background(), "", "hello", api.DispatchRequest{})
 	if failure, ok := errors.AsType[*api.ResponseError](err); !ok || failure.Status != http.StatusConflict {
 		t.Errorf("Dispatch() = %v, want 409", err)
 	}

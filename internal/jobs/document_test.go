@@ -22,6 +22,7 @@ import (
 	ctyjson "github.com/zclconf/go-cty/cty/json"
 
 	"github.com/afreidah/vagabond/internal/job"
+	"github.com/afreidah/vagabond/internal/jobspec"
 )
 
 // -------------------------------------------------------------------------
@@ -166,7 +167,7 @@ var token = map[string]string{"token": "s3cret"}
 func loaded(t *testing.T, source string, meta map[string]string) *job.Job {
 	t.Helper()
 
-	parsed, diags := Load("test", []byte(source), meta)
+	parsed, diags := Load("test", []byte(source), jobspec.Input{Meta: meta})
 	if diags.HasErrors() {
 		t.Fatalf("loading the job: %s", diags.Error())
 	}

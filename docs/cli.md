@@ -490,6 +490,7 @@ to finish. The job is not registered. The server makes the same selection
 | `-meta <key>=<value>` | none | Job metadata, repeatable. Each task receives `VAGABOND_META_<KEY>` |
 | `-namespace <name>` | `$VAGABOND_NAMESPACE`, then `default` | Namespace, for a job that names none |
 | `-no-logs` | `false` | Do not fetch or print task output. Progress and the exit status are still reported |
+| `-payload <path>` | none | A file the run's templates read with `payload`, `-` for standard input; not with a job file read from `-` ([Payload](job-specification.md#payload)) |
 
 | Exit | Meaning |
 |---|---|
@@ -634,11 +635,16 @@ takes no `-meta`; otherwise every key must be declared and every required key
 supplied. A key marked [secret](job-specification.md#secret-metadata) reads
 `[redacted]` in the dispatch's record.
 
+A [payload](job-specification.md#payload) is sent with `-payload` and never
+stored. A job forbidding one, or with no `parameterized` block, refuses it; a
+job requiring one refuses a dispatch without it.
+
 | Flag | Default | Description |
 |---|---|---|
 | `-meta <key>=<value>` | none | Job metadata, repeatable |
 | `-namespace <name>` | `$VAGABOND_NAMESPACE`, then `default` | Namespace the job is registered in |
 | `-no-logs` | `false` | Do not fetch or print task output |
+| `-payload <path>` | none | A file the run's templates read with `payload`, `-` for standard input |
 
 ```shell
 $ vagabond job dispatch -meta version=v1.4.2 go-test
@@ -652,6 +658,13 @@ Error: job "go-test" requires metadata that was not supplied: version
 
 $ vagabond job dispatch -meta version=v1.4.2 -meta colour=blue go-test
 Error: job "go-test" does not declare metadata colour; declare each in a meta block in parameterized
+
+$ git diff | vagabond job dispatch -payload - apply-patch
+==> dispatch 01926f3c-4d10-7a22-8f31-6b2e9c0d4a17 of "apply-patch"
+==> apply succeeded on homelab in 4.118s
+
+$ vagabond job dispatch apply-patch
+Error: job "apply-patch" requires a payload, and none was sent
 
 $ vagabond job dispatch nightly-lint
 Error: job is stopped: "nightly-lint"; register it again to dispatch it

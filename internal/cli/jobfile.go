@@ -25,15 +25,16 @@ import (
 // CONSTANTS
 // -------------------------------------------------------------------------
 
-// stdinPath is the argument that means "read the specification from a pipe".
+// stdinPath is the argument that means "read the specification, or the
+// payload, from a pipe".
 const stdinPath = "-"
 
 // -------------------------------------------------------------------------
 // READING
 // -------------------------------------------------------------------------
 
-// readSource reads a job file's bytes as written, or standard input for "-",
-// for commands that send the source rather than only parse it.
+// readSource reads a job file's or a payload's bytes as written, or standard
+// input for "-", for commands that send them rather than only parse them.
 func (m *Meta) readSource(path string) ([]byte, error) {
 	if path == stdinPath {
 		src, err := io.ReadAll(m.Stdin)
@@ -52,19 +53,37 @@ func (m *Meta) readSource(path string) ([]byte, error) {
 	return src, nil
 }
 
+// input is what a run is started with: -meta, and the contents of the file
+// -payload names, read as readSource reads a job file.
+func (m *Meta) input() (jobspec.Input, error) {
+	in := jobspec.Input{Meta: m.jobMeta}
+	if m.payload == "" {
+		return in, nil
+	}
+
+	payload, err := m.readSource(m.payload)
+	if err != nil {
+		return in, err
+	}
+
+	in.Payload = payload
+
+	return in, nil
+}
+
 // -------------------------------------------------------------------------
 // CHECKING BEFORE SENDING
 // -------------------------------------------------------------------------
 
-// checkJob reads a job file and validates it with -meta, as it would run, and
+// checkJob reads a job file and validates it with in, as it would run, and
 // returns its source to send and the job as it loaded.
-func (m *Meta) checkJob(path string) ([]byte, *jobspec.Parsed, int) {
+func (m *Meta) checkJob(path string, in jobspec.Input) ([]byte, *jobspec.Parsed, int) {
 	src, err := m.readSource(path)
 	if err != nil {
 		return nil, nil, m.Errorf("%s", err)
 	}
 
-	parsed, diags := jobs.Load(filename(path), src, m.jobMeta)
+	parsed, diags := jobs.Load(filename(path), src, in)
 	src, code := m.checked(src, parsed, diags)
 
 	return src, parsed, code

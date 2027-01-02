@@ -43,7 +43,7 @@ func (s *Server) dispatchJob(r *http.Request) (any, error) {
 		return nil, err
 	}
 
-	res, origin, err := s.registered(r, submission.Dispatch, r.PathValue("name"), req.Meta)
+	res, origin, err := s.registered(r, submission.Dispatch, r.PathValue("name"), jobspec.Input(req.Input))
 	if err != nil {
 		return nil, err
 	}
@@ -66,7 +66,7 @@ func (s *Server) runJob(r *http.Request) (any, error) {
 		return nil, err
 	}
 
-	res, origin, err := s.fromSource(r, submission.Run, req.Source, req.Meta)
+	res, origin, err := s.fromSource(r, submission.Run, req.Source, jobspec.Input(req.Input))
 	if err != nil {
 		return nil, err
 	}
@@ -153,10 +153,10 @@ func (s *Server) dispatchRecord(r *http.Request) (*execution.Dispatch, error) {
 // -------------------------------------------------------------------------
 
 // registered loads the current version of job name, in the namespace the
-// request names, with meta, as the job plugins left it for op. Its origin
-// carries the namespace and version.
+// request names, with what the caller supplied in, as the job plugins left it
+// for op. Its origin carries the namespace and version.
 func (s *Server) registered(
-	r *http.Request, op submission.Operation, name string, meta map[string]string,
+	r *http.Request, op submission.Operation, name string, in jobspec.Input,
 ) (*submission.Result, dispatch.Origin, error) {
 	ns, err := s.namespace(r, nil)
 	if err != nil {
@@ -168,7 +168,7 @@ func (s *Server) registered(
 		return nil, dispatch.Origin{}, err
 	}
 
-	j, err := loadVersion(version, meta)
+	j, err := loadVersion(version, in)
 	if err != nil {
 		return nil, dispatch.Origin{}, err
 	}
@@ -181,12 +181,13 @@ func (s *Server) registered(
 	return res, dispatch.Origin{Namespace: ns, JobVersion: version.Version}, nil
 }
 
-// fromSource loads a job file sent with the request, with meta, as the job
-// plugins left it for op, and resolves the namespace it runs in.
+// fromSource loads a job file sent with the request, with what the caller
+// supplied in, as the job plugins left it for op, and resolves the namespace
+// it runs in.
 func (s *Server) fromSource(
-	r *http.Request, op submission.Operation, source string, meta map[string]string,
+	r *http.Request, op submission.Operation, source string, in jobspec.Input,
 ) (*submission.Result, dispatch.Origin, error) {
-	parsed, diags := jobs.Load("job", []byte(source), meta)
+	parsed, diags := jobs.Load("job", []byte(source), in)
 
 	res, ns, err := s.submitted(r, op, parsed, diags)
 	if err != nil {
@@ -235,14 +236,14 @@ func (s *Server) submit(r *http.Request, req submission.Request, j *job.Job) (*s
 	return res, nil
 }
 
-// loadVersion loads a registered version of a job with meta, refusing
-// metadata the job does not declare, and applies the patches its job plugins
-// made when it was registered. A refusal and a version that no longer loads
-// are both the caller's to fix.
-func loadVersion(v *jobs.Version, meta map[string]string) (*job.Job, error) {
+// loadVersion loads a registered version of a job with what the caller
+// supplied in, refusing metadata the job does not declare, and applies the
+// patches its job plugins made when it was registered. A refusal and a
+// version that no longer loads are both the caller's to fix.
+func loadVersion(v *jobs.Version, in jobspec.Input) (*job.Job, error) {
 	filename := fmt.Sprintf("%s (version %d)", v.Name, v.Version)
 
-	parsed, diags, err := jobs.ForDispatch(filename, v.Source, meta)
+	parsed, diags, err := jobs.ForDispatch(filename, v.Source, in)
 	if err != nil {
 		return nil, badRequest(err)
 	}
@@ -264,11 +265,16 @@ func loadVersion(v *jobs.Version, meta map[string]string) (*job.Job, error) {
 var errBusy = errors.New("the server is running as many dispatches as it allows: retry later")
 
 // launchSubmitted launches the job a submission left, answering with the run
-// and what the job plugins warned of. A server at its dispatch limit refuses
-// with a 503, which a client retries.
+// and what the job plugins warned of. A job requiring a payload it was not
+// sent is refused, and a server at its dispatch limit refuses with a 503,
+// which a client retries.
 func (s *Server) launchSubmitted(
 	ctx context.Context, origin dispatch.Origin, res *submission.Result,
 ) (api.DispatchResponse, error) {
+	if res.Job.MissingPayload() {
+		return api.DispatchResponse{}, badRequest(fmt.Errorf("job %q requires a payload, and none was sent", res.Job.Name))
+	}
+
 	if s.maxDispatches > 0 && len(s.runningIDs()) >= s.maxDispatches {
 		return api.DispatchResponse{}, refuse(http.StatusServiceUnavailable, errBusy)
 	}

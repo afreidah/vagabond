@@ -37,6 +37,10 @@ const SecretFunc = "secret"
 // variables as it stands before rendering, empty for one it lacks.
 const EnvFunc = "env"
 
+// PayloadFunc is the template function that returns the payload the task's
+// run was sent, empty when none was. It exists only in a job that takes one.
+const PayloadFunc = "payload"
+
 // DefaultPerms is a rendered file's permission bits when its template sets
 // none.
 const DefaultPerms = "0644"
@@ -120,6 +124,23 @@ func (t *Template) Mode() (fs.FileMode, bool) {
 // -------------------------------------------------------------------------
 // PARSING
 // -------------------------------------------------------------------------
+
+// TemplateFuncs names the functions the task's templates may call: env
+// always, secret with a vault block to read Vault through, and payload when
+// its job takes one.
+func (t *Task) TemplateFuncs() []string {
+	funcs := []string{EnvFunc}
+
+	if t.Vault != nil {
+		funcs = append(funcs, SecretFunc)
+	}
+
+	if t.Payload != nil {
+		funcs = append(funcs, PayloadFunc)
+	}
+
+	return funcs
+}
 
 // Parse parses the text as the task's template number n, its name in errors,
 // with funcs naming every function it may call: one it calls that funcs lacks

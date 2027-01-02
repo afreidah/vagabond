@@ -22,7 +22,7 @@ job "<name>" {
   type      = "batch"     # or "service"
 
   meta { ... }            # job metadata, strings
-  parameterized { ... }   # metadata a dispatch must or may supply
+  parameterized { ... }   # metadata and payload a dispatch must or may supply
   periodic { ... }        # launches on a schedule once registered
 
   routing {
@@ -162,14 +162,16 @@ meta {
 
 ## `parameterized` block
 
-Declares the metadata a submission supplies. Values are passed with
-`-meta <key>=<value>` on `job validate`, `job plan`, `job run` and
-`job dispatch`, or the `Meta` field of the [API](api.md).
+Declares the metadata a submission supplies, and whether it takes a payload.
+Values are passed with `-meta <key>=<value>` on `job validate`, `job plan`,
+`job run` and `job dispatch`, or the `Meta` field of the [API](api.md).
 
 Each `meta` block declares one key, named by its label:
 
 ```hcl
 parameterized {
+  payload = "optional"
+
   # Must be supplied on every run and dispatch.
   meta "version" {}
 
@@ -183,11 +185,17 @@ parameterized {
 
 | Name | Type | Required | Default | Description |
 |---|---|---|---|---|
+| `payload` | string | no | `"optional"` | Whether a run takes a payload: `"optional"`, `"required"` or `"forbidden"` (see [Payload](#payload)) |
+
+`meta` block attributes:
+
+| Name | Type | Required | Default | Description |
+|---|---|---|---|---|
 | `optional` | bool | no | `false` | The key may be left out; otherwise every submission supplies it |
 | `secret` | bool | no | `false` | The key's value reaches the tasks but no record of the run (see [Secret metadata](#secret-metadata)) |
 
-A `parameterized` block with no `meta` blocks takes no metadata. Keys are read
-before anything else in the file is evaluated, so `optional` and `secret` must
+A `parameterized` block with no `meta` blocks takes no metadata. Keys and
+`payload` are read before anything else in the file is evaluated, so they must
 be literal; a `${meta.*}` reference there fails with `Variables not allowed`.
 A key declared twice is refused at the second declaration:
 
@@ -250,6 +258,65 @@ where it keeps the rest of the request, as it does rendered template values
 
 The `-meta` flag itself rejects a pair without `=` (`expected key=value, got "a"`),
 an empty key, and a key given twice (`key "a" was given more than once`).
+
+### Payload
+
+A payload is bytes sent with one run, such as a patch or an input file. The
+task's templates read it with the [`payload`](#template-block) function;
+nothing else sees it.
+
+```hcl
+job "apply-patch" {
+  parameterized {
+    payload = "required"
+  }
+
+  task "apply" {
+    driver = "container"
+
+    config {
+      image   = "alpine:3.20"
+      command = "sh"
+      args    = ["-c", "git apply /local/change.patch"]
+    }
+
+    template {
+      data        = "{{ payload }}"
+      destination = "local/change.patch"
+    }
+  }
+}
+```
+
+```sh
+git diff | vagabond job dispatch -payload - apply-patch
+```
+
+| `payload` | A run |
+|---|---|
+| `"optional"` | May send one. A template's `payload` renders empty when none was sent |
+| `"required"` | Must send one |
+| `"forbidden"` | Must send none |
+
+- A job with no `parameterized` block takes no payload.
+- It is sent with `-payload <file>` on `job run` and `job dispatch`, `-` for
+  standard input, or the `Payload` field of the [API](api.md), base64 in JSON.
+  `job validate` and `job plan` take none.
+- At most 256 KiB.
+- It is never stored: not in the dispatch record, not in the job's versions,
+  and never sent to a [job plugin](job-plugins.md). A file template writes it
+  whole, so a binary payload arrives as sent; only the `containerd` and
+  `firecracker` pools place files. An `env` template can carry a one-line
+  payload to any provider.
+- A required payload is checked when a run starts, so `job register`,
+  `job validate` and `job plan` accept the job without one.
+
+| Error | Cause |
+|---|---|
+| `Invalid payload setting in job "<job>"` | `payload` is not `"optional"`, `"required"` or `"forbidden"` |
+| `Unexpected payload for job "<job>"` | A payload sent to a job with no `parameterized` block, or one forbidding it |
+| `Payload too large` | More than 256 KiB |
+| `job "<job>" requires a payload, and none was sent` | A run of a job requiring one, started without it |
 
 ### Interpolation
 
@@ -984,7 +1051,7 @@ template {
 | `destination` | string | `env` or `destination` | - | Render into this file: a path under `local/` or `secrets/` |
 | `perms` | string | no | `"0644"` | The file's permission bits in octal, at most `"0777"`; only with `destination` |
 
-**Functions:** two beyond Go's built-in template functions (`printf`,
+**Functions:** three beyond Go's built-in template functions (`printf`,
 `index`, `eq`, ...). Any other name, such as consul-template's `key` or
 `toJSON`, fails validation as `Invalid template`.
 
@@ -992,6 +1059,7 @@ template {
 |---|---|
 | `secret "<path>"` | The Vault response at `<path>`, read as the task's login: `.Data` is what Vault returned, with `.LeaseDuration`, `.Warnings` and the rest of the response beside it |
 | `env "<NAME>"` | The task's environment variable `<NAME>` as it stands before any template renders: its `VAGABOND_META_<KEY>` variables, then its `env` block. Empty for a name the task lacks |
+| `payload` | The bytes the run was sent, exactly, or empty when none was sent (see [Payload](#payload)) |
 
 - The path is read as written. A KV v2 secret is read at `<mount>/data/<path>`
   and its keys are under `.Data.data`: `{{ with secret "secret/data/x" }}KEY={{ .Data.data.key }}{{ end }}`.
@@ -1009,6 +1077,9 @@ template {
 - `env` picks a secret by dispatch, still only within what the task's Vault
   policy lets it read:
   `{{ with secret (printf "secret/data/vagabond-jobs/ci/runner/%s" (env "VAGABOND_META_REPO")) }}`.
+- `payload` is output as sent, never run as a template, so `{{` in it stays
+  `{{`. A template calling it in a job that takes no payload fails validation:
+  `Template reads a payload its job does not take in "<job>" task "<task>"`.
 
 **Files:**
 
@@ -1071,8 +1142,9 @@ renders `GREETING=hello ${USER}` and the supplied `version`. Go's `{{` and
 | `Invalid template destination in "<job>" task "<task>"` | A destination outside `local/` and `secrets/`: absolute, climbing out with `..`, elsewhere, or naming the directory itself |
 | `Duplicate template destination in "<job>" task "<task>"` | Two templates writing the same file, once cleaned |
 | `Invalid template perms in "<job>" task "<task>"` | `perms` not octal, or past `0777` |
-| `Invalid template in "<job>" task "<task>"` | `data` does not parse, or calls a function other than `secret`, `env` and Go's own: `Template 1 does not parse: template: 1:1: function "key" not defined.`, the second number the line within `data` |
+| `Invalid template in "<job>" task "<task>"` | `data` does not parse, or calls a function other than `secret`, `env`, `payload` and Go's own: `Template 1 does not parse: template: 1:1: function "key" not defined.`, the second number the line within `data` |
 | `Template reads Vault without a vault block in "<job>" task "<task>"` | A template calling `secret` in a task with no `vault` block: `Template 1 calls secret, which reads Vault, but the task has no vault block to log in with.` |
+| `Template reads a payload its job does not take in "<job>" task "<task>"` | A template calling `payload` in a job with no `parameterized` block, or one forbidding a payload: `Template 1 calls payload, but the job takes no payload: ...` |
 | `Missing required argument` | No `data` |
 | `Unsupported argument` | Any other attribute, such as Nomad's `change_mode`, `splay`, `uid` or `gid`, at its line |
 
@@ -1748,6 +1820,8 @@ loaded, as JSON:
   supplied laid over it.
 - Secret metadata is included, in `meta` and wherever it was interpolated.
   `secret` in `parameterized.meta` marks which keys are secret.
+- A run's [payload](#payload) is not included; `parameterized.payload` is
+  only the setting.
 - An attribute the file leaves out is left out. Defaults are not filled in.
 - Tasks are listed in file order, the order they run in.
 

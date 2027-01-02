@@ -497,7 +497,7 @@ func TestParse_MatchesTheHandBuiltJob(t *testing.T) {
 	want := expectedFixtureJob(t)
 
 	// Binding has its own tests, and nothing renders at parse; the hand-built job describes the file
-	ignoreBinding := cmpopts.IgnoreFields(job.Task{}, "Vars", "Meta")
+	ignoreBinding := cmpopts.IgnoreFields(job.Task{}, "Vars", "Meta", "Payload")
 
 	// The block the keys were decoded from, and where each was declared, are the parse's own
 	ignoreSource := cmp.Options{

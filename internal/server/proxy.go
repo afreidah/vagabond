@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/afreidah/vagabond/internal/job"
+	"github.com/afreidah/vagabond/internal/jobspec"
 	"github.com/afreidah/vagabond/internal/proxy"
 )
 
@@ -65,7 +66,7 @@ func (s *Server) serviceSpec(ctx context.Context, namespace, name string, versio
 		return nil, err
 	}
 
-	return loadVersion(v, nil)
+	return loadVersion(v, jobspec.Input{})
 }
 
 // authorizeService answers whether secret is a token with read on namespace:

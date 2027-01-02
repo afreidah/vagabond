@@ -33,7 +33,8 @@ import (
 // CONSTANTS
 // -------------------------------------------------------------------------
 
-// maxBody bounds a request body. A job file is a few kilobytes.
+// maxBody bounds a request body. A job file is a few kilobytes, and a payload
+// at job.MaxPayload is a third larger again once base64 in JSON.
 const maxBody = 1 << 20
 
 // retryAfter is the Retry-After, in seconds, on a 503 the server refused

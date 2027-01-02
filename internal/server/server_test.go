@@ -505,6 +505,36 @@ func TestDispatch_UndeclaredMetadata(t *testing.T) {
 	}
 }
 
+// A run of a job requiring a payload is refused without one, dispatched or run
+// from its file, and a payload sent to a job that takes none is refused.
+func TestDispatch_PayloadRefusals(t *testing.T) {
+	h := newHarness(t)
+	registerAt(t, h.jobs, patchJob, time.Now())
+
+	tests := map[string]struct {
+		path string
+		body any
+		want string
+	}{
+		"dispatched without one": {"/v1/job/patch/dispatch", api.DispatchRequest{}, `job "patch" requires a payload`},
+		"run without one":        {"/v1/jobs/run", api.RunRequest{Source: patchJob}, `job "patch" requires a payload`},
+		"sent to a job taking none": {
+			"/v1/jobs/run", api.RunRequest{Source: poolJob, Payload: []byte("x")}, `Unexpected payload for job "local"`,
+		},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			var resp api.Error
+
+			status := h.call(t, http.MethodPost, tt.path, tt.body, &resp)
+			if status != http.StatusBadRequest || !strings.Contains(fmt.Sprintf("%+v", resp), tt.want) {
+				t.Errorf("status = %d, body = %+v; want 400 mentioning %q", status, resp, tt.want)
+			}
+		})
+	}
+}
+
 // A dispatch leaving out an optional key runs with the meta block's value in
 // its image, and records that value as the metadata it ran with.
 func TestDispatch_MetaBlockStandsIn(t *testing.T) {

@@ -37,12 +37,15 @@ import (
 
 // Document is a loaded job as JSON. Meta is the metadata every task sees, the
 // job's meta block with what was supplied laid over it, secret values
-// included; the parameterized keys mark which are secret.
+// included; the parameterized keys mark which are secret. The payload its
+// tasks were sent travels with it outside its JSON, so no job plugin sees it.
 type Document struct {
 	job.Job
 
 	Meta  map[string]string `json:"meta,omitempty"`
 	Tasks []DocumentTask    `json:"task"`
+
+	payload []byte
 }
 
 // DocumentTask is one task of a Document, its config, env and secrets' env
@@ -87,9 +90,10 @@ func DocumentOf(j *job.Job) (*Document, hcl.Diagnostics) {
 		d.Tasks = append(d.Tasks, DocumentTask{Task: *t, Config: config, Env: env, Secrets: secrets})
 	}
 
-	// Every task sees the same metadata, so the first one's is the job's
+	// Every task sees the same metadata and payload, so the first one's are the job's
 	if len(j.Tasks) > 0 {
 		d.Meta = maps.Clone(j.Tasks[0].Meta)
+		d.payload = j.Tasks[0].Payload
 	}
 
 	return d, diags
@@ -139,8 +143,8 @@ func secretsOf(t *job.Task) ([]DocumentSecret, hcl.Diagnostics) {
 // -------------------------------------------------------------------------
 
 // Load writes d out as a job file and loads it as one, with Meta as the
-// supplied metadata, so a changed document passes every check a job file does.
-// Diagnostics name filename.
+// supplied metadata and its payload as the supplied payload, so a changed
+// document passes every check a job file does. Diagnostics name filename.
 func (d *Document) Load(filename string) (*jobspec.Parsed, hcl.Diagnostics) {
 	block, diags := d.block()
 	if diags.HasErrors() {
@@ -150,7 +154,7 @@ func (d *Document) Load(filename string) (*jobspec.Parsed, hcl.Diagnostics) {
 	file := hclwrite.NewEmptyFile()
 	file.Body().AppendBlock(block)
 
-	parsed, loadDiags := Load(filename, file.Bytes(), d.Meta)
+	parsed, loadDiags := Load(filename, file.Bytes(), jobspec.Input{Meta: d.Meta, Payload: d.payload})
 
 	return parsed, append(diags, loadDiags...)
 }

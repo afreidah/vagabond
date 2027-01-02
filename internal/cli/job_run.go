@@ -15,6 +15,8 @@ import (
 	"flag"
 
 	"github.com/posener/complete"
+
+	"github.com/afreidah/vagabond/internal/api"
 )
 
 // JobRunCommand implements `vagabond job run`.
@@ -73,6 +75,11 @@ Run Options:
 
   -no-logs
     Do not print the task's output. The exit status is still reported.
+
+  -payload <path>
+    Send the file's contents as the run's payload, which its templates read
+    with {{ payload }}, at most 256 KiB. Reads from standard input for "-",
+    when the job file is not read from there too.
 `
 
 	return clientHelp(text)
@@ -85,7 +92,16 @@ func (c *JobRunCommand) Run(args []string) int {
 		return ExitFailure
 	}
 
-	src, _, code := c.checkJob(paths[0])
+	if paths[0] == stdinPath && c.payload == stdinPath {
+		return c.Errorf("the job file and -payload cannot both be read from standard input")
+	}
+
+	in, err := c.input()
+	if err != nil {
+		return c.Errorf("%s", err)
+	}
+
+	src, _, code := c.checkJob(paths[0], in)
 	if src == nil {
 		return code
 	}
@@ -95,7 +111,7 @@ func (c *JobRunCommand) Run(args []string) int {
 	defer stop()
 
 	// Sent again while the server refuses it as busy
-	started, err := c.retrying(client).Run(ctx, c.namespace, string(src), c.jobMeta)
+	started, err := c.retrying(client).Run(ctx, c.namespace, api.RunRequest{Source: string(src), Input: api.Input(in)})
 	if err != nil {
 		return c.apiFailure(err)
 	}
@@ -103,11 +119,12 @@ func (c *JobRunCommand) Run(args []string) int {
 	return c.follow(ctx, client, started, c.noLogs)
 }
 
-// flags registers what Run parses: -meta, -no-logs, -namespace and the client
-// options.
+// flags registers what Run parses: -meta, -payload, -no-logs, -namespace and
+// the client options.
 func (c *JobRunCommand) flags() *flag.FlagSet {
 	fs := c.FlagSet("job run")
 	c.metaFlag(fs)
+	c.payloadFlag(fs)
 	fs.BoolVar(&c.noLogs, "no-logs", false, "do not print the task's output")
 	c.namespaceFlag(fs)
 	c.clientFlags(fs)

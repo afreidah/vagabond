@@ -7,7 +7,8 @@
 // and sysbatch by name. They are the likeliest wrong spellings, and nothing in
 // Vagabond places a job on every node, so refusing them with the valid set
 // beats accepting a job nothing would run. A job's recorded metadata withholds
-// the keys its parameterized block marks secret.
+// the keys its parameterized block marks secret, and whether a run takes or
+// requires a payload follows that block's payload setting.
 // -------------------------------------------------------------------------------
 
 package job
@@ -66,6 +67,63 @@ func TestParameterized_Keys(t *testing.T) {
 
 	if got := p.Secrets(); !slices.Equal(got, []string{"token", "note"}) {
 		t.Errorf("Secrets() = %v, want token and note", got)
+	}
+}
+
+// -------------------------------------------------------------------------
+// PAYLOAD
+// -------------------------------------------------------------------------
+
+// A parameterized job takes a payload unless it forbids one, and requires one
+// only when it says so; a job with no parameterized block takes none.
+func TestParameterized_Payload(t *testing.T) {
+	tests := []struct {
+		name            string
+		p               *Parameterized
+		takes, requires bool
+	}{
+		{"not parameterized", nil, false, false},
+		{"no setting", &Parameterized{}, true, false},
+		{"optional", &Parameterized{Payload: new(PayloadOptional)}, true, false},
+		{"required", &Parameterized{Payload: new(PayloadRequired)}, true, true},
+		{"forbidden", &Parameterized{Payload: new(PayloadForbidden)}, false, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.p.TakesPayload(); got != tt.takes {
+				t.Errorf("TakesPayload() = %v, want %v", got, tt.takes)
+			}
+
+			if got := tt.p.RequiresPayload(); got != tt.requires {
+				t.Errorf("RequiresPayload() = %v, want %v", got, tt.requires)
+			}
+		})
+	}
+}
+
+// A job misses its payload only when it requires one and its tasks were given
+// none.
+func TestJob_MissingPayload(t *testing.T) {
+	required := &Parameterized{Payload: new(PayloadRequired)}
+
+	tests := []struct {
+		name string
+		j    *Job
+		want bool
+	}{
+		{"required and none sent", &Job{Parameterized: required, Tasks: []Task{{Payload: []byte{}}}}, true},
+		{"required and sent", &Job{Parameterized: required, Tasks: []Task{{Payload: []byte("x")}}}, false},
+		{"optional and none sent", &Job{Parameterized: &Parameterized{}, Tasks: []Task{{Payload: []byte{}}}}, false},
+		{"required without tasks", &Job{Parameterized: required}, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.j.MissingPayload(); got != tt.want {
+				t.Errorf("MissingPayload() = %v, want %v", got, tt.want)
+			}
+		})
 	}
 }
 
